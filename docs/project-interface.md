@@ -18,12 +18,15 @@ commands use it, and `CHANGELOG.md` names that release.
 | programs and libraries, and which of them have a rule for the installation | the file API of CMake. An older CMake, which a project can name, does not list libraries that consist only of headers: 3.28.3 does not, 4.4.5 does | the name of the program for `run` |
 | tests and their labels | CTest: the tests that are registered in the build folder. Some, such as those of `gtest_discover_tests()`, are known only after the build | names and labels for `test` |
 
+`project()` counts when the text of this `CMakeLists.txt` calls it, also within `if()`, but not in a comment or in an argument. The tool
+runs no code of CMake to find this out.
+
 ## What the tool uses when it is there
 
 | What | For | Without it |
 |---|---|---|
 | a preset for configuring in `CMakePresets.json` with the name of a build below, unless it is hidden or switched off on this computer | that build, with the settings of the preset, also when they differ from the table below, and in its folder, or in `build/<name>` when it names none. `check` takes only the settings | the tool sets the build up itself, with the settings below, in `build/<name>` |
-| versions in the group `dev` of the `pyproject.toml` in the folder of the project, not of one above it, fixed by `uv.lock` | CMake, clang-tidy and the other programs that the tool starts | the versions that the tool names ([adr-0006](decisions/0006-the-tool-names-the-versions-of-its-programs.md)) |
+| versions in the group `dev` of the `pyproject.toml` in the folder of the project, not of one above it, fixed by its `uv.lock`, which for a member of a uv workspace is in the root of the workspace. uv takes the version for this computer when the file names several | CMake, clang-tidy and the other programs that the tool starts | the versions that the tool names ([adr-0006](decisions/0006-the-tool-names-the-versions-of-its-programs.md)) |
 | the settings of a formatter or an analyzer, in any file that the program itself reads, such as `.clang-format`, `.clang-tidy`, `typos.toml` or `[tool.typos]` in `pyproject.toml` | the step of `check` and `format` that these settings belong to | the step is left out, and the output names it and the missing settings |
 | an installation component `qt` that copies Qt, made with the deploy script of Qt and marked with `EXCLUDE_FROM_ALL`. The program has to look for Qt beside itself, which `qt_standard_project_setup()` sees to | `install --with-qt` | `--with-qt` is refused. `install` does what the project says: when its deploy script is not marked with `EXCLUDE_FROM_ALL`, every installation copies Qt |
 | `.pre-commit-config.yaml` | `setup hooks` | the part shows an example and changes nothing |
@@ -44,7 +47,7 @@ The tool hands the Qt that `setup qt` has chosen over to CMake. Without one, CMa
 does. It does not look into `~/Qt`, the usual place of the official installer, by itself: a variable such as `CMAKE_PREFIX_PATH` has to
 name a Qt there.
 
-The tool brings its own Ninja. A preset or a build folder that already names the path of another one keeps it.
+The tool brings its own Ninja. A preset or a build folder that already names the path of another one keeps it as long as it is there, also one of an earlier version of the tool.
 
 The tool also switches `CMAKE_INSTALL_RPATH_USE_LINK_PATH` on when neither the project nor the user has set it; otherwise an installed
 program does not find a Qt outside of the system. This is for the Qt of this computer, not for a copy beside the program.
@@ -109,7 +112,7 @@ but not one of these three or a folder in them: the command then ends with 2 and
 Outside of the project a folder can hold files of somebody else, or be shared by two projects by mistake. There the tool empties or removes a folder only when its
 `devflow4qt-info.txt` names this project. It does not use a build folder whose `CMakeCache.txt` names another project.
 
-Outside of the project the tool writes into its folder of data, which is `devflow4qt/` in `XDG_DATA_HOME` or else in `~/.local/share`, the caches of uv and prek, temporary folders, and the folders
+Outside of the project the tool writes into its folder of data, which is `devflow4qt/` in `XDG_DATA_HOME`, when this is an absolute path, or else in `~/.local/share`, the caches of uv and prek, temporary folders, and the folders
 that a user gives to `install` and with `--qt-install-dir`. `setup system` installs packages of the system.
 
 ## Compatibility
@@ -128,4 +131,5 @@ These points are decided with the requirements of the commands:
 - What the tool does with a preset whose generator has several configurations in one folder.
 - What the output and the exit status are when a test is named that CTest knows only after the build, or not at all.
 - What `install --with-qt` does with a program that does not look for Qt beside itself.
+- Whether a program can come from another index or from a folder when `uv.lock` names one. Not tried yet.
 - Not tried yet: builds without presets that are the same as those of the presets, and Qt handed over without the link `.qt`.
