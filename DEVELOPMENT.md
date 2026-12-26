@@ -50,7 +50,7 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
   `scripts/check_release_tag.py`: release-tag validation.
 - `pyproject.toml` and `uv.lock`: metadata, dependency pins and reproducible resolution.
 - `.pre-commit-config.yaml`: the hooks for commits and pushes.
-- `.github/workflows/ci.yml`: the CI job on GitHub Actions.
+- `.github/workflows/ci.yml`: the CI on GitHub Actions.
 - `AGENTS.md` and `CLAUDE.md`: short notes for coding agents that point to this guide.
 - `docs/decisions/`: the decisions behind the tool, one file each, with an index.
 - `docs/project-interface.md`: what the tool uses of a project.
@@ -115,10 +115,10 @@ Ubuntu 24.04 with Python 3.12, so a result comes as soon as the slowest group is
 |---|---|
 | secrets in the history | betterleaks reads all commits, with merges and messages |
 | full check | `./scripts/check` |
-| hooks on all files | `uv run --locked prek run --all-files`, because a hook on a computer can be missing or skipped |
+| hooks on all files | `prek run --all-files`, because a hook on a computer can be missing or skipped |
 | package | builds the package and starts the command from it, outside of the repository |
 
-The rules for commit messages are checked only on the computer. A new group is one more entry in
+The rules for commit messages and the private lists are checked only on the computer. A new group is one more entry in
 the matrix of the workflow; it may not need the result of another one.
 
 The check syncs the locked environment itself and fails on a stale `uv.lock`. The actions are

@@ -1,0 +1,17 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in: "fix: let every run of the CI end, and skip hooks without a use there"
+findings: 13
+taken_over: >-
+  no `concurrency`; the hooks `secrets` and `private-text` are skipped in the CI, which the guide says; the project structure speaks of the CI, not of one job
+rejected:
+  - finding: gpt-6.2-sol 1 and 4, claude-opus-5-6 5
+    reason: >-
+      A log can show a line with a secret or what stands beside it. Both are in a public commit already, and a secret that was pushed has to be replaced.
+      The log helps to find the place.
+  - finding: claude-opus-5-6 6
+    reason: "Tried with betterleaks 2.0.3: `*.py -diff` in `.gitattributes` does not hide a secret from `betterleaks git`."
+  - finding: gpt-6.2-sol 5
+    reason: The history is small, and one kind of checkout for all groups is simpler.
+open:
+  - finding: claude-opus-5-6 7, gpt-6.2-sol 6
+    reason: Whether the cache helps shows the log of the second run on GitHub.

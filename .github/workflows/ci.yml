@@ -7,11 +7,6 @@ on:
 permissions:
   contents: read
 
-# A newer push of a branch makes the older run useless; every commit of main keeps its result.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
 jobs:
   # The groups do not depend on each other, so they run at the same time.
   check:
@@ -29,9 +24,9 @@ jobs:
               --redact --no-allow-signatures --no-color
           - group: full check
             run: ./scripts/check
-          # Without the changes of the fixers: they could show a secret in a public log.
+          # Two hooks would pass without a check: here is nothing staged and no private list.
           - group: hooks on all files
-            run: uv run --locked prek run --all-files
+            run: SKIP=secrets,private-text uv run --locked prek run --all-files
           # The package has to work without this repository.
           - group: package
             run: |
