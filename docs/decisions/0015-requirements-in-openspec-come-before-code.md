@@ -19,7 +19,8 @@ afterwards.
 
 ## Considered Options
 
-- **OpenSpec in this repository, one change for one command**: chosen by the owner. Requirements and scenarios have a form that
+- **OpenSpec in this repository, one change for one command, with the large parts of `setup` apart**: chosen by the owner.
+  Requirements and scenarios have a form that
   a program checks, and they stay with the code.
 - Design documents: rejected. They describe a moment and nobody updates them.
 - Tests alone: rejected. They do not say what was left out on purpose.

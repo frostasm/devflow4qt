@@ -28,8 +28,8 @@ possible into a test.
 One command is one change, and `hook` belongs to `check`. `setup` has a change for the command itself, with its plan, its
 question and the parts `tools` and `hooks`, and one for each of the parts `qt`, `system` and `vscode`.
 
-1. Write `proposal.md` and `specs/`, then validate the change. The program looks only at the form of `specs/`; whether the
-   proposal fits is a matter of the review.
+1. Write `proposal.md` and `specs/`, then validate the change. The program checks the requirements, but not whether the
+   proposal fits them; that is a matter of the review.
 2. Review by at least two AI models of different families, corrections, and the approval of the owner.
 3. Write `design.md` and `tasks.md`. OpenSpec asks for a design before the tasks, so when there is nothing to decide,
    `design.md` says this in one sentence.

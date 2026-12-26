@@ -47,6 +47,7 @@ Tried on 2026-12-26 with uv 0.11.16:
   original is gone, uv fails as in a renamed folder.
 - uv takes the nearest `pyproject.toml`. From another Python project inside of the project, the tool is started with
   `uv run --project ROOT devflow4qt COMMAND`. This option does not change the current folder, from which the tool looks for the
-  project. From outside of the project it is `uv run --directory ROOT devflow4qt COMMAND`.
+  project. From outside of the project it is `uv run --directory ROOT devflow4qt COMMAND`; relative paths are then read from
+  ROOT.
 - A developer of the tool tries a local copy in a project without a change of the project:
   `uv run --with-editable ../devflow4qt devflow4qt COMMAND`.

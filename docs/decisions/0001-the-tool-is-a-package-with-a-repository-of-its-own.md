@@ -27,5 +27,6 @@ while somebody works in such a project, and there the source of the template is 
 ## Decision Outcome
 
 The repository is `frostasm/devflow4qt`, the package and its command have the same name. The repository is public, so that
-GitHub runs its CI. Until the package is on PyPI, a project takes it from a tag of the repository. What only
-a template can decide, such as whether a project gets the tool at all, stays with the template.
+GitHub runs its CI. Until the package is on PyPI, a project takes it from
+a release of the repository. What only a template can decide, such as whether a project gets the tool at all, stays with the
+template.

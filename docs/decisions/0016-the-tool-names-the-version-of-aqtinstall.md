@@ -19,8 +19,9 @@ dependencies. Who fixes the versions?
 
 ## Considered Options
 
-- **The tool names one version of aqtinstall and a date, and starts it with `uv tool run`**: chosen. The date
-  (`--exclude-newer`) fixes the dependencies too. A project needs nothing for it, and a new version comes with the tool.
+- **The tool names one version of aqtinstall and a point in time, and starts it with `uv tool run`**: chosen. With the time
+  (`--exclude-newer`, in UTC) uv takes no dependency that was published later, so a new release of one cannot break a
+  download. A project needs nothing for it, and a new version comes with the tool.
 - A group in the `pyproject.toml` and the lock file of the project: rejected. Every project would have to keep up a version
   that only this tool uses, and could combine it with a version of the tool that was never tried with it.
 
