@@ -21,7 +21,7 @@ for it but a `CMakeLists.txt` that asks for Qt 6; what else the tool uses when i
 
 It does not replace CMake. Plain CMake, CTest and an editor stay a full way to work, in the same
 folders and with the presets of the project, and the tool prints the commands that it starts. Every developer
-decides whether to use it.
+decides whether to use it. What else the tool wants to be, and what not, is in [docs/goal.md](docs/goal.md).
 
 ### Which Qt a project gets
 

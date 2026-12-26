@@ -44,7 +44,8 @@ question and the parts `tools` and `hooks`, and one for each of the parts `qt`, 
 1. Write `proposal.md` and `specs/`, then validate the change. The program checks the requirements, but not whether the
    proposal fits them; that is a matter of the review.
 2. Review by at least two AI models of different families, corrections, and the approval of the owner. What follows is technical
-   work, which an AI agent does alone. It comes back to the owner when the approved behavior would have to change.
+   work, which an AI agent does alone. What the requirements leave open it decides with [docs/goal.md](../docs/goal.md). It comes back to
+   the owner when the approved behavior would have to change.
 3. Write `design.md` and have it reviewed in the same way. OpenSpec asks for a design before the tasks, so when there is nothing to
    decide, `design.md` says this in one sentence.
 4. Write `tasks.md`, with a task for every scenario, and have it reviewed too.
