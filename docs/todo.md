@@ -40,6 +40,16 @@ For the requirements of `setup qt`, which asks CMake for the needs of a project
 - How it asks a project that CMake 4 refuses because of an old `cmake_minimum_required`. The variable
   `CMAKE_POLICY_VERSION_MINIMUM` helps.
 
+## Another version of the tool than the project names
+
+For the requirements of `format` and `check`. A project can name the version of the tool in `pyproject.toml` or as the `rev` of its
+hooks, while the user starts another one. That one can bring another clang-format or clang-tidy, and then the result differs from
+that of the CI or of a hook.
+
+- Whether the tool says so. Proposal: a warning on standard error, and the command goes on.
+- Where it reads the version. The standard library of Python reads TOML, such as `uv.lock`, but not the YAML of
+  `.pre-commit-config.yaml`.
+
 ## Packages for users
 
 `install` puts a program into a folder. A `.deb`, an AppImage or a Flatpak would be easier to hand to a user, but each of them is a
