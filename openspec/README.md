@@ -8,11 +8,19 @@ requirements and scenarios a form that a program checks, and they stay with the 
 nobody updates it; tests alone do not say what was left out on purpose.
 
 - `specs/` holds what is in force: requirements that are implemented.
-- `changes/<name>/` holds one planned change: `proposal.md` says why, `specs/` what, `design.md` how, and `tasks.md` in which
-  steps.
-- `changes/archive/` holds finished changes.
+- `changes/<NNNN-name>/` holds everything about one change: `proposal.md` says why, `specs/` what, `design.md` how, and `tasks.md`
+  in which steps. `decisions.md` and `reviews/` belong to this repository, not to OpenSpec:
+  - `decisions.md` lists what an agent has decided alone, each with its reason and the status `proposed`. The owner reads it at the
+    end and changes what does not fit.
+  - `reviews/<what>-r<N>/` holds the reports of a round, such as `spec-r1` or `code-r2`, one file for each model, and in `verdicts.yaml` what became of
+    the findings. The reports contain no names of accounts and no paths of a computer.
+- `changes/archive/` holds finished changes, with the date before the name.
 
-There are no requirements yet. The first change is `add-cli`, with what is the same for all commands.
+The number shows the order of the work. OpenSpec does not count: take the next one that neither `changes/` nor the archive has. A
+task that changes no requirement, such as a commit hook, is a change too, with `skip_specs: true` in its `.openspec.yaml`. A small
+correction needs none.
+
+There are no requirements yet. The first change is `0001-add-cli`, with what is the same for all commands.
 
 ## Where to write what
 
@@ -22,6 +30,7 @@ There are no requirements yet. The first change is `add-cli`, with what is the s
 | What the tool uses of a project | [docs/project-interface.md](../docs/project-interface.md) | the names of the presets |
 | A decision that is expensive to reverse | [docs/decisions/](../docs/decisions/README.md) | only the standard library of Python |
 | Another technical decision, with what else was considered | `design.md` of the change | how a stopped build ends its compilers |
+| A decision of an agent that a user can notice, and that the requirements left open | `decisions.md` of the change | the name of an option |
 | A rule for every change | `context` in `config.yaml`, in one line | the tool names no template |
 
 `design.md` goes to the archive with its change. A rule that has to hold afterwards belongs into `config.yaml` too, and where
@@ -45,7 +54,7 @@ question and the parts `tools` and `hooks`, and one for each of the parts `qt`, 
    program changes, such as a wrong message. What no test notices gets a test.
 8. Review the code. The full check has to pass, with more than 95 % of lines and branches covered.
 9. Try the command with agents that know nothing but `--help`, and improve the help until they no longer guess.
-10. `openspec archive <name>` moves the requirements to `specs/`. The agent merges the branch into `main` and reports to the owner, who
+10. `openspec archive <NNNN-name>` moves the requirements to `specs/`. The agent merges the branch into `main` and reports to the owner, who
     allows every release.
 
 ## The program

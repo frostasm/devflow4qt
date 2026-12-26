@@ -57,6 +57,10 @@ the first command that needs more, such as a threshold for the coverage or a ste
 
 - Whether a file is needed at all. A step runs only when the project has the settings of its program, which may be enough.
 - Its name. Proposal: `devflow4qt.toml` in the folder of the project, because a C++ project often has no `pyproject.toml`.
+- Whether it can name the exact version of Qt, such as `qt = "6.8.3"`, so that every developer and the CI build with the same one. For now
+  each of them gives `--qt-version`.
+
+Such a file stays optional: a project without it works with the tool too.
 
 ## Packages for users
 
