@@ -9,7 +9,9 @@ record holds one decision. [index.md](index.md) lists them.
 - `decision_makers` is `owner` or `AI`. Decisions of the owner are binding: do not reopen them unless the owner asks.
 - `status` is `accepted`, `rejected`, `superseded by adr-NNNN`, or `proposed` for a decision of an AI agent that the owner has
   not looked at yet. Such a decision is in force too.
-- The other fields differ from the template of MADR on purpose: `id` and `recorded_by` are added.
+- The fields differ from the template of MADR on purpose: `id` and `recorded_by` are added, and `decision_makers` has an
+  underscore.
 - `recorded_by` names the AI agent that wrote the record. A value that it does not know is `null`. A record that a person
   writes has no such field.
-- A changed decision is not rewritten. A new record replaces it, and only the status of the old one changes.
+- A record may change until it is merged into `main`. After that a changed decision is not rewritten: a new record replaces it,
+  and only the status of the old one changes.

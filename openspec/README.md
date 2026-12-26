@@ -25,7 +25,8 @@ possible into a test.
 
 ## How a change goes
 
-One command, or one part of `setup`, is one change. `hook` belongs to `check`.
+One command is one change, and `hook` belongs to `check`. `setup` has a change for the command itself, with its plan, its
+question and the parts `tools` and `hooks`, and one for each of the parts `qt`, `system` and `vscode`.
 
 1. Write `proposal.md` and `specs/`, then validate the change. The program looks only at the form of `specs/`; whether the
    proposal fits is a matter of the review.
