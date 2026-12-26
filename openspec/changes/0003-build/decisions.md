@@ -37,3 +37,5 @@ questions on their own; "both" means that they agreed. D16 to D31 come from thei
 | D29 | When the tool is killed, its programs are stopped too | otherwise Ninja goes on unseen, and a new run would have to wait for it or disturb it | agent; the models only asked for a refusal | medium |
 | D30 | In a pipe the messages that CMake calls `STATUS` are left out, also those of a project; `--verbose` shows them | CMake writes its progress with the same level. One model wanted to pass on those of a project | agent, the simpler way | easy |
 | D31 | A build of the tool without its build type or its sanitizers is reported, no matter who removed them | tried: a project that sets `CMAKE_CXX_FLAGS` itself loses the sanitizers, and the user would trust a build that finds nothing | both | easy |
+| D32 | The folder of data has one folder for each program and version, not one for each set | a refinement of adr-0006: projects share what is the same, and the packages below two programs cannot contradict each other | agent | easy |
+| D33 | `asan` uses GCC unless the caller has set `CC` or `CXX` | who has chosen a compiler wants it here too | agent | easy |
