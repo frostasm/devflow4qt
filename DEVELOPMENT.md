@@ -22,6 +22,7 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 | betterleaks | scan for secrets, as a commit hook and in CI | |
 | `scripts/check.py` | the one full check used by people, agents and CI | |
 | `scripts/check` | executable wrapper that runs `scripts/check.py` | |
+| `scripts/check_commit.py` | texts, messages and secrets, for the commit hooks | |
 | `scripts/check_release_tag.py` | validates a release tag against the version | |
 
 ## Typical workflow
@@ -43,6 +44,7 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 - `src/devflow4qt/cli.py` and `__main__.py`: argparse command `devflow4qt`.
 - `tests/`: tests of the version, the CLI and the commit hooks.
 - `scripts/check.py`: the full check, also run by the executable wrapper `scripts/check`;
+  `scripts/check_commit.py`: the checks of the commit hooks for texts, messages and secrets;
   `scripts/check_release_tag.py`: release-tag validation.
 - `pyproject.toml` and `uv.lock`: metadata, dependency pins and reproducible resolution.
 - `.pre-commit-config.yaml`: the hooks for commits and pushes.
@@ -68,7 +70,8 @@ uv run --locked prek install
 Skip `prek install` when the project is a subdirectory of another repository (use that
 repository's hooks) or when git has a global `core.hooksPath`, which prek refuses.
 The hook records the absolute path of `.venv/bin/prek`. After moving the project or deleting
-`.venv`, run `uv sync --locked` and `uv run --locked prek install` again.
+`.venv`, run `uv sync --locked` and `uv run --locked prek install` again. All worktrees of a
+repository share the hooks, so install them from the main one, which stays.
 
 ## Check everything
 
@@ -94,8 +97,8 @@ about 30 s; an interrupted check prints no summary line. Keep these lines, label
 codes stable: CI logs and tools that run `./scripts/check` rely on them.
 
 Ruff formats the Python code blocks of Markdown files too (```` ```python ```` fences), so the
-check reports an unformatted block in `README.md` or another document; the commit hooks format
-only `.py` and `.pyi` files and do not touch Markdown. `uv run --locked ruff format <file>` fixes
+check reports an unformatted block in `README.md` or another document; the Ruff hooks format
+only `.py` and `.pyi` files, not Markdown. `uv run --locked ruff format <file>` fixes
 a flagged document. To keep the project's Markdown as written, add `exclude = ["*.md"]` under
 `[tool.ruff.format]` (Ruff's linter does not read Markdown); whether to do so is decided per
 project.
@@ -106,15 +109,16 @@ GitHub Actions runs `.github/workflows/ci.yml` on every push and pull request, w
 permissions and no secrets. The job runs on Ubuntu 24.04 with Python 3.12 and has these steps:
 
 ```sh
+uv run --locked betterleaks git . --include=merges,commit-messages \
+  --redact --no-allow-signatures --no-color
 ./scripts/check
-uv run --locked prek run --all-files --show-diff-on-failure
-uv run --locked betterleaks git . --redact --no-color
+uv run --locked prek run --all-files
 uv build
 ```
 
-The second step repeats the commit hooks on all files, because a hook on a computer can be missing
-or skipped. The third one looks for secrets in the whole history. Messages of commits are checked
-only on the computer.
+The first step looks for secrets in the whole history, with merges and commit messages. The third
+one repeats the hooks for files on all files, because a hook on a computer can be missing or
+skipped. The other rules for commit messages are checked only on the computer.
 
 The check syncs the locked environment itself and fails on a stale `uv.lock`. The actions are
 pinned to full commit SHAs, each with its version in a comment: when updating one, change both.
@@ -131,17 +135,19 @@ commit.
 
 Git hooks are managed by [prek](https://github.com/j178/prek), a pre-commit compatible hook
 runner, and configured in `.pre-commit-config.yaml`. `prek install` registers the hooks for
-commits, commit messages and pushes in `.git/hooks`; `uv run --locked prek run` runs those of a
+commits, merges, commit messages and pushes in `.git/hooks`; `uv run --locked prek run` runs those of a
 commit on the staged files by hand. The hooks call the project's own pinned tools through uv, so they
 use the same tool versions as the full check. If this project is a subdirectory of another
 repository, skip `prek install` and rely on that repository's hooks. The hooks:
 
-- nothing private: working files of agents, paths of a home folder, private keys and secrets are
-  refused. In an example write `/home/user/`. betterleaks hides the value that it has found;
-- English only: Cyrillic letters in files, file names and commit messages are refused;
+- nothing private in files and messages: working files of agents, paths of a home folder, private
+  keys and secrets are refused. In an example write `/home/user/`. betterleaks hides the value
+  that it has found, and a comment such as `gitleaks:allow` does not switch it off;
+- English only: Cyrillic letters in files, file names and messages are refused;
 - the message of a commit follows Conventional Commits (see [Commits](#commits));
 - the syntax of YAML, TOML and JSON, conflict markers and files above 500 KiB are reported,
-  spaces at the end of lines and the end of files are corrected;
+  spaces at the end of lines and the end of files are corrected. Two spaces at the end of a line
+  of Markdown stay, because they are a line break;
 - `ruff check --fix` and `ruff format` on staged Python and stub files (lint fixes before
   formatting) rewrite the files they fix;
 - `typos` on staged text files only reports misspellings and never rewrites a file, so fix them

@@ -1,12 +1,12 @@
-# Commit hooks for prek. `uv run --locked prek install` installs all three kinds once per checkout.
+# Hooks for prek. `uv run --locked prek install` installs all kinds once per checkout.
 # Local hooks run the project's own tools through uv, so hook and check versions match. Hooks run
 # in this order; do not put them in one parallel priority group.
 minimum_prek_version: "0.5.7"
-default_install_hook_types: [pre-commit, commit-msg, pre-push]
-# Without it, file hooks would also check the file with the commit message.
-default_stages: [pre-commit]
+# Git starts pre-merge-commit and not pre-commit for a merge without conflicts.
+default_install_hook_types: [pre-commit, pre-merge-commit, commit-msg, pre-push]
+default_stages: [pre-commit, pre-merge-commit]
 repos:
-  # The repository is public: nothing private gets into a commit.
+  # The repository is public and in English.
   - repo: local
     hooks:
       # Ignored by git, but `git add --force` still stages them.
@@ -16,62 +16,45 @@ repos:
         entry: "keep these files out of git (see .gitignore)"
         # Every kind of file, symlinks too.
         types: []
-        files: ^(docs/superpowers|\.agents-workdir)(/|$)|(^|/)(\.superpowers(/|$)|CLAUDE\.local\.md$)
-      # In an example write /home/user/.
-      - id: no-local-paths
-        name: no paths of a home folder
-        language: pygrep
-        entry: '/(?:home|Users)/(?!user\b)[A-Za-z0-9._-]+'
-        types: [text]
-        stages: [pre-commit, commit-msg]
-      - id: betterleaks
-        name: betterleaks (secrets in staged changes)
-        language: system
-        # A variable and not a pipe alone, so that a failure of git refuses the commit too.
-        entry: >-
-          sh -c 'changes=$(git diff --cached --no-color --no-ext-diff --no-textconv
-          --src-prefix=a/ --dst-prefix=b/) && printf "%s\n" "$changes" |
-          uv run --locked betterleaks stdin --git-diff --redact --no-color --log-level=warn'
-        pass_filenames: false
-  - repo: builtin
-    hooks:
-      - id: detect-private-key
-  - repo: local
-    hooks:
-      # Everything in this repository is English, commit messages included. pygrep matches
-      # bytes: these are the UTF-8 sequences of the Cyrillic blocks.
-      - id: no-cyrillic
-        name: no Cyrillic text
-        language: pygrep
-        entry: '[\xd0-\xd3][\x80-\xbf]|\xd4[\x80-\xaf]|\xe1\xb2[\x80-\x8f]|\xe2\xb7[\xa0-\xbf]|\xea(?:\x99[\x80-\xbf]|\x9a[\x80-\x9f])|\xf0\x9e(?:\x80[\xb0-\xbf]|\x81[\x80-\xbf]|\x82[\x80-\x8f])'
-        types: [text]
-        stages: [pre-commit, commit-msg]
-      - id: no-cyrillic-names
-        name: no Cyrillic file names
+        files: ^(docs/superpowers|\.agents-workdir)(/|$)|(^|/)(\.superpowers(/|$)|CLAUDE\.local\.md$)|^\.claude/settings\.local\.json$
+      - id: english-names
+        name: file names in English
         language: fail
         entry: "name files in English"
         types: []
         files: '\p{Cyrillic}'
-      # The subject line follows Conventional Commits; merges, reverts and fixups keep git's form.
-      # Leading blank lines are skipped, comment lines are not: git keeps them in messages given
-      # with -m.
-      - id: conventional-commit
-        name: conventional commit message
-        language: pygrep
-        entry: '\A\n*(?:(?:feat|fix|docs|test|refactor|perf|build|ci|chore|style|revert)(?:\([a-z0-9][a-z0-9.-]*\))?!?: [!-~]|Merge (?:branch|remote-tracking branch|tag|commit|pull request) |(?:Revert|Reapply) "[^"\n]+.*"|(?:fixup|squash|amend)! \S)'
-        args: [--multiline, --negate]
+      - id: text
+        name: English text without paths of a home folder
+        entry: uv run --locked scripts/check_commit.py files
+        language: system
+        types_or: [text, symlink]
+      - id: secrets
+        name: no secrets (betterleaks)
+        entry: uv run --locked scripts/check_commit.py staged
+        language: system
+        types: []
+        pass_filenames: false
+      - id: message
+        name: message of the commit
+        entry: uv run --locked scripts/check_commit.py message
+        language: system
         stages: [commit-msg]
   - repo: builtin
     hooks:
+      - id: detect-private-key
       # Also outside a merge: patches and stashes bring conflict markers too.
       - id: check-merge-conflict
         args: [--assume-in-merge]
       - id: check-yaml
       - id: check-toml
       - id: check-json
+      # Also files that grow, and all files in CI.
       - id: check-added-large-files
+        args: [--enforce-all]
       - id: end-of-file-fixer
+      # Two spaces at the end of a line are a line break in Markdown.
       - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
   - repo: local
     hooks:
       - id: ruff-check

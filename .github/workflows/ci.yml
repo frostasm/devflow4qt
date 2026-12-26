@@ -21,7 +21,11 @@ jobs:
           version: "0.11.16"
           python-version: "3.12"
           enable-cache: true
+      - name: Scan the whole history for secrets
+        run: >-
+          uv run --locked betterleaks git . --include=merges,commit-messages
+          --redact --no-allow-signatures --no-color
       - run: ./scripts/check
-      - run: uv run --locked prek run --all-files --show-diff-on-failure
-      - run: uv run --locked betterleaks git . --redact --no-color
+      # Without the changes of the fixers: they could show a secret in a public log.
+      - run: uv run --locked prek run --all-files
       - run: uv build
