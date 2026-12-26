@@ -32,7 +32,8 @@ wrong and what helps. An unexpected exception keeps its traceback: that is a fau
 
 - Notices are `devflow4qt: notice: …`, details `devflow4qt: detail: …`. Printed commands carry no mark, so that a whole line can be pasted.
 - Python writes a line of standard error at once. Before a program starts, both streams are flushed, so in a pipe a command stands before the output of its program.
-- When nobody reads the output any more, as in `devflow4qt build | head -1` or after the terminal was closed, writing fails with `BrokenPipeError` or `EIO`. The tool then stops as after a signal, without a message.
+- When nobody reads the output any more, as in `devflow4qt build 2>&1 | head -1` or after the terminal was closed, writing fails with `BrokenPipeError` or `EIO`. The tool then stops as after a signal, without a message, and leads both streams to
+  `/dev/null`, so that Python does not complain when it ends. It does not watch for a reader that has gone while the tool writes nothing.
 - `cli.py` prints the notice for a system that was not tested, once in every run of a command that builds, tests or checks.
 
 ### 2. argparse with three changes
@@ -55,17 +56,16 @@ The search goes from the current folder up to the first one with `.git`, a folde
 `<folder of data>/programs/cmake-4.4.5/`, made with
 
 ```sh
-uv pip install --directory DATA --python PYTHON --only-binary :all: --link-mode copy --target DATA/programs/cmake-4.4.5.PID.tmp cmake==4.4.5 && mv -T DATA/programs/cmake-4.4.5.PID.tmp DATA/programs/cmake-4.4.5
+mkdir -p DATA && uv pip install --directory DATA --python PYTHON --only-binary :all: --link-mode copy --target DATA/programs/cmake-4.4.5.PID.tmp cmake==4.4.5 && mv -T DATA/programs/cmake-4.4.5.PID.tmp DATA/programs/cmake-4.4.5
 ```
 
-This is also the line that the tool prints; it does the second step itself with `os.rename()`, after it has seen that the program is in the folder.
+This is also the line that the tool prints; it does the first and the last step itself, the last one with `os.rename()` after it has seen that the program is in the folder.
 
 - A folder with its final name is complete. An interrupted installation leaves only a folder `.tmp`, which a later installation removes when it is older than a day.
 - Two installations at the same time each make their own; the second `rename` fails because the folder is there, and its copy is removed. No lock is needed.
 - `--directory` keeps the uv settings of the project out, not those of the user, such as a mirror. `--link-mode copy` makes the folder independent of the cache of uv, also when a user has chosen symbolic links.
 - The tool starts the real programs in the packages, `cmake/data/bin/cmake` and `bin/ninja` or in older packages `ninja/data/bin/ninja`. The file `bin/cmake` is a script of Python, which would depend on the Python of the caller.
-- One folder for each program, not one for the whole set as adr-0006 puts it: a project that names only its own CMake shares Ninja with the others, and the packages below two programs cannot
-  contradict each other. The purpose of the record stays: outside of the cache, one place for each version. `decisions.md` of `0003-build` lists it (D32).
+- One folder for each program, as adr-0006 says: a project that names only its own CMake shares Ninja with the others, and the packages below two programs cannot contradict each other.
 
 uv itself is the one that `UV` names, which uv sets for the programs that it starts, or else the one in `PATH`. It is only looked for when something has to be installed or the project
 names a version. Without it the status is 3.
@@ -76,8 +76,8 @@ names a version. Without it the status is 3.
 2. A lock file is `uv.lock` in the same folder, or beside the nearest `pyproject.toml` above that has `[tool.uv.workspace]`. Without one the version of the tool is used, with a notice.
 3. `uv export --locked --only-group dev --no-emit-project --no-hashes …` gives the fixed versions. It installs nothing and makes no `.venv/` (tried); `UV_PYTHON_DOWNLOADS=never` keeps it from loading a Python. When it fails, its message is
    shown and the status is 2.
-4. The lines of a needed program go to `uv pip install`, with their markers, so uv decides which one is for this computer. With one line the folder has the name of its version. With several it ends with a digest of the lines, the version of
-   Python and the kind of computer, because uv can choose another one elsewhere. When no line is for this computer, the package is missing in the result, and the version of the tool is used, with a notice.
+4. The lines of a needed program go to `uv pip install`, with their markers, so uv decides which one is for this computer. With one line without a marker the folder has the name of its version. Otherwise it ends with a digest of the lines, the version of
+   Python and the kind of computer, because uv can choose another one elsewhere, or none. When no line is for this computer, the package is missing in the result, and the version of the tool is used, with a notice.
 
 Reading `uv.lock` directly was rejected: its format belongs to uv, and markers and workspaces would have to be understood too.
 
@@ -91,7 +91,7 @@ The value of a changed variable is a list of parts: a text, or a reference to a 
 
 Rejected: looking for the values of the caller in the finished value. It misses a short token, and finds `$PWD` or `$VIRTUAL_ENV` where only the text is the same.
 
-A changed variable is printed before the program, `NAME='value' cmake …`, or with `env` when its name is no word for a shell.
+Changed variables are always printed with `env NAME='value' … cmake …`. Without `env` a shell would use a changed variable already for the next one: in `TEST=new OTHER="$TEST" cmake` OTHER is not the value of the caller (tried by a reviewer).
 
 ### 7. A keeper holds each program
 
@@ -126,7 +126,7 @@ Known limits, accepted: Ctrl-Z stops only the tool while Ninja goes on. A build 
 
 ### 8. Questions run without a keeper
 
-A question is a start whose output the tool reads and the user does not see, such as `uv export`. It runs nothing of the project and takes a fraction of a second, so the tool always waits for its end, at most a minute, and only then looks whether it has to stop.
+A question is a start whose output the tool reads and the user does not see, such as `uv export`. It runs nothing of the project and takes a fraction of a second, so the tool always waits for its end and only then looks whether it has to stop. After a minute it ends the question, and the status is 1 with the name of the program.
 
 It is not printed. When it fails, the tool prints a command that shows the same failure, and then the error output of the program. What the question wrote to standard output is not shown, because an older CMake lists the variables of a preset there.
 

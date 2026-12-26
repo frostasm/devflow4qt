@@ -163,9 +163,9 @@ computer in `~/Qt`, the place of the official installer, it SHALL name them in a
 - **WHEN** `--qt-path ~/Qt/6.8.3` is given, and only `gcc_64` in it holds a Qt
 - **THEN** the exit status is 2, nothing is configured, and the last line names `~/Qt/6.8.3/gcc_64`
 
-### Requirement: Named Qt that does not fit
+### Requirement: Qt that does not fit
 When configuring a new build folder has not led to a Qt that was named, the tool SHALL build nothing, end with 1, and say that the project did not
-accept the named one. The folder stays new.
+accept the named one. When CMake has taken two Qts for one build, the tool SHALL build nothing, end with 1, and name both. The folder stays new.
 
 #### Scenario: Named Qt too old
 - **WHEN** a project asks for Qt 6.9, `--qt-path` names 6.8.3, and `CMAKE_PREFIX_PATH` names 6.10.1
@@ -175,6 +175,11 @@ accept the named one. The folder stays new.
 #### Scenario: Named Qt that is not needed
 - **WHEN** a project looks for Qt 6.9 only if it is there, and `--qt-path` names 6.8.3
 - **THEN** nothing is built, and the exit status is 1
+- **AND** `devflow4qt build` without the option then builds the project without Qt 6
+
+#### Scenario: Two Qts in one build
+- **WHEN** variables of the caller lead `find_package(QT NAMES Qt6 Qt5)` to 6.8.3 and `find_package(Qt6)` to 6.10.1, and `devflow4qt build` runs
+- **THEN** nothing is built, the exit status is 1, and the output names both
 
 ### Requirement: Something is missing
 When configuring fails because CMake finds no compiler, or because a required search for Qt 6 finds none that fits although nobody has named one, the exit status SHALL be 3.

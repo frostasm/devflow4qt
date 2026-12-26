@@ -29,7 +29,7 @@ The design asks CMake and reads its files. It repeats no logic of CMake, such as
 | 5 | the folder is neither reserved nor holds the project; make it, lock it | 1 in use, 2 not usable |
 | 6 | whom it belongs to, its Qt; compared with what this run and the cache name | 2 |
 | 7 | configure | |
-| 8 | after every configuring, also a failed one: the Qt that CMake has taken, compared with the expected one | 1 |
+| 8 | after every configuring, also a failed one: the Qt that CMake has taken; is it one, and the expected one? | 1 |
 | 9 | why configuring failed | 1 or 3 |
 | 10 | write the record; several configurations, build type, sanitizers | 2 for several configurations |
 | 11 | build | 1 |
@@ -41,19 +41,25 @@ A dry run goes through 1 to 6, without making or locking the folder, and prints 
 
 ### 1. CMake answers for a preset
 
-When the project has `CMakePresets.json` or `CMakeUserPresets.json`, `cmake --list-presets=configure` fails when CMake cannot read the files (status 2), and else names the usable presets. If NAME is one of them, the tool asks
+When the project has `CMakePresets.json` or `CMakeUserPresets.json`, `cmake --list-presets=configure` fails when CMake cannot read the files (status 2). Then the tool asks
 
 `cmake -S PROJECT --preset NAME -N -C ask.cmake`
 
-from an empty temporary folder and with the environment that configuring will have. `-N` loads the preset and runs nothing of the project; it makes no file and changes no cache. Three questions take 0.1 seconds together (all tried):
+from an empty temporary folder. `-N` loads the preset and runs nothing of the project; it makes no file and changes no cache. The questions take 0.1 seconds together (all tried):
 
 | Question | Answer |
 |---|---|
-| as above | the build folder. The temporary folder as the answer means that the preset names none, and then it is `build/NAME` |
+| as above | the build folder. The temporary folder as the answer means that the preset names none, and then it is `build/NAME`; a NAME that is no single folder is then refused with 2 |
 | with `-B` for a folder that does not exist | what the preset itself sets. Without this `-B` CMake would mix in the cache of an existing folder, and an old Qt would look like one that the preset names |
 | the same, with `<<NAME>>` as the value of every variable `NAME` of the caller | where the parts of the `environment` come from: `API_TOKEN` is `<<CI_TOKEN>>`, `PATH` is `/x:<<PATH>>` |
 
+When the first question fails, the list decides: with a line that begins with `"NAME"` the preset is wrong, and the message of CMake is shown with status 2; without one there is no such preset, and NAME is a build of the tool or unknown. The list serves for messages only. Its lines cannot be
+taken apart safely, because a name can contain quotes.
+
 The third question is asked only when the preset changes a variable. When a condition of the preset makes its answer differ, so that the parts do not give the real value, the tool leaves this variable out of the printed command and says so in a notice.
+
+**One environment.** The list, the questions and configuring all have the same: that of the caller, with `CMAKE_GENERATOR=Ninja` when the caller has none, and the folder of Ninja in front of `CMAKE_PROGRAM_PATH`. It is the same for a new and an existing folder, where CMake keeps the generator of the cache
+(tried), so a preset that uses these variables always means the same folder. Only `Qt6_ROOT` and `QT_ROOT` are added for configuring; a preset that builds its folder from them is not supported.
 
 `ask.cmake` starts `answer.py` with `cmake -E env`, which adds the values of CMake to the environment, and `answer.py` writes all of it as JSON into a temporary file. So no character needs quoting. The options `-D` of this run are not part of
 a question; they are names of their own. The variables that the preset changes count for the build too, because `cmake --build` alone does not know the preset.
@@ -62,8 +68,6 @@ Rejected: reading the JSON files in Python, which would repeat inheritance, macr
 `cmake --preset NAME` and says that only a real run can find out the folder. When none has it, it prints the build of the tool and says that an included file could name such a preset.
 
 ### 2. Whom a folder belongs to, and its Qt
-
-Two questions that do not depend on each other.
 
 **Whom does it belong to?** The cache answers with `CMAKE_HOME_DIRECTORY`, and only without a cache the record. Links are resolved.
 
@@ -77,13 +81,26 @@ Two questions that do not depend on each other.
 
 The tool writes the record before anything else into a new folder, so a first run that was interrupted leaves a folder that belongs to the project.
 
-**Which Qt does it have?** The record, when it says `accepted`. Otherwise that of the cache, when plain CMake has generated the folder, which `CMakeFiles/TargetDirectories.txt` tells: every generator writes it at the end, also without rules for the installation (tried).
-Otherwise the folder is new.
+**What is in it?** The first row that fits counts.
 
-When the tool refuses the Qt of a new folder after step 8, it removes this file again, which the same run has made. So the folder is still new, and when a developer then configures it with plain CMake, it is a folder of plain CMake.
+| What the folder has | Its Qt | How it is configured |
+|---|---|---|
+| a record `accepted` and a cache | that of the record | as it is |
+| a record `accepted`, no cache | that of the record, which is handed over | with the settings of a new folder |
+| no cache, or the cache that a failed run of the tool has left | none, the folder is new | with the settings of a new folder and the options of the failed runs, and with `--fresh` |
+| `CMakeFiles/TargetDirectories.txt`, which every generator writes at the end, also without rules for the installation (tried) | that of the cache: plain CMake has made it | as it is |
+| anything else: plain CMake has failed, or the tool was killed | none, the folder is new | with the settings of a new folder that the cache lacks |
 
-`devflow4qt-info.txt` has one `name: value` in each line: the project; `state: tried` or `accepted`; the folder of the Qt, resolved, and its version, or `none`; the Qt that `--qt-path` or `-D` has named, as it was written. It is replaced as a whole. Unknown lines are ignored, and a missing one
-means "unknown". `none` binds nothing: when the project finds a Qt later, that one is written down.
+`--fresh` makes CMake forget the cache, and the tool gives the options of the failed runs again. So a retry is the same as a first run: no Qt of the first try is left, CMake looks for everything again and writes it into its log, and no `-D` of the user is lost (tried). The cache of a
+failed run of plain CMake can hold variables that the tool does not know, so it stays.
+
+**The record** `devflow4qt-info.txt` has one `name: value` in each line and is replaced as a whole. Unknown lines are ignored, a missing one means "unknown".
+
+- Always: the project, and `state: tried` or `accepted`.
+- `accepted`: the folder of the Qt, resolved, with its version, or `none`, which binds nothing; and the path of `--qt-path` as it was written, when the Qt was named so.
+- `tried`: `--qt-path` and the `-D` of the failed runs, the later one for the same name, and the time of change of the `CMakeCache.txt` that the tool has left. When it differs, somebody else has configured since.
+
+When a Qt was refused (6), the options that name one are not written down. So a name that does not fit does not come back.
 
 ### 3. The lock is on the folder itself
 
@@ -97,16 +114,14 @@ The message for a folder in use says that a build that was stopped can need up t
 `Qt6_ROOT` and `QT_ROOT` in the environment of `cmake`, for configuring only. They win over `CMAKE_PREFIX_PATH` everywhere, count for `find_package(QT NAMES Qt6 Qt5)`, leave the other libraries alone and give no warning about unused variables (tried).
 Rejected: `-DQt6_DIR`, which `QT NAMES` ignores, and `-DCMAKE_PREFIX_PATH`, which replaces that of a preset. The path is absolute but as the user has written it: a link stays a link, so that a link to another Qt is noticed later.
 
-It is handed over when `--qt-path` or `-D` has named it, now or, while this run names none, in the record, and when the preset names one and `-U` is used.
+It is handed over
 
-A new folder that already has a cache gets, before every configuring:
+- for a new folder whenever there is a direct name (5), no matter who gives it. Also a preset with `Qt6_DIR` needs it, because of `QT NAMES`;
+- for a folder that has a Qt when `--qt-path` has named it once, or when its cache is gone.
 
-- `-U 'Qt6*_DIR' -U QT_DIR -U 'QT_FEATURE_*'`. CMake then looks for Qt again, does not mix two of them and keeps all other variables (tried). It is also needed for the log: CMake writes a search that fails for the second time only after `-U` (tried). When the cache has
-  a `Qt6*_DIR` that lies in no Qt, such as `Qt6Keychain_DIR=/opt/keychain`, the variables are named one by one, without this one.
-- `-U Qt6_ROOT -U QT_ROOT` when the cache has them and this run names another Qt; there they would win over the environment (tried).
-- `-U` for a compiler that the cache calls `NOTFOUND`, for the log.
+In a folder where plain CMake has failed, `-U` removes `Qt6_DIR`, `QT_DIR` and the compilers that the cache calls `NOTFOUND`, and nothing else. Without this CMake does not write the second failure into its log (tried).
 
-With `cmake_minimum_required` below 3.12 CMake ignores `Qt6_ROOT`. Step 8 notices it, and the message shows the same command with `-DQt6_DIR=…` in the place of `--qt-path`.
+With `cmake_minimum_required` below 3.12 CMake ignores `Qt6_ROOT`. Step 8 notices it, and the message shows the same command with `-DQt6_DIR=…` in the place of `--qt-path`, and `-DQT_DIR=…` too when the cache has this name.
 
 ### 5. What names a Qt
 
@@ -114,30 +129,40 @@ With `cmake_minimum_required` below 3.12 CMake ignores `Qt6_ROOT`. Step 8 notice
 |---|---|
 | `--qt-path` | direct |
 | `Qt6_DIR`, `QT_DIR`, `Qt6_ROOT`, `QT_ROOT` in `-D` or in a preset, also in its `environment` | direct |
-| the named Qt of the record of a new folder, when none of the above is there | direct |
-| each folder with a Qt 6 in `CMAKE_PREFIX_PATH` of `-D` or of a preset. In its `environment` those that the variable of the caller has do not count | when nothing is direct; one of them has to be taken |
+| each folder with a Qt 6 in `CMAKE_PREFIX_PATH` of `-D` or of a preset. In its `environment` those that the variable of the caller has do not count | counts when nothing is direct: when CMake takes a Qt 6, it has to be one of them |
+
+The names of this run come first. Only when it has none of them, those of the failed runs in the record count, with the same weight.
 
 Direct names have to agree, or the status is 2. The result is the list of the expected Qts; it is empty when nothing names one. A folder that has a Qt always expects this one: when the list has only others, or `Qt6_DIR` or `QT_DIR` of the cache lies in another Qt 6, the status is 2.
 
 A Qt is the folder of its `Qt6Config.cmake`, resolved, and the version in `Qt6ConfigVersionImpl.cmake` or `Qt6ConfigVersion.cmake`. Below a given folder it is looked for in `cmake/Qt6`, `Qt6`, `lib/cmake/Qt6`, `lib64/cmake/Qt6` and `lib/*/cmake/Qt6`. Two are the same when the folder and the first two
-numbers of the version are.
+numbers of the version are. When the cache names a folder that has no `Qt6Config.cmake` any more, this is still the Qt of the folder, without a version, and no other one is the same.
 
 ### 6. Which Qt was taken
 
 | Configuring | Proof |
 |---|---|
-| succeeded | `cmakeFiles-v1` of the file API lists every file that this run has read, so also each `Qt6…Config.cmake`. No `Qt6Config.cmake` means built without Qt 6. An optional Qt that did not fit is not in the list (tried) |
-| failed | `Qt6_DIR`, `QT_DIR` and `Qt6<Module>_DIR` of the cache |
+| succeeded | `cmakeFiles-v1` of the file API lists every file that this run has read, so also each `Qt6…Config.cmake`. No `Qt6Config.cmake` means built without Qt 6. An optional Qt that is too old is not in the list (tried) |
+| failed | `Qt6_DIR`, `QT_DIR` and `Qt6<Module>_DIR` of the cache, when they name a folder. `NOTFOUND`, or no entry because CMake has stopped before it looked for Qt, proves nothing here and goes to 8 |
 
-A package `Qt6<Name>` counts as a module only when its version has the same first two numbers as the Qt that it lies beside. So `Qt6Keychain` 0.14, which a distribution puts beside its Qt, does not disturb.
+A package `Qt6<Name>` counts as a module only when its version has the same first two numbers as the Qt that it lies beside. So `Qt6Keychain` 0.14, which a distribution puts beside its Qt, does not disturb. `Qt6HostInfo` and `Qt6<Name>Tools` do not count, because a build for another system takes them from
+the Qt of this computer.
 
-When a Qt was expected and the proof has another one, also for a module, or none:
+The Qt is refused with status 1 when
 
-- **A new folder** stays new (2), and the status is 1.
-- **A folder that has a Qt** gets its `CMakeCache.txt` back, which the tool has kept in memory before configuring, and the record stays. The same command then ends in the same way again, and when the reason is gone, such as after a change of the branch, the folder works again without
-  compiling everything (tried). The message says that `-D` of this run was not kept.
+- the proof has two Qts, no matter whether anybody has named one;
+- it is not an expected one;
+- nothing was taken, although configuring succeeded and a direct name of this run or of the failed ones is there.
 
-After a failure this comes before the question why, because the message of CMake in this case is about targets of two Qts and helps nobody. A failure with the expected Qt, or without an expected one, goes to 8.
+A folder that has a Qt and takes none, because the project was told to do without, is built without Qt 6 and keeps the Qt in its record.
+
+After a refusal, and also when a run is stopped while CMake configures:
+
+- **A new folder** stays new: the record says `tried` and has the time of the cache.
+- **A folder that has a Qt** gets its `CMakeCache.txt` back, which the tool has kept in memory before configuring; when it had none, the new one is removed. The record stays. The same command then ends in the same way again, and when the reason is gone, such as after a change of the branch, the folder works
+  again without compiling everything (tried). The message says that `-D` of this run was not kept.
+
+After a failure this comes before the question why, because the message of CMake in this case is about targets of two Qts and helps nobody.
 
 ### 7. The commands
 
@@ -145,12 +170,12 @@ After a failure this comes before the question why, because the message of CMake
 |---|---|
 | build of the tool, new | `cmake -B build/dev -G Ninja -DCMAKE_MAKE_PROGRAM=… -DCMAKE_BUILD_TYPE=Debug -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON` |
 | build of the tool, not new | `cmake -B build/dev` |
-| preset, new | `CMAKE_GENERATOR=Ninja CMAKE_PROGRAM_PATH=… cmake --preset mine -B FOLDER -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON` |
-| preset, not new | `cmake --preset mine -B FOLDER` |
+| preset, new | `env CMAKE_GENERATOR=Ninja CMAKE_PROGRAM_PATH=…:"$CMAKE_PROGRAM_PATH" cmake --preset mine -B FOLDER -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON` |
+| preset, not new | the same without `-D` |
 
-`-B` is always there, so CMake configures exactly the folder that was checked and locked. Behind it come `-U` and the `-D` of the user. When standard output is no terminal and `--verbose` was not given, `--log-level=NOTICE` is added.
+`-B` is always there, so CMake configures exactly the folder that was checked and locked. `--fresh` comes first when 2 says so. Behind it stand the `-D` of the failed runs and those of this run. When standard output is no terminal and `--verbose` was not given, `--log-level=NOTICE` is added.
 
-- A setting of the tool is left out when `-D` of this run, the preset or the cache already has a value for it. So `-DCMAKE_BUILD_TYPE=Release` survives a first run that failed.
+- A setting of the tool is left out when `-D`, the preset or a cache that stays has a value for it that is not empty. A failed run of plain CMake leaves an empty build type (seen in a cache). `-G` and `-DCMAKE_MAKE_PROGRAM` are left out together when a cache that stays names a generator.
 - The generator of a preset cannot be asked for: the answer is empty for a new folder (tried). `CMAKE_GENERATOR` changes only a preset that names none (tried), and the value of the caller stays. `CMAKE_PROGRAM_PATH` leads to the folder that holds only Ninja; `-DCMAKE_MAKE_PROGRAM` would break
   a preset with Makefiles. A Ninja in `CMAKE_PREFIX_PATH` would win over it, which is a choice of the user.
 - A folder with a cache keeps its build program. When that file is gone and the generator is Ninja, it gets `-DCMAKE_MAKE_PROGRAM` with the Ninja of the tool.
@@ -158,7 +183,8 @@ After a failure this comes before the question why, because the message of CMake
   warn about C flags in a project without C, as it would for `-DCMAKE_C_FLAGS`. It also gets `CC=gcc CXX=g++` when both are on the computer and the caller has set neither.
 - A finding of the sanitizer for undefined behavior does not end the program. That stays the default, because the requirements ask for a report; `test` decides how a finding fails a test.
 
-The build is `cmake --build FOLDER [-j N]`, with the variables of the preset. Under the same condition as `--log-level`, `-- --quiet` is added when the generator is Ninja and `ninja --version` says 1.11 or newer.
+The build is `cmake --build FOLDER [-j N]`, with the variables of the preset. Under the same condition as `--log-level`, `-- --quiet` is added when the generator is Ninja and `ninja --version` says 1.11 or newer. A dry run cannot know the generator of a preset in a new folder; it leaves `-- --quiet` out and
+says so.
 
 ### 8. Why configuring failed
 
@@ -167,7 +193,9 @@ The status is 3 only with a proof from this run. The tool remembers the size of 
 | Proof | Meaning |
 |---|---|
 | the last event `find-v1` for `CMAKE_C_COMPILER` or `CMAKE_CXX_COMPILER` has `found: false`, and the cache calls this compiler `NOTFOUND` | no compiler |
-| the last event `find_package-v1` is for `Qt6`, or for `QT` with `Qt6` in its names, it is required and `found: null`, the cache has `Qt6_DIR-NOTFOUND` or `QT_DIR-NOTFOUND`, and no Qt is expected | no Qt that fits; `version_request` says which one was asked for |
+| the last event `find_package-v1` is for `Qt6`, or for `QT` with `Qt6` in its names, it is required and `found: null`, the cache has `Qt6_DIR-NOTFOUND` or `QT_DIR-NOTFOUND`, | no Qt that fits; `version_request` says which one was asked for |
+
+When no Qt fits and a direct name is there, the status is 1 all the same: the project did not accept the named one. For a folder that has a Qt, the commands also remove the folder (9).
 
 Everything else is 1, also a `CXX` of the caller that is not there: CMake names it. CMake 4.1 or newer writes these events; with an older one that a project has named, a failure is 1. The log is YAML, but CMake always writes it in the same form, one key in a line, so a reader for these keys is enough.
 
@@ -190,9 +218,9 @@ A build of the tool gets a notice when its build type is another one. `asan` als
 ## Tests
 
 - Who the folder belongs to, its Qt and the names of a Qt act on each other: folder × who names a Qt × same, other or none × preset or not × what CMake takes. PICT chooses the combinations; the expected result comes from the tables above, written down by hand.
-- Stand-ins for Qt are enough for the choice, the refusal and the messages. Real Qt is needed for the library with a QML module, both ways of `find_package`, the run path and the retry with `-U`. These tests carry the mark `qt` and need the variable
-  `DEVFLOW4QT_TEST_QT` with the folders of two versions. Without it they are skipped, and the CI fails when it is not set.
-- The CI gets a group with the Qt of Ubuntu 24.04 and one that aqtinstall downloads, beside the groups that are there.
+- Stand-ins for Qt are enough for the choice, the refusal and the messages. Real Qt is needed for the library with a QML module, both ways of `find_package`, the run path and the retry with another Qt. These tests carry the mark `qt` and need the variable
+  `DEVFLOW4QT_TEST_QT` with the folders of two versions, the older one first. Without it they are skipped, and the CI fails when it is not set.
+- The CI gets one group more, with the packages of Qt 6.4 of Ubuntu 24.04 and a 6.8.3 that aqtinstall downloads.
 
 ## Risks
 
@@ -201,3 +229,6 @@ A build of the tool gets a notice when its build type is another one. `asan` als
 - CMake 3.28 prints the environment of a preset while it configures, with all values (tried by a reviewer). A project that names such a CMake gets this with plain CMake too.
 - A project that writes a default for `CMAKE_INSTALL_RPATH_USE_LINK_PATH` into the cache does not get it, because the value of the tool is there first. A plain `set()` wins. `docs/project-interface.md` says so.
 - In a project without any target CMake warns that this variable was not used, although the user never set it.
+- A project that looks for Qt 6 only if it is there, with a module that is missing, goes on without Qt 6. CMake has read `Qt6Config.cmake` all the same, and neither its files nor its log show the difference (tried), so the last line names this Qt.
+- When a wrong Qt was refused after CMake had generated the build, its rules stay until the next configuring. Plain `cmake --build` configures first, because the cache is newer; a project with `CMAKE_SUPPRESS_REGENERATION` switches that off.
+- A retry needs `--fresh`, which CMake has since 3.24. A project that names an older one gets the message of CMake.

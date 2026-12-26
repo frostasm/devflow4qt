@@ -73,6 +73,7 @@ gets a test that starts the command and carries its name as a mark.
 - [ ] 12.8 Scenario: Folder without a Qt
 - [ ] 12.9 Scenario: Named Qt too old
 - [ ] 12.10 Scenario: Named Qt that is not needed
+- [ ] 12.11 Scenario: Two Qts in one build
 
 ## 13. Something is missing
 
@@ -89,16 +90,17 @@ gets a test that starts the command and carries its name as a mark.
 ## 14. The Qt of an existing folder
 
 - [ ] 14.1 The comparison before and after configuring, the cache that is put back
-- [ ] 14.2 Scenario: Another Qt
-- [ ] 14.3 Scenario: Preset with a new Qt
-- [ ] 14.4 Scenario: Changed by plain CMake
-- [ ] 14.5 Scenario: Another variable
-- [ ] 14.6 Scenario: Link to the same Qt
-- [ ] 14.7 Scenario: Link to another Qt
-- [ ] 14.8 Scenario: Folder that plain CMake has made
-- [ ] 14.9 Scenario: Project that asks for more
-- [ ] 14.10 Scenario: Qt that is gone
-- [ ] 14.11 Scenario: Folder around other builds
+- [ ] 14.2 The combinations that PICT chooses
+- [ ] 14.3 Scenario: Another Qt
+- [ ] 14.4 Scenario: Preset with a new Qt
+- [ ] 14.5 Scenario: Changed by plain CMake
+- [ ] 14.6 Scenario: Another variable
+- [ ] 14.7 Scenario: Link to the same Qt
+- [ ] 14.8 Scenario: Link to another Qt
+- [ ] 14.9 Scenario: Folder that plain CMake has made
+- [ ] 14.10 Scenario: Project that asks for more
+- [ ] 14.11 Scenario: Qt that is gone
+- [ ] 14.12 Scenario: Folder around other builds
 
 ## 15. Settings and sanitizers
 
