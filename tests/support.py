@@ -3,6 +3,7 @@
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final, NamedTuple
@@ -15,6 +16,11 @@ from devflow4qt.programs import Program
 not_as_root: Final = pytest.mark.skipif(
     os.geteuid() == 0, reason="root reads every file"
 )
+
+# A build step that leaves the file `built` in the build folder.
+STEP: Final = "add_custom_target(step ALL COMMAND ${CMAKE_COMMAND} -E touch built)\n"
+# The last line after `dev` of a project without Qt.
+BUILT: Final = "devflow4qt: built build/dev (Debug) without Qt 6"
 
 # CMake code in front of find_package() that hides the Qt of this computer.
 ISOLATED: Final = """\
@@ -82,6 +88,64 @@ class Result(NamedTuple):
 def cmake_lines(text: str) -> list[str]:
     """Return the lines of an output with which the tool has started CMake."""
     return [line for line in text.splitlines() if _CMAKE_LINE.fullmatch(line)]
+
+
+def plain_cmake(
+    programs: Mapping[str, Program],
+    project: Path,
+    *options: str,
+    env: Mapping[str, str] = {},
+) -> subprocess.CompletedProcess[str]:
+    """Configure `build/dev` as a developer does without the tool."""
+    return subprocess.run(
+        [programs["cmake"].path, "-B", "build/dev", *options],
+        cwd=project,
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def paste(lines: list[str], project: Path, env: Mapping[str, str] = {}) -> None:
+    """Run printed lines in a shell in the folder of the project."""
+    subprocess.run(
+        ["sh", "-e"],
+        input="\n".join(lines),
+        cwd=project,
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+
+def write_pyproject(folder: Path, dev: str, more: str = "") -> None:
+    """Write a `pyproject.toml` with these entries in the group `dev`."""
+    _write(
+        folder / "pyproject.toml",
+        f'[project]\nname = "{folder.name}"\nversion = "1"\n'
+        f'requires-python = ">=3.12"\n[dependency-groups]\ndev = [{dev}]\n{more}',
+    )
+
+
+def lock(folder: Path) -> None:
+    """Make the `uv.lock`; without the network when the cache of uv is enough."""
+    uv = os.environ.get("UV", "uv")
+    command = [uv, "lock", "--quiet", "--python", sys.executable]
+    offline = subprocess.run(
+        [*command, "--offline"], cwd=folder, capture_output=True, check=False
+    )
+    if offline.returncode:
+        subprocess.run(command, cwd=folder, check=True)
+
+
+def contents(folder: Path) -> dict[str, bytes]:
+    """Return every file and folder below a folder, each file with its content."""
+    return {
+        str(path.relative_to(folder)): path.read_bytes() if path.is_file() else b""
+        for path in folder.rglob("*")
+    }
 
 
 def write_project(

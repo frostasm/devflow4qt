@@ -45,30 +45,30 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 9. Projects, programs and the environment
 
-- [ ] 9.1 Tests on the command line
-- [ ] 9.2 Scenario: Subfolder
-- [ ] 9.3 Scenario: Example that is a project of its own
-- [ ] 9.4 Scenario: Worktree in another checkout
-- [ ] 9.5 Scenario: Project only in a comment
-- [ ] 9.6 Scenario: No project
-- [ ] 9.7 Scenario: Unusual path
-- [ ] 9.8 Scenario: One of several projects
-- [ ] 9.9 Scenario: No call of its own
-- [ ] 9.10 Scenario: Folder without a project
-- [ ] 9.11 Scenario: First build on a computer
-- [ ] 9.12 Scenario: Without the network
-- [ ] 9.13 Scenario: Interrupted installation
-- [ ] 9.14 Scenario: Two installations at the same time
-- [ ] 9.15 Scenario: Version of the project
-- [ ] 9.16 Scenario: Version without a lock file
-- [ ] 9.17 Scenario: Lock file that does not fit
-- [ ] 9.18 Scenario: Member of a workspace
-- [ ] 9.19 Scenario: Lock file that does not matter
-- [ ] 9.20 Scenario: Programs cannot be downloaded
-- [ ] 9.21 Scenario: Computer without uv
-- [ ] 9.22 Scenario: Environment of another project
-- [ ] 9.23 Scenario: Ninja of plain CMake
-- [ ] 9.24 Scenario: Ninja of an earlier version
+- [x] 9.1 Tests on the command line
+- [x] 9.2 Scenario: Subfolder
+- [x] 9.3 Scenario: Example that is a project of its own
+- [x] 9.4 Scenario: Worktree in another checkout
+- [x] 9.5 Scenario: Project only in a comment
+- [x] 9.6 Scenario: No project
+- [x] 9.7 Scenario: Unusual path
+- [x] 9.8 Scenario: One of several projects
+- [x] 9.9 Scenario: No call of its own
+- [x] 9.10 Scenario: Folder without a project
+- [x] 9.11 Scenario: First build on a computer
+- [x] 9.12 Scenario: Without the network
+- [x] 9.13 Scenario: Interrupted installation
+- [x] 9.14 Scenario: Two installations at the same time
+- [x] 9.15 Scenario: Version of the project
+- [x] 9.16 Scenario: Version without a lock file
+- [x] 9.17 Scenario: Lock file that does not fit
+- [x] 9.18 Scenario: Member of a workspace
+- [x] 9.19 Scenario: Lock file that does not matter
+- [x] 9.20 Scenario: Programs cannot be downloaded
+- [x] 9.21 Scenario: Computer without uv
+- [x] 9.22 Scenario: Environment of another project
+- [x] 9.23 Scenario: Ninja of plain CMake
+- [x] 9.24 Scenario: Ninja of an earlier version
 
 ## 16. Stopping a build
 
