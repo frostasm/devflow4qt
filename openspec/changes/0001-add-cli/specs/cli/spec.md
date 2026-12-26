@@ -122,29 +122,14 @@ commands name those that the tool changes.
 - **WHEN** a variable of the caller holds a token that no program of the build prints, and `devflow4qt build --verbose` runs
 - **THEN** the details are shown, and neither standard output nor standard error holds the token
 
-### Requirement: Log file
-Every command SHALL accept `--log-file FILE`. It SHALL add to the end of FILE the time, the version of the tool, the arguments, the details of
-`--verbose`, the printed commands, the notices and errors of the tool and the output of the programs. The screen SHALL show the same as
-without this option, except that colors and the progress of a program may be missing. The help SHALL say that the file holds paths of this
-computer.
-
-#### Scenario: Log of a failure
-- **WHEN** a source file does not compile, and `devflow4qt build --log-file build.log` runs
-- **THEN** `build.log` holds the command, the message of the compiler, the details, and the last line that begins with `devflow4qt:`
-- **AND** the message and this last line are on the screen too, the details are not, and the exit status is 1
-
-#### Scenario: Two runs with one file
-- **WHEN** two commands one after the other get the same `--log-file`
-- **THEN** the file holds both runs, and each begins with its time, the version of the tool and its arguments
-
-#### Scenario: Log that cannot be written
-- **WHEN** the folder of the file for `--log-file` does not exist
-- **THEN** the exit status is 2, and nothing is started
+#### Scenario: Everything in a file
+- **WHEN** a source file does not compile, and a user starts the line with which the help of `build` shows how to save a run in a file
+- **THEN** the file holds the printed commands, the details, the message of the compiler and the last line, and the exit status is 1
 
 ### Requirement: Dry run
 Every command that changes a file SHALL accept `--dry-run`. It SHALL then print the lines of a real run to standard output,
 name what only a real run can find out, and change neither the project nor the folder of data of the tool nor the system. Caches of uv and
-Python, temporary folders and the file of `--log-file` do not count. It SHALL end with 2 when it can see that the arguments or the
+Python and temporary folders do not count. It SHALL end with 2 when it can see that the arguments or the
 settings of the project are wrong, otherwise with 0, even if something is missing that a real run needs.
 
 #### Scenario: Dry run on a new computer

@@ -10,7 +10,7 @@ commands follow in changes of their own, as `openspec/config.yaml` divides them,
 
 - New: a command finds its project from a subfolder, or takes it from `--project FOLDER`.
 - New: the same help, printed commands, dry run, exit statuses, errors, number of jobs and way to stop in every command.
-- New: `--verbose` and `--log-file FILE` show what a command has found out and done, for the case that something does not work.
+- New: `--verbose` shows what a command has found out and why it decided so, for the case that something does not work.
 - New: the tool brings CMake, Ninja and its other programs itself.
 
 ## Capabilities
@@ -35,3 +35,4 @@ None.
 - What a single command does, such as what `build` says when Qt or a compiler is missing.
 - A setting for the options, in a file or in a variable of the environment. Nobody has needed one yet (`docs/todo.md`).
 - Colors and progress of its own: the programs behind the tool print theirs.
+- An option that writes a log. The shell can write everything into a file (`docs/todo.md`).

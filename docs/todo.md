@@ -62,6 +62,17 @@ the first command that needs more, such as a threshold for the coverage or a ste
 
 Such a file stays optional: a project without it works with the tool too.
 
+## A log beside the screen
+
+For every command. `devflow4qt build --verbose > build.log 2>&1` saves a run, but then the screen stays empty. An option `--log-file FILE` would
+write both. Two reviews showed what it has to solve first:
+
+- It may not write into a file of the project by mistake, such as `uv.lock`, nor into a folder that the tool empties.
+- The output of the programs goes through the tool, so they no longer write to a terminal: colors and progress change, and a program
+  of `run` can behave differently.
+- A process that stays in the background keeps the output open, and the command may not wait for it.
+- What the exit status is when the log cannot be written any more.
+
 ## Packages for users
 
 `install` puts a program into a folder. A `.deb`, an AppImage or a Flatpak would be easier to hand to a user, but each of them is a
