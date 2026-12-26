@@ -10,17 +10,13 @@ from pathlib import Path
 from typing import Any, Final, NoReturn, override
 
 from devflow4qt.output import COMMAND, Output, Status, Stopped, ToolError, flush
+from devflow4qt.project import find_project
 
 DISTRIBUTION: Final = "devflow4qt"
 
 # A command gets its arguments, its project and the output; it returns the last line.
 type Handler = Callable[[argparse.Namespace, Path, Output], str]
 COMMANDS: Mapping[str, Handler] = {}
-
-
-def find_project(start: Path, named: Path | None) -> Path:
-    """Return the folder of the project of a command; `project.py` will do it."""
-    raise NotImplementedError
 
 
 class Parser(argparse.ArgumentParser):
