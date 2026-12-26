@@ -15,10 +15,31 @@ Notes for coding agents working on `devflow4qt`. `CLAUDE.md` imports this file.
 - At run time the package uses only the Python standard library: `dependencies` in
   `pyproject.toml` stays empty. Development tools go to the `dev` dependency group.
 - Everything in the repository is in English: code, comments, documentation and commit messages.
-- Every commit that an AI agent creates ends with the trailer
-  `Generated-by: <tool>[:<model>[:<effort>]]`, for example
-  `Generated-by: claude-code:claude-opus-5-6:high`. Leave out a part that you do not know together
-  with the parts after it; never guess. Commits that a person writes carry none.
+
+## Commit trailers
+
+Trailers stand in the last paragraph of the commit message. An AI agent is named as
+`<tool>[:<model>[:<effort>]]`, for example `claude-code:claude-opus-5-6:high`. Leave out a part that
+you do not know together with the parts after it; never guess.
+
+- `Generated-by: <agent>` stands in every commit that an AI agent creates. Commits that a person
+  writes carry none.
+- `AI-reviewed-by: <agent>` stands in every commit that fixes findings of an AI review, one line for
+  each reviewer whose findings the commit fixes.
+  - It applies to every AI review: a review step of a development workflow as well as a separate
+    review by another model or by the same one.
+  - A reviewer is an agent that did not write the change: another model, or the same model with a
+    fresh context (a subagent or a separate session). An author who checks their own work, a linter
+    and a test are not reviewers.
+  - Take the model and the effort from the review report or from the parameters of its launch, not
+    from the plan.
+  - Commit the fixes apart from other changes. The trailer of such a commit says who found the
+    problems. It does not say that the fix was reviewed.
+  - A review that led to no fix, because it found nothing or its findings were rejected, is named in
+    the merge commit of the branch into `main`. Merge with `--no-ff`, so that this commit exists.
+- `Reviewed-by: <name> <email>` is only for people. Add it only when that person says that they
+  reviewed the change; a consent to merge is not a review. Without this trailer no person is known
+  to have reviewed the change.
 
 ## Commands
 

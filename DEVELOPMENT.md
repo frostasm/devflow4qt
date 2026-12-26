@@ -110,7 +110,8 @@ To test newer Python versions as well, add the commands of [Python versions](#py
 ## Commits
 
 Commit messages follow Conventional Commits in English (`feat: …`, `fix: …`, `docs: …`);
-commit trailers are allowed. Update `CHANGELOG.md` for user-visible changes in the same
+commit trailers are allowed, and those that name AI agents and reviewers are defined in
+[AGENTS.md](AGENTS.md#commit-trailers). Update `CHANGELOG.md` for user-visible changes in the same
 commit.
 
 ## Commit hooks
