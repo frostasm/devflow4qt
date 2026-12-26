@@ -1,7 +1,60 @@
-# Commit hooks for prek. They run the project's own ruff and typos through uv, so hook and check
-# versions match. Hooks run in this order; do not put them in one parallel priority group.
+# Hooks for prek. `uv run --locked prek install` installs all kinds once per checkout.
+# Local hooks run the project's own tools through uv, so hook and check versions match. Hooks run
+# in this order; do not put them in one parallel priority group.
 minimum_prek_version: "0.5.7"
+# Git starts pre-merge-commit and not pre-commit for a merge without conflicts.
+default_install_hook_types: [pre-commit, pre-merge-commit, commit-msg, pre-push]
+default_stages: [pre-commit, pre-merge-commit]
 repos:
+  # The repository is public and in English.
+  - repo: local
+    hooks:
+      # Ignored by git, but `git add --force` still stages them.
+      - id: never-commit-working-files
+        name: never commit working files of agents
+        language: fail
+        entry: "keep these files out of git (see .gitignore)"
+        # Every kind of file, symlinks too.
+        types: []
+        files: ^(docs/superpowers|\.agents-workdir)(/|$)|(^|/)(\.superpowers(/|$)|CLAUDE\.local\.md$)|^\.claude/settings\.local\.json$
+      - id: english-names
+        name: file names in English
+        language: fail
+        entry: "name files in English"
+        types: []
+        files: '\p{Cyrillic}'
+      - id: text
+        name: English text without paths of a home folder
+        entry: uv run --locked scripts/check_commit.py files
+        language: system
+        types_or: [text, symlink]
+      - id: secrets
+        name: no secrets (betterleaks)
+        entry: uv run --locked scripts/check_commit.py staged
+        language: system
+        types: []
+        pass_filenames: false
+      - id: message
+        name: message of the commit
+        entry: uv run --locked scripts/check_commit.py message
+        language: system
+        stages: [commit-msg]
+  - repo: builtin
+    hooks:
+      - id: detect-private-key
+      # Also outside a merge: patches and stashes bring conflict markers too.
+      - id: check-merge-conflict
+        args: [--assume-in-merge]
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      # Also files that grow, and all files in CI.
+      - id: check-added-large-files
+        args: [--enforce-all]
+      - id: end-of-file-fixer
+      # Two spaces at the end of a line are a line break in Markdown.
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
   - repo: local
     hooks:
       - id: ruff-check
@@ -20,3 +73,11 @@ repos:
         entry: uv run --locked typos --force-exclude
         language: system
         types: [text]
+      # Checks the files of the working tree, not the commits that are pushed.
+      - id: full-check
+        name: full check
+        entry: uv run --locked scripts/check.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

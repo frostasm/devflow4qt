@@ -15,10 +15,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0  # the scan for secrets reads the whole history
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: "0.11.16"
           python-version: "3.12"
           enable-cache: true
+      - name: Scan the whole history for secrets
+        run: >-
+          uv run --locked betterleaks git . --include=merges,commit-messages
+          --redact --no-allow-signatures --no-color
       - run: ./scripts/check
+      # Without the changes of the fixers: they could show a secret in a public log.
+      - run: uv run --locked prek run --all-files
       - run: uv build
