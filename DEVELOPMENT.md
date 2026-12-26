@@ -233,6 +233,10 @@ Artifacts go in `dist/`. uv builds the sdist and then its wheel from that sdist,
 relying on `.git` metadata. Wheels have no development-tool dependencies.
 Publishing to PyPI is outside this project's current scope.
 
+## Versioning
+
+The project follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
+
 ## Releasing
 
 For the first release, replace `Unreleased` in the sole `## [0.1.0] - Unreleased` changelog
