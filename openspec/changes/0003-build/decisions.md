@@ -1,7 +1,7 @@
 # Decisions
 
 What the requirements of the owner left open, decided with [docs/goal.md](../../../docs/goal.md). Two models of different families, Opus 5.6 and GPT 6.2 Sol, answered the
-questions on their own; "both" means that they agreed. D16 to D22 come from their review of the requirements and from trials with CMake 4.4.5. The status of all is
+questions on their own; "both" means that they agreed. D16 to D31 come from their two reviews of the requirements and from trials with CMake 4.4.5. The status of all is
 `proposed` until the owner has read them.
 
 | ID | Decision | Reason | Who | Undo |
@@ -26,5 +26,14 @@ questions on their own; "both" means that they agreed. D16 to D22 come from thei
 | D18 | The variables of a preset count for the build too, not only for configuring | without them a build step can miss what it needs, and the user would go back to CMake | one model | easy |
 | D19 | Presets that CMake cannot read stop also a build of the tool | the file is wrong, and nobody can tell what the user wanted | one model | easy |
 | D20 | After a rename of the project its build folder is refused, with the command that removes it | CMake refuses such a folder too | one model | easy |
-| D21 | The tool shows a command that removes a build folder, but never starts it | nothing of the user is lost unasked. One model wanted to show it only for folders that the tool has made; the hint about lost variables is enough | agent | easy |
+| D21 | The tool shows a command that removes a build folder, but never starts it, and shows it only for a folder in the project that holds no other build folder | nothing of the user is lost unasked. `rm -r build` would also remove `build/release` | both | easy |
 | D22 | `~/Qt` is searched only for a Qt of this computer, on Linux on x64 `gcc_64` | the installer puts Qt for Android and WebAssembly there too | one model | easy |
+| D23 | A preset and `-D` name a Qt also with `CMAKE_PREFIX_PATH`, the variables of the caller never | tried: CMake keeps the old Qt of a folder when a team changes the preset, without a word. A variable of the caller is for everything on the computer (D05) | both | easy |
+| D24 | The Qt is compared again after configuring, with its modules. Another one ends with 1 | tried: when a project asks for more than its Qt offers, CMake takes another one for a part of it | both | easy |
+| D25 | A folder stays new until it was configured with a Qt that the tool accepts, and keeps its variables until then | a first try that failed must not cost a `-D`, nor decide the Qt | both | easy |
+| D26 | A named Qt that does not fit ends with 1 in every case | one reason, one status, no matter what else is on the computer | both | hard: a status is a promise |
+| D27 | A preset can use `build/` itself while other builds are in it | common in projects, and `build` makes `build/dev` there | one model | easy |
+| D28 | A value that a preset takes from a variable of the caller is printed as `$NAME` | the log of a CI would show a token otherwise; the pasted line still does the same | one model | easy |
+| D29 | When the tool is killed, its programs are stopped too | otherwise Ninja goes on unseen, and a new run would have to wait for it or disturb it | agent; the models only asked for a refusal | medium |
+| D30 | In a pipe the messages that CMake calls `STATUS` are left out, also those of a project; `--verbose` shows them | CMake writes its progress with the same level. One model wanted to pass on those of a project | agent, the simpler way | easy |
+| D31 | A build of the tool without its build type or its sanitizers is reported, no matter who removed them | tried: a project that sets `CMAKE_CXX_FLAGS` itself loses the sanitizers, and the user would trust a build that finds nothing | both | easy |

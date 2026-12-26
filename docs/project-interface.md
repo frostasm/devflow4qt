@@ -25,7 +25,7 @@ runs no code of CMake to find this out.
 
 | What | For | Without it |
 |---|---|---|
-| every preset for configuring in `CMakePresets.json` and `CMakeUserPresets.json` that is not hidden and not switched off on this computer. One with several configurations in one folder is refused | the build with its name, with the settings of the preset, also when they differ from the table below, and in its folder, or in `build/<name>` when it names none. `check` takes only the settings | the names of the table below are always there: the tool sets such a build up itself, in `build/<name>` |
+| every preset for configuring in `CMakePresets.json` and `CMakeUserPresets.json` that is not hidden and not switched off on this computer. One with several configurations in one folder is refused | the build with its name, with the settings of the preset, also when they differ from the table below, and in its folder, or in `build/<name>` when it names none. `check` takes only the settings | `dev`, `release` and `asan` of the table below are always there: the tool sets such a build up itself, in `build/<name>`. The other two are only for `check` |
 | versions in the group `dev` of the `pyproject.toml` in the folder of the project, not of one above it, fixed by its `uv.lock`, which for a member of a uv workspace is in the root of the workspace. uv takes the version for this computer when the file names several | CMake, clang-tidy and the other programs that the tool starts | the versions that the tool names ([adr-0006](decisions/0006-the-tool-names-the-versions-of-its-programs.md)) |
 | the settings of a formatter or an analyzer, in any file that the program itself reads, such as `.clang-format`, `.clang-tidy`, `typos.toml` or `[tool.typos]` in `pyproject.toml` | the step of `check` and `format` that these settings belong to | the step is left out, and the output names it and the missing settings |
 | an installation component `qt` that copies Qt, made with the deploy script of Qt and marked with `EXCLUDE_FROM_ALL`. The program has to look for Qt beside itself, which `qt_standard_project_setup()` sees to | `install --with-qt` | `--with-qt` is refused. `install` does what the project says: when its deploy script is not marked with `EXCLUDE_FROM_ALL`, every installation copies Qt |
@@ -43,14 +43,14 @@ runs no code of CMake to find this out.
 | `strict-gcc` | GCC, Release, warnings are errors | `check` |
 | `coverage` | GCC, Debug, counts the lines that ran | `check` |
 
-A new build folder gets the Qt of `--qt-path`, otherwise the one that `setup qt` has chosen, otherwise the one that CMake finds, as it always
-does. The tool hands it over beside `CMAKE_PREFIX_PATH`, which still counts for other libraries. CMake does not look into
+A new build folder gets the Qt of `--qt-path`, otherwise the one that a preset or `-D` names with a variable of CMake, otherwise the one that `setup qt` has chosen, otherwise the one
+that CMake finds, as it always does. The tool hands it over beside `CMAKE_PREFIX_PATH`, which still counts for other libraries. CMake does not look into
 `~/Qt`, the usual place of the official installer. The tool looks there only to name the versions that a user could choose. A build
 folder keeps its Qt.
 
 The tool brings its own Ninja. A preset or a build folder that already names the path of another one keeps it as long as it is there, also one of an earlier version of the tool.
 
-The tool also switches `CMAKE_INSTALL_RPATH_USE_LINK_PATH` on when neither the project nor the user has set it; otherwise an installed
+In a new build folder, also in that of a preset, the tool switches `CMAKE_INSTALL_RPATH_USE_LINK_PATH` on when neither the project nor the user has set it; otherwise an installed
 program does not find a Qt outside of the system. This is for the Qt of this computer, not for a copy beside the program.
 
 Who also builds with plain CMake after `setup qt` can put the link `.qt` into a preset, behind the variable of the caller:
@@ -107,8 +107,8 @@ Python package keeps its own arrangement and adds `devflow4qt` to a group.
 `devflow4qt-info.txt` lets `build` notice a change of Qt, also one that plain CMake has made. A folder without this file, which only
 plain CMake has configured, keeps its Qt and gets the file.
 
-`build/install`, `build/check` and `build/pre-push` in the project belong to the tool, which empties them. A preset can name `build/` itself,
-but not one of these three or a folder in them: the command then ends with 2 and removes nothing.
+`build/install`, `build/check` and `build/pre-push` in the project belong to the tool, which empties them. A preset can name `build/` itself, also beside
+other builds in it, but not one of these three or a folder in them, nor one that holds the project: the command then ends with 2 and removes nothing.
 
 Outside of the project a folder can hold files of somebody else, or be shared by two projects by mistake. There the tool empties or removes a folder only when its
 `devflow4qt-info.txt` names this project. It does not use a build folder whose `CMakeCache.txt` names another project.
