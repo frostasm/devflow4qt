@@ -27,7 +27,8 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 
 1. `uv sync --locked`, then `uv run --locked prek install` once per checkout (see
    [Set up a fresh checkout](#set-up-a-fresh-checkout) for when to skip it).
-2. Change behavior together with its tests; a bug fix comes with a test that reproduces the
+2. Agree on the requirements first when a command changes, as [openspec/README.md](openspec/README.md)
+   says. Change behavior together with its tests; a bug fix comes with a test that reproduces the
    bug.
 3. Run `uv run --locked pytest -k <name>` while working.
 4. Stage the change and run `uv run --locked prek run`; review and stage what the hooks fixed.
@@ -46,6 +47,9 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 - `.pre-commit-config.yaml`: staged-file hooks.
 - `.github/workflows/ci.yml`: the CI job on GitHub Actions.
 - `AGENTS.md` and `CLAUDE.md`: short notes for coding agents that point to this guide.
+- `docs/decisions/`: the decisions behind the tool, one file each, with an index.
+- `docs/project-interface.md`: what the tool expects from a project that uses it.
+- `openspec/`: the requirements of the commands and how a change goes.
 - `docs/known-issues.md`: known problems, including those found on unsupported platforms;
   record each one there.
 

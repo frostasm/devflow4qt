@@ -1,0 +1,30 @@
+schema: spec-driven
+
+context: |
+  This repository is devflow4qt, a Python package with one command, devflow4qt, for the daily work on Qt 6 projects that use
+  CMake. People, scripts and AI agents start it in a project as `uv run devflow4qt COMMAND`.
+  docs/decisions/ holds the decisions behind it, docs/project-interface.md what it expects from a project. Do not repeat
+  them in a requirement, refer to them.
+  Everything is written in English, in plain words and short sentences.
+  Linux on x64 with GCC is supported first. Do not promise Windows, macOS, arm64 or Clang.
+
+  Constraints for every change:
+  - Python 3.12 or newer, only the standard library. A pinned tool of the project, such as CMake, is started through uv and
+    never imported; programs of the system, such as git, are started as they are.
+  - The tool names no template and no other project. It takes the settings of a project only from the files that
+    docs/project-interface.md names. A change that needs more from a project changes this page too.
+  - The exit statuses are 0, 1, 2 and 3 with the meaning of docs/decisions/0006-four-exit-statuses.md.
+  - What goes stale, such as names of packages and mirrors, is data in JSON files, not code.
+  - Building, testing and installing a project stay possible with plain CMake and CTest, in the same folders.
+
+rules:
+  proposal:
+    - One command is one change with one capability, so that a review stays small. What holds for all commands is in the
+      capability `cli`, and a command only says what is special about it.
+  specs:
+    - Describe what a user or an agent can observe, not how the code is divided.
+    - Name an exit status for every failure, and what the output tells the user to do next.
+    - A scenario has to be testable without administrator rights, or in a container.
+    - Write a requirement only for what the tool does. What the CMake files of a project do is in docs/project-interface.md.
+  tasks:
+    - Write the tests for the scenarios of a requirement before its code.

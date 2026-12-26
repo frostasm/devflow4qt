@@ -1,0 +1,50 @@
+# Requirements
+
+[OpenSpec](https://github.com/Fission-AI/OpenSpec) holds the requirements of the tool. A requirement describes what a user or
+an agent can observe, not how the code does it.
+
+- `specs/` holds what is in force: requirements that are implemented.
+- `changes/<name>/` holds one planned change: `proposal.md` says why, `specs/` what, `design.md` how, and `tasks.md` in which
+  steps.
+- `changes/archive/` holds finished changes.
+
+There are no requirements yet. The first change is `add-cli`, with what is the same for all commands.
+
+## Where to write what
+
+| What | Where | Example |
+|---|---|---|
+| Behavior that a user or an agent can observe | `spec.md` of the command | which tests `test io` runs |
+| What a project has to hold | [docs/project-interface.md](../docs/project-interface.md) | the labels of a test |
+| A decision that is expensive to reverse | [docs/decisions/](../docs/decisions/README.md) | only the standard library of Python |
+| Another technical decision, with what else was considered | `design.md` of the change | how a stopped build ends its compilers |
+| A rule for every change | `context` in `config.yaml`, in one line | the tool names no template |
+
+`design.md` goes to the archive with its change. A rule that has to hold afterwards belongs into `config.yaml` too, and where
+possible into a test.
+
+## How a change goes
+
+One command is one change:
+
+1. Write `proposal.md` and `specs/`, then validate them.
+2. Review by at least two AI models of different families, corrections, and the approval of the owner.
+3. Write `design.md` where there is something to decide, and `tasks.md`.
+4. Implement it. The tests for the scenarios come first.
+5. Try the command with agents that know nothing but `--help`, and improve the help until they no longer guess.
+6. Review the code, then `openspec archive <name>`, which moves the requirements to `specs/`.
+7. The owner allows the merge into `main`.
+
+## The program
+
+OpenSpec is not needed to build or to test the tool, only to change requirements. It needs Node.js:
+
+```sh
+npm install --global @fission-ai/openspec@2.4.2
+export OPENSPEC_TELEMETRY=0
+openspec list
+openspec validate --all --strict
+```
+
+Do not run `openspec init` or `openspec update` here: they write instructions for AI agents into the repository, and this file
+takes their place.
