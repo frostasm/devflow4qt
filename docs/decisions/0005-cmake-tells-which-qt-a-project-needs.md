@@ -50,11 +50,10 @@ Tried on 2026-12-26 with CMake 3.28.3, without Qt, a compiler and the network:
 - The answer came in 0.1 to 1 second. In three projects it was the same as that of a real configuration with Qt 6.10.1.
 - A project that stops by itself without a real Qt hides what it asks for after that. The second question found it. With CMake 4.4.5 and
   Qt 6.10.1 it also found a module that a project asks for after a library that is missing.
-- When the first question ends early, the tool says what it has found and why it ended, and names `--qt-version` and
-  `--qt-modules`. An empty answer does not mean that a project needs no Qt.
+- The first question can end early, so an empty answer does not mean that a project needs no Qt.
 - CMake knows only one dependency provider. A project with one of its own, such as that of a package manager, does without it
   during the question, so packages can be missing there.
 - Two projects name the version in `qt_standard_project_setup(REQUIRES ...)` and not in `find_package()`. The stand-in for this
-  command writes it down too. When a project names no version at all, the plan offers the newest one with long-term support.
+  command writes it down too. A project can also name no version at all.
 - The CMake code of the project runs, and may download something. So the question needs a time limit.
 - The names of the commands of Qt are data that goes stale ([adr-0004](0004-what-goes-stale-is-data-in-json-files.md)).

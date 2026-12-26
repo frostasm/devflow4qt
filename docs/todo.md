@@ -29,6 +29,17 @@ For the requirements of `setup qt`. A change to a Qt that is already installed s
 - The plan names the build folders that were made with the old Qt, and offers to remove them after the one question that it asks
   anyway. Otherwise `build` stops there, and the user has to remove them by hand.
 
+## When CMake does not tell everything
+
+For the requirements of `setup qt`, which asks CMake for the needs of a project
+([adr-0005](decisions/0005-cmake-tells-which-qt-a-project-needs.md)).
+
+- What the command says when the question ends early. Proposal: what it has found, why the question ended, and the options
+  `--qt-version` and `--qt-modules`.
+- Which version it offers when a project names none. Proposal: the newest one with long-term support.
+- How it asks a project that CMake 4 refuses because of an old `cmake_minimum_required`. The variable
+  `CMAKE_POLICY_VERSION_MINIMUM` helps.
+
 ## Packages for users
 
 `install` puts a program into a folder. A `.deb`, an AppImage or a Flatpak would be easier to hand to a user, but each of them is a
