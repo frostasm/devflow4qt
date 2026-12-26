@@ -43,6 +43,7 @@ jobs:
         with:
           version: "0.11.16"
           python-version: "3.12"
-          enable-cache: true
+          # uv loads the tools anew in a second, and the action keeps no wheels.
+          enable-cache: false
       - name: Run the group
         run: ${{ matrix.run }}
