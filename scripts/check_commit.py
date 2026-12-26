@@ -5,6 +5,7 @@ the text there, because the text can be private.
 """
 
 import argparse
+import itertools
 import json
 import os
 import re
@@ -37,6 +38,8 @@ SUBJECT: Final = re.compile(
     r'|(?:Revert|Reapply) "'
     r"|(?:fixup|squash|amend)! \S"
 )
+# The form of a trailer, which a subject such as `fix: ...` has too.
+TRAILER: Final = re.compile(r"[a-z][a-z-]*[ \t]*:.*", re.IGNORECASE)
 AGENT_FORM: Final = "<tool>[:<model>[:<effort>]]"
 AGENT: Final = re.compile(r"[\w.-]+(?::[\w./@\[\]-]+(?::[\w-]+)?)?")
 PERSON_FORM: Final = "<name> <email>"
@@ -81,7 +84,8 @@ def clean_message(text: str, *, edited: bool) -> str:
         text: The file with the message, as the hook gets it.
         edited: Whether an editor was open. Only then does Git remove comments.
     """
-    lines = text.splitlines()
+    # Only what Git takes for the end of a line.
+    lines = text.split("\n")
     if edited:
         if SCISSORS in lines:
             lines = lines[: lines.index(SCISSORS)]
@@ -95,6 +99,29 @@ def split_trailer(line: str) -> tuple[str, str]:
     return key.rstrip().lower(), value.strip()
 
 
+def split_paragraphs(message: str) -> list[list[tuple[int, str]]]:
+    """Return the paragraphs, each as its lines with their numbers."""
+    lines = enumerate(message.split("\n"), start=1)
+    groups = itertools.groupby(lines, lambda line: bool(line[1].strip()))
+    return [list(group) for filled, group in groups if filled]
+
+
+def read_trailers(message: str) -> list[tuple[str, str]]:
+    """Return the keys and values of the lines that Git reads as trailers."""
+    # Settings can rename a trailer. Those of the repository do not count in another folder.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    parsed = subprocess.run(
+        ["git", "interpret-trailers", "--parse", "--no-divider"],
+        cwd="/",
+        env=env,
+        input=f"{message}\n".encode(),
+        stdout=subprocess.PIPE,
+        check=True,
+    ).stdout.decode()
+    return [split_trailer(line) for line in parsed.split("\n") if line]
+
+
 def find_trailer_problems(message: str, *, by_agent: bool) -> Iterator[str]:
     """Yield what is wrong with the trailers of a message.
 
@@ -102,34 +129,29 @@ def find_trailer_problems(message: str, *, by_agent: bool) -> Iterator[str]:
         message: The message as Git is going to store it.
         by_agent: Whether an AI agent makes the commit, which has to name itself then.
     """
-    # Only Git knows which lines are trailers for it.
-    command = ["git", "interpret-trailers", "--parse", "--no-divider"]
-    parsed = subprocess.run(
-        command, input=f"{message}\n".encode(), stdout=subprocess.PIPE, check=True
-    ).stdout.decode()
-    trailers = [split_trailer(line) for line in parsed.splitlines()]
-    for number, line in enumerate(message.splitlines(), start=1):
-        key, value = split_trailer(line)
-        if (
-            key in TRAILERS
-            and TRAILERS[key][0].fullmatch(value)
-            # Git joins the lines of a folded value.
-            and not any(k == key and v.startswith(value) for k, v in trailers)
-        ):
-            yield (
-                f"message:{number}: Git reads trailers only in a last paragraph of their own"
+    trailers = read_trailers(message)
+    # Every `-m` of `git commit` begins a new paragraph.
+    for paragraph in split_paragraphs(message)[: -1 if trailers else None]:
+        if all(TRAILER.fullmatch(line) for _, line in paragraph):
+            yield from (
+                f"message:{number}: Git reads trailers only in the last paragraph"
+                for number, line in paragraph
+                if split_trailer(line)[0].endswith("-by")
             )
     for key, value in trailers:
         if key not in TRAILERS:
             # A typing error would otherwise stay unnoticed.
             if key.endswith("-by"):
                 yield f"message: unknown trailer; known are {', '.join(TRAILERS)}"
-        elif AGENT_ADDRESS.search(value):
-            yield "message: an AI agent stands in `Generated-by`"
         elif not TRAILERS[key][0].fullmatch(value):
             yield f"message: {key} is not `{TRAILERS[key][1]}`"
+        elif AGENT_ADDRESS.search(value):
+            yield "message: an AI agent stands in `Generated-by` or `AI-reviewed-by`"
     if by_agent and GENERATED_BY not in dict(trailers):
-        yield f"message: a commit by an AI agent needs `Generated-by: {AGENT_FORM}`"
+        yield (
+            f"message: a commit by an AI agent needs `Generated-by: {AGENT_FORM}`"
+            " in the last paragraph"
+        )
 
 
 def find_secrets(name: str, content: bytes, *options: str) -> list[str]:
@@ -149,13 +171,12 @@ def find_secrets(name: str, content: bytes, *options: str) -> list[str]:
         "--redact",
         "--no-allow-signatures",
         "--log-level=error",
-        # Only the report: the text for a terminal shows what stands around a secret.
-        "--silent",
         "--jsonl",
         "--output=-",
     ]
+    # What it prints for people repeats the text around a secret.
     result = subprocess.run(
-        command, input=content, env=env, stdout=subprocess.PIPE, check=False
+        command, input=content, env=env, capture_output=True, check=False
     )
     problems: list[str] = []
     for line in result.stdout.splitlines():
@@ -197,7 +218,9 @@ def check_message(path: Path) -> bool:
         )
     by_agent = any(name in os.environ for name in AGENT_VARIABLES)
     problems += find_trailer_problems(message, by_agent=by_agent)
-    problems += find_secrets("message", message.encode())
+    # With some settings Git keeps the comments, but never the changes below the scissors.
+    stored = raw.partition(SCISSORS)[0] if edited else raw
+    problems += find_secrets("message", stored.encode())
     print("\n".join(problems))
     return not problems
 
