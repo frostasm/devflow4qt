@@ -21,8 +21,8 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 4. Programs of the tool
 
-- [ ] 4.1 The installation with uv into the folder of data
-- [ ] 4.2 Versions from `uv.lock`
+- [x] 4.1 The installation with uv into the folder of data
+- [x] 4.2 Versions from `uv.lock`
 
 ## 7. A build without presets
 

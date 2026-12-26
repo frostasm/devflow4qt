@@ -76,7 +76,8 @@ names a version. Without it the status is 3.
 
 1. `tomllib` reads the group `dev` of the `pyproject.toml` beside `CMakeLists.txt`, with `include-group`. When it names none of the needed programs, nothing else happens, so a wrong lock file does not matter.
 2. A lock file is `uv.lock` in the same folder, or beside the nearest `pyproject.toml` above that has `[tool.uv.workspace]`. Without one the version of the tool is used, with a notice.
-3. `uv export --locked --only-group dev --no-emit-project --no-hashes …` gives the fixed versions. It installs nothing and makes no `.venv/` (tried); `UV_PYTHON_DOWNLOADS=never` keeps it from loading a Python. When it fails, its message is
+3. `uv export --locked --only-group dev --no-emit-project --no-hashes …` gives the fixed versions. It installs nothing and makes no `.venv/` (tried); `UV_PYTHON_DOWNLOADS=never` keeps it from loading a Python, and `UV_FROZEN`, `UV_NO_DEV` and
+   `UV_NO_GROUP` of the caller are removed, because they would refuse `--locked` or hide the group without a word (tried). When it fails, its message is
    shown and the status is 2.
 4. The lines of a needed program go to `uv pip install`, with their markers, so uv decides which one is for this computer. With one line without a marker the folder has the name of its version. Otherwise it ends with a digest of the lines, the version of
    Python and the kind of computer, because uv can choose another one elsewhere, or none. When no line is for this computer, the package is missing in the result, and the version of the tool is used, with a notice.

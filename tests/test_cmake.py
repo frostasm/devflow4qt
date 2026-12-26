@@ -2,9 +2,7 @@
 
 import json
 import os
-import re
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -18,14 +16,8 @@ from devflow4qt.cmake import (
     request_model,
 )
 from devflow4qt.output import Status, ToolError
-from tests.support import (
-    CMAKE,
-    ISOLATED,
-    configure,
-    fake_qt,
-    needs_cmake,
-    write_project,
-)
+from devflow4qt.programs import Program
+from tests.support import ISOLATED, configure, fake_qt, write_project
 
 DATA = Path(__file__).parent / "data"
 SAMPLE_LOG = (DATA / "configure-log.yaml").read_text(encoding="utf-8")
@@ -177,19 +169,7 @@ def test_log_that_was_replaced_by_the_same_text(tmp_path: Path) -> None:
     assert log.events() == SAMPLE_EVENTS
 
 
-def cmake_version() -> tuple[int, int]:
-    if CMAKE is None:
-        return (0, 0)
-    out = subprocess.run(
-        [CMAKE, "--version"], capture_output=True, text=True, check=True
-    ).stdout
-    found = re.search(r"(\d+)\.(\d+)", out)
-    assert found
-    return int(found[1]), int(found[2])
-
-
-@pytest.mark.skipif(cmake_version() < (4, 1), reason="no CMake 4.1 or newer in PATH")
-def test_log_of_cmake(tmp_path: Path) -> None:
+def test_log_of_cmake(programs: dict[str, Program], tmp_path: Path) -> None:
     body = ISOLATED + "find_package(Qt6 6.9 REQUIRED)\n"
     project = write_project(tmp_path, body)
     missing = event(
@@ -201,10 +181,10 @@ def test_log_of_cmake(tmp_path: Path) -> None:
         names="Qt6",
     )
     log = ConfigureLog(project / "build")
-    assert configure(project).returncode == 1
+    assert configure(programs, project).returncode == 1
     assert [e for e in log.events() if e["name"] == "Qt6"] == [missing]
     log = ConfigureLog(project / "build")
-    assert configure(project, "--fresh").returncode == 1
+    assert configure(programs, project, "--fresh").returncode == 1
     assert [e for e in log.events() if e["name"] == "Qt6"] == [missing]
 
 
@@ -281,19 +261,18 @@ def test_no_reply(damage: str, tmp_path: Path) -> None:
     )
 
 
-@needs_cmake
 @pytest.mark.parametrize(
     ("generator", "several"), [("Unix Makefiles", False), ("Ninja Multi-Config", True)]
 )
-def test_model_of_cmake(generator: str, several: bool, tmp_path: Path) -> None:
-    if several and shutil.which("ninja") is None:
-        pytest.skip("no ninja in PATH")
+def test_model_of_cmake(
+    generator: str, several: bool, programs: dict[str, Program], tmp_path: Path
+) -> None:
     qt = fake_qt(tmp_path / "qt", "6.8.3")
     body = ISOLATED + "find_package(Qt6 REQUIRED COMPONENTS Core)\n"
     project = write_project(tmp_path / "project", body)
     build = project / "build"
     request_model(build)
-    run = configure(project, "-G", generator, f"-DCMAKE_PREFIX_PATH={qt}")
+    run = configure(programs, project, "-G", generator, f"-DCMAKE_PREFIX_PATH={qt}")
     assert run.returncode == 0, run.stderr
     model = read_model(build)
     assert (model.generator, model.several, model.flags) == (generator, several, {})

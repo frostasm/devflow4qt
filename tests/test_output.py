@@ -52,6 +52,15 @@ def test_notices_and_details_go_to_standard_error(
     )
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_a_failed_question_goes_to_standard_error(
+    dry_run: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    Output(dry_run=dry_run).failure("uv export", "error: one\n  two\n\n")
+    Output(dry_run=dry_run).failure("uv lock", "")
+    assert capsys.readouterr() == ("", "uv export\nerror: one\n  two\nuv lock\n")
+
+
 def test_a_line_is_written_out_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     reader, stream = pipe()
     monkeypatch.setattr(sys, "stdout", stream)

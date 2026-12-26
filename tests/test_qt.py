@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from devflow4qt.output import Status, ToolError
+from devflow4qt.programs import Program
 from devflow4qt.qt import (
     Named,
     Qt,
@@ -20,7 +21,7 @@ from devflow4qt.qt import (
     qts_of_cache,
     qts_of_files,
 )
-from tests.support import ISOLATED, configure, fake_qt, needs_cmake, write_project
+from tests.support import ISOLATED, configure, fake_qt, write_project
 
 PREFIX_LAYOUTS = (
     "cmake/Qt6",
@@ -386,35 +387,42 @@ def test_a_qt_of_the_cache_that_is_gone(tmp_path: Path) -> None:
     assert qts_of_cache(cache) == [Qt(gone, "")]
 
 
-def results(tmp_path: Path, body: str, *options: str) -> tuple[int, list[str]]:
+def results(
+    programs: dict[str, Program], tmp_path: Path, body: str, *options: str
+) -> tuple[int, list[str]]:
     """Configure one of the small projects and return status and what it found."""
-    run = configure(write_project(tmp_path / "project", body), *options)
+    run = configure(programs, write_project(tmp_path / "project", body), *options)
     lines = run.stderr.splitlines()
     return run.returncode, [
         line.removeprefix("RESULT ") for line in lines if line.startswith("RESULT ")
     ]
 
 
-@needs_cmake
 @pytest.mark.parametrize("way", ["system path", "PATH"])
-def test_isolated(way: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_isolated(
+    way: str,
+    programs: dict[str, Program],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     qt = fake_qt(tmp_path / "qt", "6.8.3")
     body = 'find_package(Qt6 QUIET)\nmessage(NOTICE "RESULT ${Qt6_DIR}")\n'
     if way == "PATH":
         monkeypatch.setenv("PATH", f"{qt / 'bin'}:{os.environ['PATH']}")
     else:
         body = f'list(PREPEND CMAKE_SYSTEM_PREFIX_PATH "{qt}")\n' + body
-    assert results(tmp_path, body) == (0, [f"{qt}/lib/cmake/Qt6"])
+    assert results(programs, tmp_path, body) == (0, [f"{qt}/lib/cmake/Qt6"])
     shutil.rmtree(tmp_path / "project")
-    assert results(tmp_path, ISOLATED + body) == (0, ["Qt6_DIR-NOTFOUND"])
+    assert results(programs, tmp_path, ISOLATED + body) == (0, ["Qt6_DIR-NOTFOUND"])
 
 
-def with_fake_qt(tmp_path: Path, body: str) -> tuple[int, list[str]]:
+def with_fake_qt(
+    programs: dict[str, Program], tmp_path: Path, body: str
+) -> tuple[int, list[str]]:
     qt = fake_qt(tmp_path / "qt", "6.8.3")
-    return results(tmp_path, ISOLATED + body, f"-DCMAKE_PREFIX_PATH={qt}")
+    return results(programs, tmp_path, ISOLATED + body, f"-DCMAKE_PREFIX_PATH={qt}")
 
 
-@needs_cmake
 @pytest.mark.parametrize(
     ("body", "status", "found"),
     [
@@ -445,17 +453,24 @@ def with_fake_qt(tmp_path: Path, body: str) -> tuple[int, list[str]]:
         (MISSING_OPTIONAL, 0, ["found=1 missing=0"]),
     ],
 )
-def test_the_stand_in(body: str, status: int, found: list[str], tmp_path: Path) -> None:
+def test_the_stand_in(
+    body: str,
+    status: int,
+    found: list[str],
+    programs: dict[str, Program],
+    tmp_path: Path,
+) -> None:
     expected = [line.format(qt=tmp_path / "qt") for line in found]
-    assert with_fake_qt(tmp_path, body) == (status, expected)
+    assert with_fake_qt(programs, tmp_path, body) == (status, expected)
 
 
-@needs_cmake
-def test_the_stand_in_names_a_missing_module(tmp_path: Path) -> None:
+def test_the_stand_in_names_a_missing_module(
+    programs: dict[str, Program], tmp_path: Path
+) -> None:
     qt = fake_qt(tmp_path / "qt", "6.8.3")
     project = write_project(tmp_path / "project", ISOLATED + MISSING_REQUIRED)
-    failed = configure(project, f"-DCMAKE_PREFIX_PATH={qt}")
+    failed = configure(programs, project, f"-DCMAKE_PREFIX_PATH={qt}")
     assert 'Failed to find required Qt component "NoSuch".' in failed.stderr
     optional = write_project(tmp_path / "optional", ISOLATED + MISSING_OPTIONAL)
-    passed = configure(optional, f"-DCMAKE_PREFIX_PATH={qt}")
+    passed = configure(programs, optional, f"-DCMAKE_PREFIX_PATH={qt}")
     assert 'Failed to find optional Qt component "NoSuch".' in passed.stderr

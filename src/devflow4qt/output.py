@@ -67,6 +67,18 @@ class Output:
         """Print a command line without a mark, so that it can be pasted."""
         _write(sys.stdout if self.dry_run else sys.stderr, f"{line}\n")
 
+    def failure(self, line: str, text: str) -> None:
+        """Show a question to a program that has failed.
+
+        It goes to standard error also in a dry run, which keeps standard output for the
+        lines of a real run.
+
+        Args:
+            line: A command line that shows the same failure.
+            text: The error output of the program.
+        """
+        _write(sys.stderr, "\n".join(filter(None, (line, text.rstrip()))) + "\n")
+
     def notice(self, text: str) -> None:
         """Tell something that the user should know."""
         self.last(f"notice: {text}")

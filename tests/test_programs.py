@@ -1,0 +1,715 @@
+"""The programs of the tool: their versions, their folders and their installation."""
+
+import os
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import sysconfig
+import time
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+from devflow4qt.output import Output, Status, ToolError
+from devflow4qt.programs import Program, data_folder, find_programs
+
+UV_ADDRESS: Final = "https://docs.astral.sh/uv/getting-started/installation/"
+CMAKE_PLACE: Final = "cmake/data/bin/cmake"
+NINJA_PLACE: Final = "bin/ninja"
+# The first line of `--version`; the Ninja of the package has a longer one.
+VERSION_LINES: Final = {"cmake": "cmake version {}", "ninja": "{}.git"}
+
+
+@pytest.fixture
+def data(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The folder of data of a test, in which nothing is installed."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    return tmp_path / "data/devflow4qt"
+
+
+@pytest.fixture
+def installed(
+    home: Path, programs_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Program]:
+    """The folder of data that has the programs; a test only reads it."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(programs_home))
+    folder = programs_home / "devflow4qt/programs"
+    return {
+        "cmake": Program(
+            "cmake", "4.4.5", folder / "cmake-4.4.5" / CMAKE_PLACE, "devflow4qt"
+        ),
+        "ninja": Program(
+            "ninja", "1.13.0", folder / "ninja-1.13.0" / NINJA_PLACE, "devflow4qt"
+        ),
+    }
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    folder = tmp_path / "project"
+    folder.mkdir()
+    return folder
+
+
+def pyproject(folder: Path, dev: str, more: str = "") -> Path:
+    """Write a `pyproject.toml` with these entries in the group `dev`."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "pyproject.toml"
+    path.write_text(
+        f'[project]\nname = "{folder.name}"\nversion = "1"\n'
+        f'requires-python = ">=3.12"\n[dependency-groups]\ndev = [{dev}]\n{more}',
+        encoding="utf-8",
+    )
+    return path
+
+
+def lock(folder: Path) -> None:
+    """Make the `uv.lock`; without the network when the cache of uv is enough."""
+    command = [os.environ.get("UV", "uv"), "lock", "--quiet"]
+    offline = subprocess.run(
+        [*command, "--offline"], cwd=folder, capture_output=True, check=False
+    )
+    if offline.returncode:
+        subprocess.run(command, cwd=folder, check=True)
+
+
+def files(folder: Path) -> dict[str, bytes]:
+    return {
+        str(path.relative_to(folder)): path.read_bytes() if path.is_file() else b""
+        for path in folder.rglob("*")
+    }
+
+
+def version_line(program: Path) -> str:
+    answer = subprocess.run(
+        [program, "--version"], capture_output=True, text=True, check=True
+    )
+    return answer.stdout.splitlines()[0]
+
+
+def assert_runs(program: Program) -> None:
+    expected = VERSION_LINES[program.name].format(program.version)
+    assert version_line(program.path).startswith(expected)
+
+
+def install_line(data: Path, name: str, requirement: str, uv: str) -> str:
+    """Return the line of the design for one program of a version."""
+    final = data / "programs" / name
+    temporary = f"{final}.{os.getpid()}.tmp"
+    quoted = shlex.quote(str(data))
+    return (
+        f"mkdir -p {quoted} && {shlex.quote(uv)} pip install --directory {quoted} "
+        f"--python {shlex.quote(sys.executable)} --only-binary :all: --link-mode copy "
+        f"--target {shlex.quote(temporary)} {shlex.quote(requirement)} "
+        f"&& mv -T {shlex.quote(temporary)} {shlex.quote(str(final))}"
+    )
+
+
+def uv_path() -> str:
+    found = os.environ.get("UV") or shutil.which("uv")
+    assert found
+    return found
+
+
+def uv_that_then(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, more: str) -> None:
+    """Let `uv` be the real one, followed by shell code; `$target` is its `--target`."""
+    script = tmp_path / "uv"
+    script.write_text(
+        f'#!/bin/sh\n{shlex.quote(uv_path())} "$@" || exit\n'
+        'while [ "$1" != --target ]; do shift; done\ntarget=$2\n'
+        f"{more}\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("UV", str(script))
+
+
+def hide_uv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.delenv("UV", raising=False)
+
+
+# --- The folder of data
+
+
+@pytest.mark.parametrize(
+    ("value", "folder"),
+    [
+        ("/srv/data", "/srv/data/devflow4qt"),
+        ("relative", "{home}/.local/share/devflow4qt"),
+        ("", "{home}/.local/share/devflow4qt"),
+        (None, "{home}/.local/share/devflow4qt"),
+    ],
+)
+def test_data_folder(
+    value: str | None, folder: str, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if value is not None:
+        monkeypatch.setenv("XDG_DATA_HOME", value)
+    assert data_folder() == Path(folder.format(home=home))
+
+
+# --- The installation
+
+
+def test_install(
+    home: Path,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Two real installations and two of the printed lines: about 3 s."""
+    # The printed lines have to work with such a path too.
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data of 'me' $HOME; \u00fc"))
+    data = tmp_path / "data of 'me' $HOME; \u00fc/devflow4qt"
+    expected = {
+        "cmake": Program(
+            "cmake", "4.4.5", data / "programs/cmake-4.4.5" / CMAKE_PLACE, "devflow4qt"
+        ),
+        "ninja": Program(
+            "ninja",
+            "1.13.0",
+            data / "programs/ninja-1.13.0" / NINJA_PLACE,
+            "devflow4qt",
+        ),
+    }
+    assert find_programs(("cmake", "ninja"), project, Output()) == expected
+    printed = capsys.readouterr()
+    lines = printed.err.splitlines()
+    assert printed.out == ""
+    assert lines == [
+        install_line(data, "cmake-4.4.5", "cmake==4.4.5", uv_path()),
+        install_line(data, "ninja-1.13.0", "ninja==1.13.0", uv_path()),
+    ]
+    assert sorted(path.name for path in (data / "programs").iterdir()) == [
+        "cmake-4.4.5",
+        "ninja-1.13.0",
+    ]
+    for program in expected.values():
+        assert_runs(program)
+    shutil.rmtree(data.parent)
+    for line in lines:
+        subprocess.run(["sh", "-c", line], cwd=project, check=True)
+    for program in expected.values():
+        assert_runs(program)
+    assert files(project) == {}
+
+
+def test_a_second_call_starts_nothing(
+    installed: Mapping[str, Program],
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hide_uv(tmp_path, monkeypatch)
+    assert find_programs(("cmake", "ninja"), project, Output()) == installed
+    assert capsys.readouterr() == ("", "")
+
+
+def test_left_overs(data: Path, project: Path) -> None:
+    old = data / "programs/cmake-4.4.5.1.tmp"
+    new = data / "programs/cmake-4.4.5.2.tmp"
+    for folder in (old, new):
+        (folder / "bin").mkdir(parents=True)
+    day_ago = time.time() - 25 * 60 * 60
+    os.utime(old, (day_ago, day_ago))
+    find_programs(("ninja",), project, Output())
+    assert sorted(path.name for path in (data / "programs").iterdir()) == [
+        "cmake-4.4.5.2.tmp",
+        "ninja-1.13.0",
+    ]
+
+
+def test_a_left_over_of_the_same_process_is_not_used(data: Path, project: Path) -> None:
+    left = data / f"programs/ninja-1.13.0.{os.getpid()}.tmp"
+    left.mkdir(parents=True)
+    (left / "from-before").touch()
+    ninja = find_programs(("ninja",), project, Output())["ninja"]
+    assert not (ninja.path.parent.parent / "from-before").exists()
+
+
+def test_two_at_the_same_time(
+    data: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Another run has its folder in place just before this one renames its own.
+    uv_that_then(
+        tmp_path,
+        monkeypatch,
+        'cp -r "$target" "${target%.*.tmp}" && touch "${target%.*.tmp}/first"',
+    )
+    ninja = find_programs(("ninja",), project, Output())["ninja"]
+    assert_runs(ninja)
+    programs = data / "programs"
+    assert [path.name for path in programs.iterdir()] == ["ninja-1.13.0"]
+    assert (programs / "ninja-1.13.0/first").exists()
+
+
+def test_an_incomplete_folder(data: Path, project: Path) -> None:
+    folder = data / "programs/cmake-4.4.5"
+    folder.mkdir(parents=True)
+    with pytest.raises(ToolError) as error:
+        find_programs(("cmake",), project, Output())
+    assert error.value.status == Status.FAILED
+    assert str(error.value) == (
+        f"{folder} has no program cmake; remove this folder and run the command again"
+    )
+
+
+def test_a_link_to_nothing_in_the_place_of_the_folder(
+    data: Path, project: Path, tmp_path: Path
+) -> None:
+    folder = data / "programs/ninja-1.13.0"
+    folder.parent.mkdir(parents=True)
+    folder.symlink_to(tmp_path / "gone")
+    with pytest.raises(ToolError) as error:
+        find_programs(("ninja",), project, Output())
+    assert error.value.status == Status.FAILED
+    assert str(error.value) == (
+        f"cannot make {folder}: Not a directory; "
+        "allow writing there or set XDG_DATA_HOME"
+    )
+
+
+def test_a_package_without_the_program(
+    data: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uv_that_then(tmp_path, monkeypatch, 'rm "$target/bin/ninja"')
+    with pytest.raises(ToolError) as error:
+        find_programs(("ninja",), project, Output())
+    assert error.value.status == Status.FAILED
+    assert str(error.value) == (
+        "the package ninja==1.13.0 has no program ninja at the known places; "
+        "report this to devflow4qt"
+    )
+    assert list((data / "programs").iterdir()) == []
+
+
+def test_a_folder_of_data_that_cannot_be_made(
+    home: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "file").touch()
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "file"))
+    with pytest.raises(ToolError) as error:
+        find_programs(("ninja",), project, Output())
+    assert error.value.status == Status.FAILED
+    assert str(error.value) == (
+        f"cannot make {tmp_path}/file/devflow4qt: Not a directory; "
+        "allow writing there or set XDG_DATA_HOME"
+    )
+
+
+def test_a_folder_of_data_that_cannot_be_searched(
+    home: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    monkeypatch.setenv("XDG_DATA_HOME", str(closed))
+    closed.chmod(0)
+    try:
+        with pytest.raises(ToolError) as error:
+            find_programs(("ninja",), project, Output())
+    finally:
+        closed.chmod(0o755)
+    assert error.value.status == Status.FAILED
+    assert str(error.value) == (
+        f"cannot make {closed}/devflow4qt/programs/ninja-1.13.0: Permission denied; "
+        "allow writing there or set XDG_DATA_HOME"
+    )
+
+
+@pytest.mark.parametrize("locked", [False, True], ids=["install", "export"])
+def test_no_uv(
+    locked: bool,
+    data: Path,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if locked:
+        pyproject(project, '"ninja==1.13.0"')
+        (project / "uv.lock").touch()
+    hide_uv(tmp_path, monkeypatch)
+    with pytest.raises(ToolError) as error:
+        find_programs(("ninja",), project, Output())
+    assert error.value.status == Status.MISSING
+    assert str(error.value) == f"uv is not there; install it: {UV_ADDRESS}"
+    assert not data.exists()
+
+
+def test_uv_that_the_variable_names_and_that_is_not_there(
+    data: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The uv in PATH is not taken instead of it.
+    monkeypatch.setenv("UV", str(tmp_path / "gone/uv"))
+    with pytest.raises(ToolError) as error:
+        find_programs(("ninja",), project, Output())
+    assert error.value.status == Status.MISSING
+
+
+def test_uv_of_the_path(
+    data: Path,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    uv_that_then(tmp_path, monkeypatch, "")
+    monkeypatch.delenv("UV")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    find_programs(("ninja",), project, Output(dry_run=True))
+    line = install_line(data, "ninja-1.13.0", "ninja==1.13.0", str(tmp_path / "uv"))
+    assert capsys.readouterr().out == f"{line}\n"
+
+
+def test_no_network(
+    data: Path,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "cache"))
+    with pytest.raises(ToolError) as error:
+        find_programs(("ninja",), project, Output())
+    assert error.value.status == Status.FAILED
+    assert str(error.value) == (
+        "uv could not install ninja==1.13.0; see its message above, "
+        "and run the command again when the reason is gone"
+    )
+    assert "network was disabled" in capfd.readouterr().err
+    assert list((data / "programs").iterdir()) == []
+
+
+# --- A dry run
+
+
+def test_a_dry_run_installs_nothing(
+    data: Path, project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    programs = find_programs(("cmake", "ninja"), project, Output(dry_run=True))
+    assert programs == {
+        "cmake": Program(
+            "cmake", "4.4.5", data / "programs/cmake-4.4.5" / CMAKE_PLACE, "devflow4qt"
+        ),
+        "ninja": Program(
+            "ninja",
+            "1.13.0",
+            data / "programs/ninja-1.13.0" / NINJA_PLACE,
+            "devflow4qt",
+        ),
+    }
+    out = (
+        f"{install_line(data, 'cmake-4.4.5', 'cmake==4.4.5', uv_path())}\n"
+        f"{install_line(data, 'ninja-1.13.0', 'ninja==1.13.0', uv_path())}\n"
+    )
+    assert capsys.readouterr() == (out, "")
+    assert not data.parent.exists()
+
+
+def test_a_dry_run_without_uv(
+    data: Path,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pyproject(project, '"ninja==1.11.1.4"')
+    (project / "uv.lock").touch()
+    hide_uv(tmp_path, monkeypatch)
+    ninja = find_programs(("ninja",), project, Output(dry_run=True))["ninja"]
+    assert ninja == Program(
+        "ninja", "1.13.0", data / "programs/ninja-1.13.0" / NINJA_PLACE, "devflow4qt"
+    )
+    assert capsys.readouterr() == (
+        f"{install_line(data, 'ninja-1.13.0', 'ninja==1.13.0', 'uv')}\n",
+        "devflow4qt: notice: only a real run can find out which versions "
+        f"{project}/uv.lock fixes, because uv is not there\n"
+        "devflow4qt: notice: uv is not there, and a real run needs it to install "
+        f"ninja: {UV_ADDRESS}\n",
+    )
+
+
+def test_a_dry_run_cannot_tell_which_line_counts(
+    data: Path, project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pyproject(project, "\"ninja==1.13.0 ; sys_platform == 'linux'\"")
+    lock(project)
+    ninja = find_programs(("ninja",), project, Output(dry_run=True))["ninja"]
+    assert (ninja.version, ninja.origin) == ("", "uv.lock")
+    assert re.fullmatch(r"ninja-[0-9a-f]{16}", ninja.path.parent.parent.name)
+    out, err = capsys.readouterr()
+    assert out.endswith(f" {ninja.path.parent.parent}\n")
+    assert err == (
+        "devflow4qt: notice: only a real run can find out which version of ninja "
+        "is for this computer\n"
+    )
+    assert not data.parent.exists()
+
+
+# --- The group `dev` without a lock file
+
+
+@pytest.mark.parametrize(
+    ("toml", "names"),
+    [
+        ('[dependency-groups]\ndev = ["cmake==4.4.4"]', "cmake"),
+        ('[dependency-groups]\ndev = ["CMake>=4"]', "cmake"),
+        ("[dependency-groups]\ndev = ['cmake[x] ; python_version>\"3\"']", "cmake"),
+        ('[dependency-groups]\nDev = ["ninja", "cmake"]', "cmake and ninja"),
+        (
+            '[dependency-groups]\ndev = [{include-group = "build"}]\nbuild = ["ninja"]',
+            "ninja",
+        ),
+        (
+            '[dependency-groups]\ndev = [{include-group = "a"}]\n'
+            'a = ["cmake", {include-group = "B_c"}]\n'
+            'b-c = [{include-group = "dev"}, "Ninja"]',
+            "cmake and ninja",
+        ),
+        ('[dependency-groups]\ndev = ["cmake-format", "pytest"]', ""),
+        ('[dependency-groups]\ntest = ["cmake"]', ""),
+        ('[project]\nname = "demo"', ""),
+        ("dependency-groups = 1", ""),
+        ('[dependency-groups]\ndev = "cmake"', ""),
+        ('[dependency-groups]\ndev = [1, "", {include-group = 2}]', ""),
+    ],
+)
+def test_names_in_the_group(
+    toml: str,
+    names: str,
+    installed: Mapping[str, Program],
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (project / "pyproject.toml").write_text(toml, encoding="utf-8")
+    assert find_programs(("cmake", "ninja"), project, Output()) == installed
+    notice = (
+        f"devflow4qt: notice: the versions of {names} in the group dev of "
+        f"{project}/pyproject.toml do not count without uv.lock; "
+        "run uv lock to fix them\n"
+    )
+    assert capsys.readouterr() == ("", notice if names else "")
+
+
+@pytest.mark.parametrize(
+    "content", [b"dev = [", b"# \xfc"], ids=["not TOML", "not UTF-8"]
+)
+def test_a_pyproject_that_cannot_be_understood(
+    content: bytes, installed: Mapping[str, Program], project: Path
+) -> None:
+    (project / "pyproject.toml").write_bytes(content)
+    with pytest.raises(ToolError) as error:
+        find_programs(("cmake",), project, Output())
+    assert error.value.status == Status.WRONG
+    message = str(error.value)
+    assert message.startswith(f"{project}/pyproject.toml is no valid TOML: ")
+    assert message.endswith("; correct it")
+
+
+def test_a_pyproject_that_cannot_be_read(
+    installed: Mapping[str, Program], project: Path
+) -> None:
+    path = pyproject(project, '"cmake"')
+    path.chmod(0)
+    with pytest.raises(ToolError) as error:
+        find_programs(("cmake",), project, Output())
+    assert error.value.status == Status.WRONG
+    assert (
+        str(error.value) == f"cannot read {path}: Permission denied; allow reading it"
+    )
+
+
+# --- Versions of the project
+
+
+def test_version_of_a_project(data: Path, project: Path) -> None:
+    """A real `uv.lock` and a real installation of another CMake."""
+    pyproject(project, '"cmake==4.4.4", "cmake-format==0.6.13"')
+    lock(project)
+    before = files(project)
+    cmake = find_programs(("cmake",), project, Output())["cmake"]
+    assert cmake == Program(
+        "cmake", "4.4.4", data / "programs/cmake-4.4.4" / CMAKE_PLACE, "uv.lock"
+    )
+    assert_runs(cmake)
+    assert files(project) == before
+
+
+def test_variables_of_uv_that_would_hide_the_group(
+    data: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pyproject(project, '"ninja==1.11.1.4"')
+    lock(project)
+    monkeypatch.setenv("UV_FROZEN", "1")
+    monkeypatch.setenv("UV_NO_DEV", "1")
+    monkeypatch.setenv("UV_NO_GROUP", "dev")
+    ninja = find_programs(("ninja",), project, Output())["ninja"]
+    assert (ninja.version, ninja.origin) == ("1.11.1.4", "uv.lock")
+    # The program of this package leaves the fourth number out.
+    assert version_line(ninja.path).startswith("1.11.1.git")
+
+
+def test_a_package_whose_bin_holds_a_script(data: Path, project: Path) -> None:
+    pyproject(project, '"ninja==1.11.1.1"')
+    lock(project)
+    ninja = find_programs(("ninja",), project, Output())["ninja"]
+    assert ninja.path == data / "programs/ninja-1.11.1.1/ninja/data/bin/ninja"
+    assert version_line(ninja.path).startswith("1.11.1.git")
+
+
+def test_only_a_program_that_the_group_names_gets_its_version(
+    installed: Mapping[str, Program],
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A lock that does not fit is not looked at when the group names no program.
+    pyproject(project, '"iniconfig"')
+    (project / "uv.lock").write_text("not a lock", encoding="utf-8")
+    assert find_programs(("cmake", "ninja"), project, Output()) == installed
+    assert capsys.readouterr() == ("", "")
+
+
+def test_lock_that_does_not_fit(
+    data: Path, project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pyproject(project, '"ninja==1.11.1.4"')
+    lock(project)
+    pyproject(project, '"ninja==1.13.0"')
+    with pytest.raises(ToolError) as error:
+        find_programs(("ninja",), project, Output(dry_run=True))
+    assert error.value.status == Status.WRONG
+    assert str(error.value) == (
+        f"{project}/uv.lock does not give the versions of the group dev; see the "
+        f"message of uv above, and run uv lock in {project} when the file is out of date"
+    )
+    out, err = capsys.readouterr()
+    command, *message = err.splitlines()
+    assert out == ""
+    assert command == (
+        "env -u UV_FROZEN -u UV_NO_DEV -u UV_NO_GROUP UV_PYTHON_DOWNLOADS=never "
+        f"{shlex.quote(uv_path())} export --locked --only-group dev --no-emit-project "
+        f"--no-header --no-annotate --no-hashes --project {project}"
+    )
+    assert "needs to be updated" in "\n".join(message)
+    assert not data.exists()
+
+
+def test_member_of_a_workspace(data: Path, tmp_path: Path) -> None:
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "pyproject.toml").write_text(
+        '[tool.uv.workspace]\nmembers = ["libs/member"]\n', encoding="utf-8"
+    )
+    member = root / "libs/member"
+    pyproject(member, '"ninja==1.11.1.4"')
+    lock(member)
+    assert (root / "uv.lock").is_file()
+    ninja = find_programs(("ninja",), member, Output())["ninja"]
+    assert (ninja.version, ninja.origin) == ("1.11.1.4", "uv.lock")
+
+
+@pytest.mark.parametrize(
+    ("above", "locked"),
+    [
+        ('[project]\nname = "other"', True),
+        ("[tool.uv.workspace]\nmembers = []", False),
+        ("not TOML [", True),
+    ],
+    ids=["no workspace", "workspace without a lock", "a file that is no TOML"],
+)
+def test_only_the_lock_of_a_workspace_counts(
+    above: str,
+    locked: bool,
+    installed: Mapping[str, Program],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(above, encoding="utf-8")
+    if locked:
+        (tmp_path / "uv.lock").touch()
+    member = tmp_path / "member"
+    pyproject(member, '"ninja"')
+    assert find_programs(("cmake", "ninja"), member, Output()) == installed
+    assert "without uv.lock" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "dev",
+    [
+        "\"ninja==1.13.0 ; sys_platform == 'linux'\", "
+        "\"ninja==1.11.1.4 ; sys_platform != 'linux'\"",
+        "\"ninja==1.13.0 ; sys_platform == 'linux'\"",
+    ],
+    ids=["several lines", "one line with a marker"],
+)
+def test_lines_that_uv_has_to_choose_from(
+    dev: str, data: Path, project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The folder of this version is there, but a marker can mean another one elsewhere.
+    find_programs(("ninja",), project, Output())
+    pyproject(project, dev)
+    lock(project)
+    capsys.readouterr()
+    ninja = find_programs(("ninja",), project, Output())["ninja"]
+    folder = ninja.path.parent.parent
+    assert ninja == Program("ninja", "1.13.0", folder / NINJA_PLACE, "uv.lock")
+    assert folder.parent == data / "programs"
+    assert re.fullmatch(r"ninja-[0-9a-f]{16}", folder.name)
+    assert_runs(ninja)
+    assert len(capsys.readouterr().err.splitlines()) == 1
+    assert find_programs(("ninja",), project, Output())["ninja"] == ninja
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("changed", ["lines", "Python", "computer"])
+def test_another_choice_gets_another_folder(
+    changed: str, data: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def folder() -> str:
+        ninja = find_programs(("ninja",), project, Output(dry_run=True))["ninja"]
+        return ninja.path.parent.parent.name
+
+    pyproject(project, "\"ninja==1.13.0 ; sys_platform == 'linux'\"")
+    lock(project)
+    first = folder()
+    assert folder() == first
+    if changed == "lines":
+        pyproject(project, "\"ninja==1.13.0 ; sys_platform != 'win32'\"")
+        lock(project)
+    elif changed == "Python":
+        monkeypatch.setattr(platform, "python_version", lambda: "3.99.0")
+    else:
+        monkeypatch.setattr(sysconfig, "get_platform", lambda: "linux-aarch64")
+    assert folder() != first
+
+
+@pytest.mark.parametrize(
+    "marker",
+    ["sys_platform == 'win32'", "python_version < '3'"],
+    ids=["another computer", "no line at all"],
+)
+def test_no_line_for_this_computer(
+    marker: str, data: Path, project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pyproject(project, f'"ninja==1.11.1.4 ; {marker}"')
+    lock(project)
+    notice = (
+        f"devflow4qt: notice: no line of {project}/uv.lock for ninja is for this "
+        "computer; the version of the tool is used\n"
+    )
+    expected = Program(
+        "ninja", "1.13.0", data / "programs/ninja-1.13.0" / NINJA_PLACE, "devflow4qt"
+    )
+    assert find_programs(("ninja",), project, Output())["ninja"] == expected
+    assert notice in capsys.readouterr().err
+    assert find_programs(("ninja",), project, Output())["ninja"] == expected
+    assert capsys.readouterr() == ("", notice)

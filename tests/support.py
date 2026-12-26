@@ -1,22 +1,18 @@
 """Projects, stand-ins for Qt and runs of CMake for the tests."""
 
 import os
-import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
-import pytest
+from devflow4qt.programs import Program
 
 # CMake code in front of find_package() that hides the Qt of this computer.
 ISOLATED: Final = """\
 set(CMAKE_FIND_USE_CMAKE_SYSTEM_PATH FALSE)
 set(CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH FALSE)
 """
-
-CMAKE: Final = shutil.which("cmake")
-needs_cmake: Final = pytest.mark.skipif(CMAKE is None, reason="no cmake in PATH")
 
 # The files of a stand-in for Qt. The version is compared as the real one does it.
 _VERSION_IMPL: Final = """\
@@ -110,12 +106,17 @@ def fake_qt(folder: Path, version: str, modules: Sequence[str] = ("Core",)) -> P
     return folder
 
 
-def configure(project: Path, *options: str) -> subprocess.CompletedProcess[str]:
-    """Configure a project in its folder `build/`, without variables of the caller."""
-    assert CMAKE is not None
+def configure(
+    programs: Mapping[str, Program], project: Path, *options: str
+) -> subprocess.CompletedProcess[str]:
+    """Configure a project in `build/` with the programs of the tool.
+
+    No variable of the caller counts but `PATH`, in which the Ninja of the tool is first.
+    """
+    cmake, ninja = programs["cmake"].path, programs["ninja"].path
     return subprocess.run(
-        [CMAKE, "-S", str(project), "-B", str(project / "build"), *options],
-        env={"PATH": os.environ["PATH"], "HOME": str(project)},
+        [cmake, "-S", str(project), "-B", str(project / "build"), *options],
+        env={"PATH": f"{ninja.parent}:{os.environ['PATH']}", "HOME": str(project)},
         capture_output=True,
         text=True,
         check=False,
