@@ -28,7 +28,11 @@ MESSAGE = "chore: try the hooks"
 FULL_CHECK = "scripts/check.py"
 # Variables of the caller that change what git or a hook does. Git sets some for its hooks, and
 # the tests also run in one.
-FOREIGN = ("GIT_", "PREK_", "BETTERLEAKS_", "SKIP", "XDG_CONFIG_HOME")
+FOREIGN = (
+    *("GIT_", "PREK_", "BETTERLEAKS_", "SKIP", "XDG_CONFIG_HOME"),
+    # Coding agents set these, and then the hook asks for their trailer.
+    *("CLAUDECODE", "CODEX_", "OPENCODE_", "ANTIGRAVITY_"),
+)
 
 
 def run(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -142,8 +146,12 @@ def test_name_like_an_option(repository: Path) -> None:
 
 def test_attributes_do_not_hide_a_secret(repository: Path) -> None:
     stage(repository, ".gitattributes", "a.py -diff\n")
-    stage(repository, "a.py", f'token = "{TOKEN}"\n')
-    assert run([PREK, "run", "secrets"], repository).returncode == 1
+    stage(repository, "a.py", f'\n\nboojum, token = "{TOKEN}"\n')
+    result = run([PREK, "run", "secrets"], repository)
+    assert result.returncode == 1
+    # The place of the secret, but not the text around it.
+    assert "a.py:3: secret (github-pat)" in result.stdout
+    assert "boojum" not in result.stdout + result.stderr
 
 
 def test_line_break_of_markdown_stays(repository: Path) -> None:
@@ -156,6 +164,8 @@ def test_commit(repository: Path) -> None:
     assert "hook id: text" in refused(repository, "commit", "-m", MESSAGE)
     stage(repository, "a.md", f"{HOME}/user\n")
     assert "hook id: message" in refused(repository, "commit", "-m", "No type")
+    output = refused(repository, "commit", "-m", MESSAGE, "-m", "Generated-by: A B")
+    assert "message: generated-by is not `<tool>" in output
     git(repository, "commit", "-m", MESSAGE)
     assert git(repository, "status", "--porcelain") == ""
 
