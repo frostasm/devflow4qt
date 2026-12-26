@@ -135,7 +135,7 @@ To test newer Python versions as well, add the commands of [Python versions](#py
 
 1. A task gets a branch from `main`, named after its type and its [change](openspec/README.md): `feat/0001-add-cli`. A small correction has no
    number: `fix/<name>`. A branch starts from another one only when the task cannot do without it.
-2. Before the merge, rebase the branch onto `main`, run the full check, and have it reviewed. A branch that was pushed already is
+2. The history of a branch is linear, without merges in it. Before the merge, rebase the branch onto `main`, run the full check, and have it reviewed. A branch that was pushed already is
    replaced with `git push --force-with-lease`.
 3. Merge with `git merge --no-ff` and without squashing: the commits say who wrote and who reviewed a change. Then remove the branch with
    `git branch -d`.
