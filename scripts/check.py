@@ -49,6 +49,8 @@ def _run_command(args: list[str], root: Path) -> int:
     env = os.environ.copy()
     # Full checks always run the configured suite, regardless of shell test filters.
     env.pop("PYTEST_ADDOPTS", None)
+    # Packages of the shell, such as those of ROS, would add plugins to pytest.
+    env.pop("PYTHONPATH", None)
     with subprocess.Popen(args, cwd=root, env=env, start_new_session=True) as process:
         try:
             return process.wait(timeout=COMMAND_TIMEOUT_S)
