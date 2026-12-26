@@ -4,10 +4,9 @@ Where the commands are compared, `--verbose` is given: without it the tool asks 
 Ninja to print less when nobody watches.
 """
 
-import os
 import shlex
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
@@ -21,14 +20,24 @@ from devflow4qt.output import Output
 from devflow4qt.process import Command, run
 from devflow4qt.programs import Program
 from devflow4qt.qt import Qt
-from tests.support import ISOLATED, Result, cmake_lines, fake_qt, write_project
+from tests.support import (
+    BROKEN,
+    BUILT,
+    ISOLATED,
+    NEW,
+    STEP,
+    Result,
+    cmake_lines,
+    configure_line,
+    fake_qt,
+    paste,
+    plain_cmake,
+    write_project,
+)
 
 type Tool = Callable[..., Result]
 type Start = Callable[..., subprocess.Popen[bytes]]
 
-# A build step that leaves the file `built` in the build folder.
-STEP: Final = "add_custom_target(step ALL COMMAND ${CMAKE_COMMAND} -E touch built)\n"
-BROKEN: Final = "no_such_command()\n"
 WITH_QT: Final = f"{ISOLATED}find_package(Qt6 REQUIRED COMPONENTS Core)\n{STEP}"
 CONFIGURING_FAILED: Final = (
     "devflow4qt: configuring build/dev with CMake failed; "
@@ -38,7 +47,6 @@ BUILDING_FAILED: Final = (
     "devflow4qt: building build/dev with CMake failed; "
     "correct what is reported above and run the command again"
 )
-BUILT: Final = "devflow4qt: built build/dev (Debug) without Qt 6"
 
 # Ten jobs that can run at the same time. Each one waits until as many as EXPECTED have
 # started, and writes down how many are running.
@@ -64,38 +72,6 @@ sleep 0.05
 rm "running/$1"
 """,
 }
-
-
-def configure_line(programs: Mapping[str, Program], options: str) -> str:
-    """Return the line that configures with these options; {ninja} is that of the tool."""
-    options = options.format(ninja=programs["ninja"].path)
-    return f"{programs['cmake'].path} {options}"
-
-
-def plain_cmake(
-    programs: Mapping[str, Program], project: Path, *options: str
-) -> subprocess.CompletedProcess[str]:
-    """Configure `build/dev` as a developer does without the tool."""
-    return subprocess.run(
-        [programs["cmake"].path, "-B", "build/dev", *options],
-        cwd=project,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def paste(lines: list[str], project: Path, env: Mapping[str, str] = {}) -> None:
-    """Run printed lines in a shell in the folder of the project."""
-    subprocess.run(
-        ["sh", "-e"],
-        input="\n".join(lines),
-        cwd=project,
-        env={**os.environ, **env},
-        capture_output=True,
-        text=True,
-        check=True,
-    )
 
 
 def most_jobs(folder: Path) -> int:
@@ -406,12 +382,6 @@ add_custom_target(step ALL COMMAND ${CMAKE_COMMAND} -E echo building)
     configure, build = cmake_lines(output)
     expected = [configure, "configuring", build, "building", BUILT]
     assert [line for line in output.splitlines() if line in expected] == expected
-
-
-NEW: Final = (
-    "-B build/dev -G Ninja -DCMAKE_MAKE_PROGRAM={ninja} "
-    "-DCMAKE_BUILD_TYPE=Debug -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"
-)
 
 
 def test_the_commands_of_a_new_folder(

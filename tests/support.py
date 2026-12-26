@@ -20,6 +20,13 @@ not_as_root: Final = pytest.mark.skipif(
 
 # A build step that leaves the file `built` in the build folder.
 STEP: Final = "add_custom_target(step ALL COMMAND ${CMAKE_COMMAND} -E touch built)\n"
+# A line at which configuring fails.
+BROKEN: Final = "no_such_command()\n"
+# The options that configure `build/dev` when it is new; {ninja} is that of the tool.
+NEW: Final = (
+    "-B build/dev -G Ninja -DCMAKE_MAKE_PROGRAM={ninja} "
+    "-DCMAKE_BUILD_TYPE=Debug -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"
+)
 # The last line after `dev` of a project without Qt.
 BUILT: Final = "devflow4qt: built build/dev (Debug) without Qt 6"
 
@@ -89,6 +96,12 @@ class Result(NamedTuple):
 def cmake_lines(text: str) -> list[str]:
     """Return the lines of an output with which the tool has started CMake."""
     return [line for line in text.splitlines() if _CMAKE_LINE.fullmatch(line)]
+
+
+def configure_line(programs: Mapping[str, Program], options: str) -> str:
+    """Return the line that configures with these options; {ninja} is that of the tool."""
+    options = options.format(ninja=programs["ninja"].path)
+    return f"{programs['cmake'].path} {options}"
 
 
 def plain_cmake(

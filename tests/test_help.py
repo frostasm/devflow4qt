@@ -13,8 +13,7 @@ import pytest
 
 from devflow4qt.cli import COMMANDS, OWN, build_parser
 from devflow4qt.output import Status
-from tests.support import Result, write_project
-from tests.test_build import BROKEN, STEP
+from tests.support import BROKEN, STEP, Result, write_project
 
 type Tool = Callable[..., Result]
 

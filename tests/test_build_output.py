@@ -12,8 +12,16 @@ from typing import Final
 import pytest
 
 from devflow4qt.programs import Program
-from tests.support import Result, cmake_lines, write_project
-from tests.test_build import BROKEN, NEW, STEP, configure_line, plain_cmake
+from tests.support import (
+    BROKEN,
+    NEW,
+    STEP,
+    Result,
+    cmake_lines,
+    configure_line,
+    plain_cmake,
+    write_project,
+)
 
 type Tool = Callable[..., Result]
 type Start = Callable[..., subprocess.Popen[bytes]]

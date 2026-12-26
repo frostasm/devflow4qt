@@ -11,6 +11,7 @@ from devflow4qt.cmake import read_cache
 from devflow4qt.folder import Record, read_record
 from devflow4qt.programs import Program
 from tests.support import (
+    BROKEN,
     STEP,
     Result,
     cmake_lines,
@@ -26,7 +27,6 @@ TOKEN: Final = "token-of-the-caller"
 STEP_WITH_KIND: Final = """\
 add_custom_target(step ALL COMMAND sh -c "printenv KIND > kind || true" VERBATIM)
 """
-BROKEN: Final = "no_such_command()\n"
 RUN_PATH: Final = "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"
 CANNOT_READ: Final = (
     "devflow4qt: CMake cannot read the presets of the project; "

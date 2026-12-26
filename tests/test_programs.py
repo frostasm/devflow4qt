@@ -17,7 +17,7 @@ import pytest
 
 from devflow4qt.output import Output, Status, ToolError
 from devflow4qt.programs import Program, data_folder, find_programs
-from tests.support import not_as_root
+from tests.support import contents, lock, not_as_root, write_pyproject
 
 UV_ADDRESS: Final = "https://docs.astral.sh/uv/getting-started/installation/"
 CMAKE_PLACE: Final = "cmake/data/bin/cmake"
@@ -55,35 +55,6 @@ def project(tmp_path: Path) -> Path:
     folder = tmp_path / "project"
     folder.mkdir()
     return folder
-
-
-def pyproject(folder: Path, dev: str, more: str = "") -> Path:
-    """Write a `pyproject.toml` with these entries in the group `dev`."""
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / "pyproject.toml"
-    path.write_text(
-        f'[project]\nname = "{folder.name}"\nversion = "1"\n'
-        f'requires-python = ">=3.12"\n[dependency-groups]\ndev = [{dev}]\n{more}',
-        encoding="utf-8",
-    )
-    return path
-
-
-def lock(folder: Path) -> None:
-    """Make the `uv.lock`; without the network when the cache of uv is enough."""
-    command = [os.environ.get("UV", "uv"), "lock", "--quiet"]
-    offline = subprocess.run(
-        [*command, "--offline"], cwd=folder, capture_output=True, check=False
-    )
-    if offline.returncode:
-        subprocess.run(command, cwd=folder, check=True)
-
-
-def files(folder: Path) -> dict[str, bytes]:
-    return {
-        str(path.relative_to(folder)): path.read_bytes() if path.is_file() else b""
-        for path in folder.rglob("*")
-    }
 
 
 def version_line(program: Path) -> str:
@@ -200,7 +171,7 @@ def test_install(
         subprocess.run(["sh", "-c", line], cwd=project, check=True)
     for program in expected.values():
         assert_runs(program)
-    assert files(project) == {}
+    assert contents(project) == {}
 
 
 def test_a_second_call_starts_nothing(
@@ -336,7 +307,7 @@ def test_no_uv(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     if locked:
-        pyproject(project, '"ninja==1.13.0"')
+        write_pyproject(project, '"ninja==1.13.0"')
         (project / "uv.lock").touch()
     hide_uv(tmp_path, monkeypatch)
     with pytest.raises(ToolError) as error:
@@ -424,7 +395,7 @@ def test_a_dry_run_without_uv(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    pyproject(project, '"ninja==1.11.1.4"')
+    write_pyproject(project, '"ninja==1.11.1.4"')
     (project / "uv.lock").touch()
     hide_uv(tmp_path, monkeypatch)
     ninja = find_programs(("ninja",), project, Output(dry_run=True))["ninja"]
@@ -443,7 +414,7 @@ def test_a_dry_run_without_uv(
 def test_a_dry_run_cannot_tell_which_line_counts(
     data: Path, project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    pyproject(project, "\"ninja==1.13.0 ; sys_platform == 'linux'\"")
+    write_pyproject(project, "\"ninja==1.13.0 ; sys_platform == 'linux'\"")
     lock(project)
     ninja = find_programs(("ninja",), project, Output(dry_run=True))["ninja"]
     assert (ninja.version, ninja.origin) == ("", "uv.lock")
@@ -521,7 +492,8 @@ def test_a_pyproject_that_cannot_be_understood(
 def test_a_pyproject_that_cannot_be_read(
     installed: Mapping[str, Program], project: Path
 ) -> None:
-    path = pyproject(project, '"cmake"')
+    write_pyproject(project, '"cmake"')
+    path = project / "pyproject.toml"
     path.chmod(0)
     with pytest.raises(ToolError) as error:
         find_programs(("cmake",), project, Output())
@@ -536,21 +508,21 @@ def test_a_pyproject_that_cannot_be_read(
 
 def test_version_of_a_project(data: Path, project: Path) -> None:
     """A real `uv.lock` and a real installation of another CMake."""
-    pyproject(project, '"cmake==4.4.4", "cmake-format==0.6.13"')
+    write_pyproject(project, '"cmake==4.4.4", "cmake-format==0.6.13"')
     lock(project)
-    before = files(project)
+    before = contents(project)
     cmake = find_programs(("cmake",), project, Output())["cmake"]
     assert cmake == Program(
         "cmake", "4.4.4", data / "programs/cmake-4.4.4" / CMAKE_PLACE, "uv.lock"
     )
     assert_runs(cmake)
-    assert files(project) == before
+    assert contents(project) == before
 
 
 def test_variables_of_uv_that_would_hide_the_group(
     data: Path, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pyproject(project, '"ninja==1.11.1.4"')
+    write_pyproject(project, '"ninja==1.11.1.4"')
     lock(project)
     monkeypatch.setenv("UV_FROZEN", "1")
     monkeypatch.setenv("UV_NO_DEV", "1")
@@ -562,7 +534,7 @@ def test_variables_of_uv_that_would_hide_the_group(
 
 
 def test_a_package_whose_bin_holds_a_script(data: Path, project: Path) -> None:
-    pyproject(project, '"ninja==1.11.1.1"')
+    write_pyproject(project, '"ninja==1.11.1.1"')
     lock(project)
     ninja = find_programs(("ninja",), project, Output())["ninja"]
     assert ninja.path == data / "programs/ninja-1.11.1.1/ninja/data/bin/ninja"
@@ -575,7 +547,7 @@ def test_only_a_program_that_the_group_names_gets_its_version(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     # A lock that does not fit is not looked at when the group names no program.
-    pyproject(project, '"iniconfig"')
+    write_pyproject(project, '"iniconfig"')
     (project / "uv.lock").write_text("not a lock", encoding="utf-8")
     assert find_programs(("cmake", "ninja"), project, Output()) == installed
     assert capsys.readouterr() == ("", "")
@@ -584,9 +556,9 @@ def test_only_a_program_that_the_group_names_gets_its_version(
 def test_lock_that_does_not_fit(
     data: Path, project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    pyproject(project, '"ninja==1.11.1.4"')
+    write_pyproject(project, '"ninja==1.11.1.4"')
     lock(project)
-    pyproject(project, '"ninja==1.13.0"')
+    write_pyproject(project, '"ninja==1.13.0"')
     with pytest.raises(ToolError) as error:
         find_programs(("ninja",), project, Output(dry_run=True))
     assert error.value.status == Status.WRONG
@@ -613,7 +585,7 @@ def test_member_of_a_workspace(data: Path, tmp_path: Path) -> None:
         '[tool.uv.workspace]\nmembers = ["libs/member"]\n', encoding="utf-8"
     )
     member = root / "libs/member"
-    pyproject(member, '"ninja==1.11.1.4"')
+    write_pyproject(member, '"ninja==1.11.1.4"')
     lock(member)
     assert (root / "uv.lock").is_file()
     ninja = find_programs(("ninja",), member, Output())["ninja"]
@@ -640,7 +612,7 @@ def test_only_the_lock_of_a_workspace_counts(
     if locked:
         (tmp_path / "uv.lock").touch()
     member = tmp_path / "member"
-    pyproject(member, '"ninja"')
+    write_pyproject(member, '"ninja"')
     assert find_programs(("cmake", "ninja"), member, Output()) == installed
     assert "without uv.lock" in capsys.readouterr().err
 
@@ -659,7 +631,7 @@ def test_lines_that_uv_has_to_choose_from(
 ) -> None:
     # The folder of this version is there, but a marker can mean another one elsewhere.
     find_programs(("ninja",), project, Output())
-    pyproject(project, dev)
+    write_pyproject(project, dev)
     lock(project)
     capsys.readouterr()
     ninja = find_programs(("ninja",), project, Output())["ninja"]
@@ -681,12 +653,12 @@ def test_another_choice_gets_another_folder(
         ninja = find_programs(("ninja",), project, Output(dry_run=True))["ninja"]
         return ninja.path.parent.parent.name
 
-    pyproject(project, "\"ninja==1.13.0 ; sys_platform == 'linux'\"")
+    write_pyproject(project, "\"ninja==1.13.0 ; sys_platform == 'linux'\"")
     lock(project)
     first = folder()
     assert folder() == first
     if changed == "lines":
-        pyproject(project, "\"ninja==1.13.0 ; sys_platform != 'win32'\"")
+        write_pyproject(project, "\"ninja==1.13.0 ; sys_platform != 'win32'\"")
         lock(project)
     elif changed == "Python":
         monkeypatch.setattr(platform, "python_version", lambda: "3.99.0")
@@ -703,7 +675,7 @@ def test_another_choice_gets_another_folder(
 def test_no_line_for_this_computer(
     marker: str, data: Path, project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    pyproject(project, f'"ninja==1.11.1.4 ; {marker}"')
+    write_pyproject(project, f'"ninja==1.11.1.4 ; {marker}"')
     lock(project)
     notice = (
         f"devflow4qt: notice: no line of {project}/uv.lock for ninja is for this "
