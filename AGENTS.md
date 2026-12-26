@@ -10,10 +10,18 @@ Notes for coding agents working on `devflow4qt`. `CLAUDE.md` imports this file.
   `uv run --locked python -m devflow4qt`.
 - Python 3.12 or newer; development runs on 3.12.
 
+## Read before a change
+
+- [docs/decisions/index.md](docs/decisions/index.md): the decisions behind the tool. Those of the owner are binding: do not
+  reopen them unless the owner asks.
+- [docs/project-interface.md](docs/project-interface.md): what the tool uses of a project.
+- [openspec/README.md](openspec/README.md): the requirements, and how a change goes from a proposal to the merge. Write no code
+  for a command before its requirements are approved.
+
 ## Rules
 
 - At run time the package uses only the Python standard library: `dependencies` in
-  `pyproject.toml` stays empty. Development tools go to the `dev` dependency group.
+  `pyproject.toml` stays empty. Tests and development tools may use other packages, in the `dev` dependency group.
 - Everything in the repository is in English: code, comments, documentation and commit messages.
 
 ## Commit trailers

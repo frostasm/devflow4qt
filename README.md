@@ -2,6 +2,40 @@
 
 One command line to set up, build, test, check and install Qt® 6 projects that use CMake.
 
+## Goal
+
+One command for the daily work on a Qt project, the whole way from a fresh clone to a checked and
+installed program or library. People, CI and AI agents use the same commands. A project needs nothing
+for it but a `CMakeLists.txt` that asks for Qt 6; what else the tool uses when it is there is in
+[docs/project-interface.md](docs/project-interface.md). The planned commands, with their releases in
+[docs/roadmap.md](docs/roadmap.md):
+
+| Command | What it is for |
+|---|---|
+| `setup` | prepare the computer: system packages, CMake and the other programs, Qt, commit hooks, VS Code |
+| `doctor` | show what is missing, without changing anything |
+| `build`, `test`, `run` | build the project, run its tests, start its program |
+| `format`, `check` | format the files, run all checks |
+| `install` | install what was built into a folder; with `--with-qt` also what a program needs of Qt, so that it starts on a computer without Qt |
+| `hook` | what the commit hooks start |
+
+It does not replace CMake. Plain CMake, CTest and an editor stay a full way to work, in the same
+folders and with the presets of the project, and the tool prints the commands that it starts. Every developer
+decides whether to use it.
+
+### Which Qt a project gets
+
+`setup` asks CMake which version and which modules of Qt the project needs; no further file is needed
+for that. A Qt on the computer that fits is used as it is. Otherwise
+`setup` downloads one from the official servers, without an account. All of it can be set by hand:
+
+| Option of `setup qt` | What it sets |
+|---|---|
+| `--qt-version 6.10` | the version |
+| `--qt-modules Charts Positioning` | modules in addition to those of the project |
+| `--qt-install-dir FOLDER` | where Qt is installed; otherwise in a folder of the user that all projects share |
+| `--qt-path FOLDER` | a Qt that is already in this folder; nothing is downloaded |
+
 ## Status
 
 In preparation. Nothing is released yet, and the command `devflow4qt` only prints its help and its
@@ -11,13 +45,34 @@ version so far. To try it from a checkout:
 uv run --locked devflow4qt --help
 ```
 
+## Start it in a project
+
+A suggestion that is convenient once there is a release: name one version of `devflow4qt` in the
+`pyproject.toml` of your project, keep `uv.lock` in git, and start the tool through
+[uv](https://docs.astral.sh/uv/):
+
+```sh
+uv run devflow4qt --help
+```
+
+Every developer and the CI then work with the same version, and nobody installs the tool first.
+
+It is not the only way. `devflow4qt` is an ordinary Python package and runs from any environment with
+Python 3.12 or newer, as `devflow4qt --help`. uv has to be on the computer all the same: the tool
+gets CMake, clang-tidy and its other programs through it.
+
 ## Platforms
 
-Supported: Linux x86_64. Other platforms are unsupported: the project is not tested on them.
-Problems found on an unsupported platform are recorded in
-[docs/known-issues.md](docs/known-issues.md).
+Supported first: Linux x86_64 with GCC. The packages of the system are known for Ubuntu 22.04 and
+newer. The tool is designed for Windows and macOS too, but not tested there. These two, arm64 and
+Clang as a compiler come later and are not promised for 1.0.0. Problems found on an unsupported
+platform are recorded in [docs/known-issues.md](docs/known-issues.md).
 
 ## Development
+
+This project is developed AI-first: a person writes the requirements with the help of AI, and the
+implementation is done by AI agents alone. The requirements are in [openspec/](openspec/README.md);
+every commit of an agent names it in its trailers.
 
 Use uv for the environment, checks and commit hooks. Quality tools: ruff (lint and format), typos
 (spelling), ty and `mypy --strict` (types), pytest with branch coverage, and prek (commit hooks).
