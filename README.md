@@ -5,11 +5,13 @@ One command line to set up, build, test, check and install Qt® 6 projects that 
 ## Goal
 
 One command for the daily work on a Qt project, the whole way from a fresh clone to a checked and
-installed program or library. People, CI and AI agents use the same commands. Planned for 1.0.0:
+installed program or library. People, CI and AI agents use the same commands. A project needs nothing
+for it but a `CMakeLists.txt` that asks for Qt 6; what else the tool uses when it is there is in
+[docs/project-interface.md](docs/project-interface.md). Planned for 1.0.0:
 
 | Command | What it is for |
 |---|---|
-| `setup` | prepare the computer: system packages, pinned tools, Qt, commit hooks, VS Code |
+| `setup` | prepare the computer: system packages, CMake and the other programs, Qt, commit hooks, VS Code |
 | `doctor` | show what is missing, without changing anything |
 | `build`, `test`, `run` | build the project, run its tests, start its program |
 | `format`, `check` | format the files, run all checks |
@@ -56,7 +58,7 @@ Every developer and the CI then work with the same version, and nobody installs 
 
 It is not the only way. `devflow4qt` is an ordinary Python package and runs from any environment with
 Python 3.12 or newer, as `devflow4qt --help`. uv has to be on the computer all the same: the tool
-starts the pinned tools of a project, such as CMake, through it.
+gets CMake, clang-tidy and its other programs through it.
 
 ## Platforms
 

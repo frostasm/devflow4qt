@@ -48,7 +48,7 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 - `.github/workflows/ci.yml`: the CI job on GitHub Actions.
 - `AGENTS.md` and `CLAUDE.md`: short notes for coding agents that point to this guide.
 - `docs/decisions/`: the decisions behind the tool, one file each, with an index.
-- `docs/project-interface.md`: what the tool expects from a project that uses it.
+- `docs/project-interface.md`: what the tool uses of a project.
 - `openspec/`: the requirements of the commands and how a change goes.
 - `docs/todo.md`: ideas for later that nobody has decided.
 - `docs/known-issues.md`: known problems, including those found on unsupported platforms;

@@ -4,18 +4,19 @@ context: |
   This repository is devflow4qt, a Python package with one command, devflow4qt, for the daily work on Qt 6 projects that use
   CMake. People, scripts and AI agents start it in a project. `uv run devflow4qt COMMAND` is a convenient way, not the only
   one.
-  docs/decisions/ holds the decisions behind it, docs/project-interface.md what it expects from a project. Do not repeat
+  docs/decisions/ holds the decisions behind it, docs/project-interface.md what it uses of a project. Do not repeat
   them in a requirement, refer to them.
   Everything is written in English, in plain words and short sentences.
   Linux on x64 with GCC is supported first. Choose ways that can work on Windows and macOS too, but do not promise Windows,
   macOS, arm64 or Clang.
 
   Constraints for every change:
-  - Python 3.12 or newer, at run time only the standard library; tests may use other packages. A pinned tool of
-    the project, such as CMake, is started through uv and never imported; programs of the system, such as git, are started
-    as they are.
-  - The tool names no template and no other project. It takes the settings of a project only from the files that
-    docs/project-interface.md names. A change that needs more from a project changes this page too.
+  - Python 3.12 or newer, at run time only the standard library; tests may use other packages. CMake, the
+    formatters and the analyzers are started through uv and never imported; programs of the system, such as git, are
+    started as they are.
+  - The tool works in every project whose CMakeLists.txt asks for Qt 6, and names no template. Everything else in a project is
+    optional: the tool uses what docs/project-interface.md names when it is there. What it finds out can be set by an
+    option too. A change that uses more of a project changes this page too.
   - The exit statuses are 0, 1, 2 and 3 with the meaning of docs/decisions/0002-four-exit-statuses.md.
   - Every promise begins when the tool runs. What `uv run` does before that, such as making `.venv/` or failing with a message
     and a status of its own, is not a promise of the tool.
@@ -30,6 +31,6 @@ rules:
     - Describe what a user or an agent can observe, not how the code is divided.
     - Name an exit status for every failure, and what the output tells the user to do next.
     - A scenario has to be testable without administrator rights, or in a container.
-    - Write a requirement only for what the tool does. What the CMake files of a project do is in docs/project-interface.md.
+    - Write a requirement only for what the tool does. What it uses of a project is in docs/project-interface.md.
   tasks:
     - Write the tests for the scenarios of a requirement before its code.

@@ -14,7 +14,7 @@ Notes for coding agents working on `devflow4qt`. `CLAUDE.md` imports this file.
 
 - [docs/decisions/index.md](docs/decisions/index.md): the decisions behind the tool. Those of the owner are binding: do not
   reopen them unless the owner asks.
-- [docs/project-interface.md](docs/project-interface.md): what the tool expects from a project.
+- [docs/project-interface.md](docs/project-interface.md): what the tool uses of a project.
 - [openspec/README.md](openspec/README.md): the requirements, and how a change goes from a proposal to the merge. Write no code
   for a command before its requirements are approved.
 

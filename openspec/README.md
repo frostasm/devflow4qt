@@ -19,7 +19,7 @@ There are no requirements yet. The first change is `add-cli`, with what is the s
 | What | Where | Example |
 |---|---|---|
 | Behavior that a user or an agent can observe | `spec.md` of the command | which tests `test io` runs |
-| What a project has to hold | [docs/project-interface.md](../docs/project-interface.md) | the labels of a test |
+| What the tool uses of a project | [docs/project-interface.md](../docs/project-interface.md) | the names of the presets |
 | A decision that is expensive to reverse | [docs/decisions/](../docs/decisions/README.md) | only the standard library of Python |
 | Another technical decision, with what else was considered | `design.md` of the change | how a stopped build ends its compilers |
 | A rule for every change | `context` in `config.yaml`, in one line | the tool names no template |

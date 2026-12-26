@@ -8,7 +8,7 @@ A record is about the tool itself, and somebody who knows only this repository u
 their own:
 
 - what one command does: its requirements in [openspec](../../openspec/README.md);
-- what a project has to hold: [project-interface.md](../project-interface.md);
+- what the tool uses of a project: [project-interface.md](../project-interface.md);
 - the goal and the platforms: the [README](../../README.md);
 - how this project is developed: [DEVELOPMENT.md](../../DEVELOPMENT.md) and [openspec](../../openspec/README.md);
 - a smaller choice: the `design.md` of an OpenSpec change, or the commit message.

@@ -15,7 +15,7 @@ recorded_by:
 ## Context and Problem Statement
 
 `setup` has to know the minimum version and the modules of Qt before Qt is on the computer, and perhaps no compiler either. A
-project names both in `find_package(Qt6 ...)`, but its CMake files are a program and not data.
+project names them in `find_package(Qt6 ...)`, but its CMake files are a program and not data.
 
 ## Considered Options
 
@@ -40,6 +40,7 @@ Tried on 2026-12-26 with CMake 3.28.3, without Qt, a compiler and the network:
 - The answer came in 0.1 to 1 second. In three projects it was the same as that of a real configuration with Qt 6.10.1.
 - A project that stops by itself without a real Qt hides what it asks for after that. The tool has to ask again once Qt is
   there, which is not tried yet. `--qt-modules` adds what is still missing.
-- Some projects name no version. Then the plan offers the newest version with long-term support, and `--qt-version` changes it.
+- Two projects name the version in `qt_standard_project_setup(REQUIRES ...)` and not in `find_package()`. The stand-in for this
+  command writes it down too. When a project names no version at all, the plan offers the newest one with long-term support.
 - The CMake code of the project runs, and may download something. So the question needs a time limit.
 - The names of the commands of Qt are data that goes stale ([adr-0004](0004-what-goes-stale-is-data-in-json-files.md)).
