@@ -19,7 +19,7 @@ project names them in `find_package(Qt6 ...)`, but its CMake files are a program
 
 ## Considered Options
 
-- **Ask CMake itself**: chosen by the owner. A project stays as it is, and the answer is what a build will ask for.
+- **Ask CMake itself**: chosen by the owner. A project stays as it is, and variables, conditions and several files are no problem.
 - A file with the version and the modules, which CMake includes and the tool reads as text: rejected by the owner. Every
   project would have to hold it and change its CMake files for it.
 - Reading the text of the CMake files: rejected. In a large project the version stayed unknown, because it comes from a JSON
@@ -29,17 +29,29 @@ project names them in `find_package(Qt6 ...)`, but its CMake files are a program
 ## Decision Outcome
 
 The tool configures the project in a temporary folder with a dependency provider of CMake. It writes down every call for Qt 6,
-answers that Qt is there, and puts empty stand-ins in the place of the targets and commands of Qt. This needs neither Qt nor a
-compiler, only a CMake of version 3.24 or newer for this question. A user can still set the version, the modules and the place
-of Qt by hand.
+answers that Qt is there, and puts empty stand-ins in the place of the targets and commands of Qt. A toolchain file pretends a
+compiler, so neither Qt nor a compiler has to be there. Another package that is missing is noted, and the question goes on
+without it. A user can still set the version, the modules and the place of Qt by hand.
+
+This answer is a first list, made under pretended conditions. It decides what is downloaded, not what a build needs:
+
+1. The stand-in says that it is the version of Qt that the plan is going to use. When the answer leads to another version, the tool
+   asks again with that one, because a project can ask for other modules with another version.
+2. When this Qt is there, the tool asks again, with the real Qt, and adds what is still missing.
+
+The tool keeps what a project says: an exact version or a range, and which modules are only optional. The question always uses the
+CMake of the tool ([adr-0006](0006-the-tool-names-the-versions-of-its-programs.md)), since dependency providers need version 3.24.
 
 ### Consequences
 
 Tried on 2026-12-26 with CMake 3.28.3, without Qt, a compiler and the network:
 
 - The answer came in 0.1 to 1 second. In three projects it was the same as that of a real configuration with Qt 6.10.1.
-- A project that stops by itself without a real Qt hides what it asks for after that. The tool has to ask again once Qt is
-  there, which is not tried yet. `--qt-modules` adds what is still missing.
+- A project that stops by itself without a real Qt hides what it asks for after that. The second question found it.
+- When the first question ends early, the tool says what it has found and why it ended, and names `--qt-version` and
+  `--qt-modules`. An empty answer does not mean that a project needs no Qt.
+- CMake knows only one dependency provider. A project with one of its own, such as that of a package manager, does without it
+  during the question, so packages can be missing there.
 - Two projects name the version in `qt_standard_project_setup(REQUIRES ...)` and not in `find_package()`. The stand-in for this
   command writes it down too. When a project names no version at all, the plan offers the newest one with long-term support.
 - The CMake code of the project runs, and may download something. So the question needs a time limit.

@@ -7,14 +7,14 @@ Ideas for later. Nothing here is decided or promised for a version.
 A new worktree starts without `.venv/`, `build/` and `.qt`, because each folder of a project has its own.
 
 - How a new worktree gets ready to build with as few steps as possible, and with the Qt that the main folder uses.
-- What a `BUILD_ROOT` outside of the project means for several worktrees of one repository.
+- What a build folder outside of the project, named by a preset, means for several worktrees of one repository.
 
 ## ccache
 
 A compiler cache would help most where the same files are compiled again: in a new build folder, after a change of the branch, or
 in another worktree.
 
-- Whether the tool installs ccache and switches it on for the presets of the daily work, or only names the variable of CMake,
+- Whether the tool installs ccache and switches it on for the builds of the daily work, or only names the variable of CMake,
   `CMAKE_CXX_COMPILER_LAUNCHER`.
 - `check` has to stay without it. In two cases ccache returned a stored success for code that GCC rejects: a comparison that a
   macro hid before, and a new header that hides another one of the same name.

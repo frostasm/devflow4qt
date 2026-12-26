@@ -17,7 +17,8 @@ context: |
   - The tool works in every project whose CMakeLists.txt asks for Qt 6, and names no template. Everything else in a project is
     optional: the tool uses what docs/project-interface.md names when it is there. What it finds out can be set by an
     option too. A change that uses more of a project changes this page too.
-  - The exit statuses are 0, 1, 2 and 3 with the meaning of docs/decisions/0002-four-exit-statuses.md.
+  - The exit statuses of the tool itself are 0, 1, 2 and 3 with the meaning of docs/decisions/0002-four-exit-statuses.md. `run`
+    ends with the status of the program that it has started.
   - Every promise begins when the tool runs. What `uv run` does before that, such as making `.venv/` or failing with a message
     and a status of its own, is not a promise of the tool.
   - What goes stale, such as names of packages and of the commands of Qt, is data in JSON files, not code.

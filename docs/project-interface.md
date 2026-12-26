@@ -1,9 +1,10 @@
 # What the tool uses of a project
 
-A project needs one thing for the tool: a `CMakeLists.txt` that asks for Qt 6 with `find_package(Qt6 ...)`. The tool finds out
-the rest by itself, uses what is there, and does without what is not.
+A project needs one thing for the tool: a `CMakeLists.txt` that asks for Qt 6, for example with `find_package(Qt6 ...)`. The tool
+finds out the rest by itself, uses what is there, and does without what is not.
 
-What the tool finds out, a user can also set by hand when calling a command, and the option wins.
+What the tool finds out, a user can also set by hand when calling a command, and the option wins. Only `--qt-modules` adds to
+what was found.
 
 This page is the target for version 1.0.0. The tool reads nothing of it yet. A part is binding from the release whose
 commands use it, and `CHANGELOG.md` names that release.
@@ -12,18 +13,18 @@ commands use it, and `CHANGELOG.md` names that release.
 
 | What | From where | By hand |
 |---|---|---|
-| version and modules of Qt | the questions of the project to CMake ([adr-0005](decisions/0005-cmake-tells-which-qt-a-project-needs.md)) | `--qt-version`, `--qt-modules`, `--qt-path` |
-| programs and libraries, and which of them are installed | the file API of CMake | the name of the program for `run` |
-| tests | CTest, which lists every test of the project, with its labels | names and labels for `test` |
+| version and modules of Qt | what the project asks of CMake ([adr-0005](decisions/0005-cmake-tells-which-qt-a-project-needs.md)) | `--qt-version`, `--qt-modules`, `--qt-path` |
+| programs and libraries, and which of them have a rule for the installation | the file API of CMake | the name of the program for `run` |
+| tests and their labels | CTest: the tests that are registered in the build folder. Some, such as those of `gtest_discover_tests()`, are known only after the build | names and labels for `test` |
 
 ## What the tool uses when it is there
 
 | What | For | Without it |
 |---|---|---|
-| a preset for configuring in `CMakePresets.json` with the name of a build below | that build, with the settings and the folder of the preset | the tool sets the build up itself, in `build/<name>` |
+| a preset for configuring in `CMakePresets.json` with the name of a build below, unless it is hidden or switched off on this computer | that build, with the settings of the preset, also when they differ from the table below, and in its folder. `check` takes only the settings | the tool sets the build up itself, with the settings below, in `build/<name>` |
 | versions in the group `dev` of `pyproject.toml`, fixed by `uv.lock` | CMake, clang-tidy and the other programs that the tool starts | the versions that the tool names ([adr-0006](decisions/0006-the-tool-names-the-versions-of-its-programs.md)) |
-| `.clang-format`, `.clang-tidy`, `.gersemirc`, `.oxfmtrc.json`, and `[tool.typos]` and `[tool.gcovr]` in `pyproject.toml` | the step of `check` and `format` that these settings belong to | the step is left out, and the output names it and the missing settings |
-| an installation component `qt` that copies Qt, made with the deploy script of Qt and marked with `EXCLUDE_FROM_ALL` | `install --with-qt` | an ordinary `install` works, `--with-qt` does not |
+| the settings of a formatter or an analyzer, in any file that the program itself reads, such as `.clang-format`, `.clang-tidy`, `typos.toml` or `[tool.typos]` in `pyproject.toml` | the step of `check` and `format` that these settings belong to | the step is left out, and the output names it and the missing settings |
+| an installation component `qt` that copies Qt, made with the deploy script of Qt and marked with `EXCLUDE_FROM_ALL` | `install --with-qt` | `--with-qt` is refused. `install` does what the project says: when its deploy script belongs to no component, every installation copies Qt |
 | `.pre-commit-config.yaml` | `setup hooks` | the part shows an example and changes nothing |
 
 `.gitignore` should name `/build/` and `/.qt`, which the tool makes.
@@ -38,10 +39,13 @@ commands use it, and `CHANGELOG.md` names that release.
 | `strict-gcc` | GCC, Release, warnings are errors | `check` |
 | `coverage` | GCC, Debug, counts the lines that ran | `check` |
 
-The tool hands the chosen Qt over to CMake. Who also builds with plain CMake after `setup qt` can put the link `.qt` behind the
-`CMAKE_PREFIX_PATH` of a preset, in its environment and not in its `cacheVariables`, where it would win over a variable of the
-caller. `CMAKE_FIND_PACKAGE_RESOLVE_SYMLINKS` has to be on then; otherwise CMake takes this Qt for a folder of the project, and an
-installed program does not find it.
+The tool hands the chosen Qt over to CMake. It also switches `CMAKE_INSTALL_RPATH_USE_LINK_PATH` on when neither the project nor the
+user has set it; otherwise an installed program does not find a Qt outside of the system.
+
+Who also builds with plain CMake after `setup qt` can put the link `.qt` behind the `CMAKE_PREFIX_PATH` of a preset, in its
+environment and not in its `cacheVariables`, where it would win over a variable of the caller. For installed programs such a preset
+switches on `CMAKE_INSTALL_RPATH_USE_LINK_PATH` too, and `CMAKE_FIND_PACKAGE_RESOLVE_SYMLINKS`, because CMake leaves folders of the
+project out of this path.
 
 ## Commit hooks
 
@@ -65,13 +69,14 @@ A project needs no `pyproject.toml` for this. One that also starts `uv run devfl
 
 ## For a start through `uv run`
 
-Only a project that starts the tool as `uv run devflow4qt` needs these parts of `pyproject.toml`:
+A suggestion for a project that starts the tool as `uv run devflow4qt` and uses Python for nothing else. A project that is also a
+Python package keeps its own arrangement and adds `devflow4qt` to a group.
 
 | Part | What it holds |
 |---|---|
 | `[project]` | `name` and `version`, which uv demands, such as `dev-tools` and `0`; `requires-python` with 3.12 or newer, because uv cannot lock the tool for an older Python |
 | `[dependency-groups]` | `flow` with one exact version of `devflow4qt` |
-| `[tool.uv]` | `package = false` and `default-groups = ["flow"]`, so that a start loads only the tool and not the group `dev` |
+| `[tool.uv]` | `package = false` and `default-groups = ["flow"]`, so that a start loads only the tool and not what is in the group `dev` |
 | `[tool.uv.sources]` | only as long as the package is not on PyPI: the address of the archive of a release, `https://github.com/frostasm/devflow4qt/archive/refs/tags/vX.Y.Z.tar.gz`, for which uv needs no git. The version then stands only there, and `flow` names `devflow4qt` without one, because uv does not notice when both differ |
 
 ## What the tool makes in a project
@@ -80,19 +85,23 @@ Only a project that starts the tool as `uv run devflow4qt` needs these parts of 
 |---|---|
 | `build/dev`, `build/release`, `build/asan` | the builds, or the folders that the presets of the project name for them |
 | `build/install` | the usual place of an installation, made anew every time |
-| `build/check` | builds and logs of `check`; every build starts from an empty folder |
+| `build/check` | builds and logs of `check`, never in the folder of another build; every build starts from an empty folder |
 | `build/pre-push` | the build folder of the hook for a push, made anew after a change of Qt |
 | `devflow4qt-info.txt` in each of these folders | the version and the folder of the Qt of this build, and the path of the project |
 | `.qt` | a link to the Qt that `setup qt` has chosen |
+| `.venv/` | made by uv, not by the tool: for a start through `uv run`, and for the programs of the group `dev` |
 | `.vscode/` | tasks and the debugger, from `setup vscode` |
 | the hooks of the git repository | those of prek, from `setup hooks` |
 
-`devflow4qt-info.txt` lets `build` notice a change of Qt, also one that plain CMake has made. A build folder outside of the project can
-hold files of somebody else, or be shared by two projects by mistake. So the tool empties or removes a folder only when this file
-names the project there, and it does not use a build folder whose `CMakeCache.txt` names another project.
+`devflow4qt-info.txt` lets `build` notice a change of Qt, also one that plain CMake has made. A folder without this file, which only
+plain CMake has configured, keeps its Qt and gets the file.
 
-Outside of the project the tool writes into its folder of data, the caches of uv and prek, temporary folders, and the folder
-that a user gives to `install`. `setup system` installs packages of the system.
+`build/install`, `build/check` and `build/pre-push` in the project belong to the tool. Outside of the project a folder can hold files of
+somebody else, or be shared by two projects by mistake. There the tool empties or removes a folder only when its
+`devflow4qt-info.txt` names this project. It does not use a build folder whose `CMakeCache.txt` names another project.
+
+Outside of the project the tool writes into its folder of data, the caches of uv and prek, temporary folders, and the folders
+that a user gives to `install` and with `--qt-install-dir`. `setup system` installs packages of the system.
 
 ## Compatibility
 
@@ -108,4 +117,6 @@ These points are decided with the requirements of the commands:
 
 - How the tool finds the root of a project from a subfolder, also when an example in it is a project of its own.
 - Where `check` reads the C++ standard of a library, and how it tries the library from another project.
+- What the tool does with a preset whose generator has several configurations in one folder.
+- What the output and the exit status are when a test is named that CTest knows only after the build, or not at all.
 - Not tried yet: builds without presets that are the same as those of the presets, and Qt handed over without the link `.qt`.

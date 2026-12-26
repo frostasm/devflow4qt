@@ -18,14 +18,14 @@ for it but a `CMakeLists.txt` that asks for Qt 6; what else the tool uses when i
 | `install` | install what was built into a folder; with `--with-qt` also what a program needs of Qt, so that it starts on a computer without Qt |
 | `hook` | what the commit hooks start |
 
-It does not replace CMake. Plain CMake, CTest and an editor stay a full way to work, with the same
-presets and the same folders, and the tool prints the commands that it starts. Every developer
+It does not replace CMake. Plain CMake, CTest and an editor stay a full way to work, in the same
+folders and with the presets of the project, and the tool prints the commands that it starts. Every developer
 decides whether to use it.
 
 ### Which Qt a project gets
 
-`setup` asks CMake which version and which modules of Qt the `find_package(Qt6 ...)` of the project
-names; no further file is needed for that. A Qt on the computer that fits is used as it is. Otherwise
+`setup` asks CMake which version and which modules of Qt the project needs; no further file is needed
+for that. A Qt on the computer that fits is used as it is. Otherwise
 `setup` downloads one from the official servers, without an account. All of it can be set by hand:
 
 | Option of `setup qt` | What it sets |

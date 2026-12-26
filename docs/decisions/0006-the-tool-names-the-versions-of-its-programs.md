@@ -26,9 +26,16 @@ Who names the versions?
 
 ## Decision Outcome
 
-The versions are data of the tool ([adr-0004](0004-what-goes-stale-is-data-in-json-files.md)), and uv brings the programs. A version in
-the group `dev` of the `pyproject.toml` of a project wins.
+The versions are data of the tool ([adr-0004](0004-what-goes-stale-is-data-in-json-files.md)). uv installs the programs into an
+environment in the folder of data of the tool, one for each set of versions. The cache of uv is not the place for them: a
+build folder remembers the paths of its CMake and Ninja, and a cache can be emptied at any time.
+
+A version in the group `dev` of the `pyproject.toml` of a project wins when its `uv.lock` fixes it. The tool never writes this file.
+Two programs are left out of this rule: aqtinstall ([adr-0003](0003-aqtinstall-downloads-qt.md)), and the CMake that asks for the needs of
+Qt ([adr-0005](0005-cmake-tells-which-qt-a-project-needs.md)).
 
 ### Consequences
 
-A new version of the tool can bring a new clang-tidy with new findings. A project that does not want this names its own version.
+- A new version of the tool can bring a new clang-tidy with new findings. A project that does not want this names its own version.
+- CMake 4 refuses `cmake_minimum_required` with a version below 3.5, which old code of others in a project can still have. Such a
+  project names an older CMake, or sets `CMAKE_POLICY_VERSION_MINIMUM` to 3.5.
