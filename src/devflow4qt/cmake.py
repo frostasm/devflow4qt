@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from devflow4qt.output import ToolError, unreadable
+from devflow4qt.output import Status, ToolError, shown, unreadable
 
 CACHE: Final = "CMakeCache.txt"
 # KEY:TYPE=VALUE; a key with a colon, or one that begins like a comment, is quoted.
@@ -84,7 +84,11 @@ class ConfigureLog:
     """What a run of CMake adds to its `CMakeConfigureLog.yaml`."""
 
     def __init__(self, folder: Path) -> None:
-        """Remember the log of a build folder as it is before the run."""
+        """Remember the log of a build folder as it is before the run.
+
+        Raises:
+            ToolError: The log is there and cannot be read.
+        """
         self._path = folder / _LOG
         self._before = self._state()
 
@@ -95,7 +99,11 @@ class ConfigureLog:
             For each event its `kind`, `name`, `variable`, `found`, `required`,
             `version` and `names`; empty when the event has no such key. `found` is
             `false`, `null` or the path that was found, `version` the version that was
-            asked for, and `names` a list of CMake, such as `Qt6;Qt5`.
+            asked for, and `names` a list of CMake, such as `Qt6;Qt5`. An event that
+            was cut off within a text is not there.
+
+        Raises:
+            ToolError: The log cannot be read.
         """
         state = self._state()
         if state == self._before:
@@ -112,10 +120,22 @@ class ConfigureLog:
             return self._path.read_bytes(), self._path.stat().st_mtime_ns
         except FileNotFoundError:
             return b"", 0
+        except OSError as error:
+            raise _unusable("read", error) from error
+
+
+def _unusable(action: str, error: OSError) -> ToolError:
+    """Return the end of a command that could not use a file of a build folder."""
+    return ToolError(
+        f"cannot {action} {shown(error.filename)}: {error.strerror}; "
+        "remove what is in its way, or allow reading and writing there",
+        Status.WRONG,
+    )
 
 
 def _events(text: str) -> list[dict[str, str]]:
     # The log is YAML, but CMake writes it always in the same form, one key in a line.
+    # Only the known fields are decoded: the lines of a text block can look like keys.
     events: list[dict[str, str]] = []
     outer = inner = ""
     for line in text.split("\n"):
@@ -123,20 +143,25 @@ def _events(text: str) -> list[dict[str, str]]:
             events.append(dict.fromkeys(_EVENT_FIELDS, ""))
             outer = inner = ""
         elif events and (parts := _LOG_LINE.fullmatch(line)):
-            event = events[-1]
             depth, key, item = len(parts["indent"]), parts["key"], parts["item"]
-            value = _scalar(parts["value"] or "")
+            field = None
             if key and depth == _KEY_DEPTH:
                 outer, inner = key, ""
-                if key in event:
-                    event[key] = value
+                field = key if key in _EVENT_FIELDS else None
             elif key and depth == _SUBKEY_DEPTH:
                 inner = key
-                if field := _FIELD_PATHS.get((outer, inner)):
-                    event[field] = value
+                field = _FIELD_PATHS.get((outer, inner))
             elif item and depth == _ITEM_DEPTH and (outer, inner) == _NAMES_PATH:
-                names = [event["names"], _scalar(item)]
-                event["names"] = ";".join(filter(None, names))
+                field = "names"
+            if field is None:
+                continue
+            try:
+                value = _scalar(item or parts["value"] or "")
+            except ValueError:  # the log ends within a text, so within this event
+                return events[:-1]
+            if item:
+                value = ";".join(filter(None, [events[-1]["names"], value]))
+            events[-1][field] = value
     return events
 
 
@@ -149,11 +174,17 @@ def request_model(folder: Path) -> None:
 
     Args:
         folder: The build folder.
+
+    Raises:
+        ToolError: The query cannot be written.
     """
     query = folder / _API / "query" / _CLIENT
-    query.mkdir(parents=True, exist_ok=True)
-    for kind in (_CODE_MODEL, _CMAKE_FILES):
-        (query / kind).touch()
+    try:
+        query.mkdir(parents=True, exist_ok=True)
+        for kind in (_CODE_MODEL, _CMAKE_FILES):
+            (query / kind).touch()
+    except OSError as error:
+        raise _unusable("write", error) from error
 
 
 @dataclass(frozen=True)
@@ -164,14 +195,15 @@ class Model:
         build_type: The build type that counts; empty without one.
         generator: The name of the generator.
         several: Whether the folder has several configurations.
-        flags: The flags and definitions of the compiler for a target and a language.
+        flags: The flags and definitions of the compiler for a target and a language:
+            one text for each of its compile groups, equal ones once.
         files: Every CMake file that the run has read.
     """
 
     build_type: str
     generator: str
     several: bool
-    flags: Mapping[tuple[str, str], str]
+    flags: Mapping[tuple[str, str], tuple[str, ...]]
     files: tuple[Path, ...]
 
 
@@ -206,20 +238,23 @@ def read_model(folder: Path) -> Model:
         )
     except (OSError, ValueError, KeyError) as error:
         raise ToolError(
-            f"no reply of the file API of CMake in {folder}; run the command again"
+            f"no reply of the file API of CMake in {shown(folder)}; "
+            "run the command again"
         ) from error
 
 
-def _flags(reply: Path, targets: list[Any]) -> dict[tuple[str, str], str]:
-    flags: dict[tuple[str, str], list[str]] = {}
+def _flags(reply: Path, targets: list[Any]) -> dict[tuple[str, str], tuple[str, ...]]:
+    # A dict as a set that keeps its order.
+    flags: dict[tuple[str, str], dict[str, None]] = {}
     for entry in targets:
         target = _read_json(reply / entry["jsonFile"])
         for group in target.get("compileGroups", []):
-            parts = flags.setdefault((target["name"], group["language"]), [])
             fragments = group.get("compileCommandFragments", [])
-            parts += [fragment["fragment"] for fragment in fragments]
+            parts = [fragment["fragment"] for fragment in fragments]
             parts += [f"-D{define['define']}" for define in group.get("defines", [])]
-    return {key: " ".join(parts) for key, parts in flags.items()}
+            texts = flags.setdefault((target["name"], group["language"]), {})
+            texts[" ".join(parts)] = None
+    return {key: tuple(texts) for key, texts in flags.items()}
 
 
 def _read_json(path: Path) -> Any:  # noqa: ANN401 - whatever the file holds
@@ -227,5 +262,12 @@ def _read_json(path: Path) -> Any:  # noqa: ANN401 - whatever the file holds
 
 
 def is_generated(folder: Path) -> bool:
-    """Whether a run of CMake has generated the build of this folder to its end."""
-    return (folder / "CMakeFiles/TargetDirectories.txt").is_file()
+    """Whether a run of CMake has generated the build of this folder to its end.
+
+    Raises:
+        ToolError: The folder cannot be read.
+    """
+    try:
+        return (folder / "CMakeFiles/TargetDirectories.txt").is_file()
+    except OSError as error:
+        raise unreadable(error) from error

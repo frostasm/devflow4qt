@@ -3,6 +3,8 @@
 import json
 import os
 import shutil
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -17,7 +19,13 @@ from devflow4qt.cmake import (
 )
 from devflow4qt.output import Status, ToolError
 from devflow4qt.programs import Program
-from tests.support import ISOLATED, configure, fake_qt, write_project
+from tests.support import (
+    ISOLATED,
+    configure,
+    fake_qt,
+    not_as_root,
+    write_project,
+)
 
 DATA = Path(__file__).parent / "data"
 SAMPLE_LOG = (DATA / "configure-log.yaml").read_text(encoding="utf-8")
@@ -97,6 +105,7 @@ def test_no_cache(tmp_path: Path) -> None:
     assert read_cache(tmp_path / "nowhere") == {}
 
 
+@not_as_root
 def test_a_cache_that_cannot_be_read(tmp_path: Path) -> None:
     cache = tmp_path / "CMakeCache.txt"
     cache.write_text("A:STRING=1\n", encoding="utf-8")
@@ -169,6 +178,71 @@ def test_log_that_was_replaced_by_the_same_text(tmp_path: Path) -> None:
     assert log.events() == SAMPLE_EVENTS
 
 
+def test_log_with_the_text_of_a_message(tmp_path: Path) -> None:
+    log = ConfigureLog(tmp_path)
+    log_of(tmp_path).write_text(
+        '\n---\nevents:\n  -\n    kind: "message-v1"\n    message: |\n'
+        '      note: "foo" is deprecated\n'
+        '      "bar" baz\n'
+        '        - "one" of them\n'
+        '  -\n    kind: "find_package-v1"\n    name: "Qt6"\n...\n',
+        encoding="utf-8",
+    )
+    assert log.events() == [
+        event("message-v1"),
+        event("find_package-v1", name="Qt6"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        '    kind: "find_package-v1"\n    name: "Qt',
+        '    kind: "find_package-v1"\n    version_request:\n      version: "6',
+        '    kind: "find_package-v1"\n    settings:\n      names:\n        - "Qt',
+    ],
+)
+def test_log_that_was_cut_off_within_a_text(end: str, tmp_path: Path) -> None:
+    log = ConfigureLog(tmp_path)
+    log_of(tmp_path).write_text(
+        '\n---\nevents:\n  -\n    kind: "message-v1"\n  -\n' + end, encoding="utf-8"
+    )
+    assert log.events() == [event("message-v1")]
+
+
+def a_file_for_the_folder(folder: Path) -> Path:
+    (folder / "CMakeFiles").write_text("", encoding="utf-8")
+    return folder / "CMakeFiles/CMakeConfigureLog.yaml"
+
+
+def a_folder_for_the_log(folder: Path) -> Path:
+    log_of(folder).mkdir()
+    return log_of(folder)
+
+
+@pytest.mark.parametrize(
+    ("damage", "reason"),
+    [
+        (a_file_for_the_folder, "Not a directory"),
+        (a_folder_for_the_log, "Is a directory"),
+    ],
+)
+@pytest.mark.parametrize("when", ["before the run", "after the run"])
+def test_something_in_the_way_of_the_log(
+    damage: Callable[[Path], Path], reason: str, when: str, tmp_path: Path
+) -> None:
+    log = ConfigureLog(tmp_path) if when == "after the run" else None
+    path = damage(tmp_path)
+    read = log.events if log else partial(ConfigureLog, tmp_path)
+    with pytest.raises(ToolError) as raised:
+        read()
+    assert raised.value.status == Status.WRONG
+    assert str(raised.value) == (
+        f"cannot read {path}: {reason}; "
+        "remove what is in its way, or allow reading and writing there"
+    )
+
+
 def test_log_of_cmake(programs: dict[str, Program], tmp_path: Path) -> None:
     body = ISOLATED + "find_package(Qt6 6.9 REQUIRED)\n"
     project = write_project(tmp_path, body)
@@ -198,6 +272,57 @@ def test_request_model(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("file", "named", "reason"),
+    [
+        (".cmake", ".cmake/api/v1/query/client-devflow4qt", "Not a directory"),
+        (
+            ".cmake/api/v1/query/client-devflow4qt",
+            ".cmake/api/v1/query/client-devflow4qt",
+            "File exists",
+        ),
+    ],
+)
+def test_something_in_the_way_of_the_query(
+    file: str, named: str, reason: str, tmp_path: Path
+) -> None:
+    (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / file).write_text("", encoding="utf-8")
+    with pytest.raises(ToolError) as raised:
+        request_model(tmp_path)
+    assert raised.value.status == Status.WRONG
+    assert str(raised.value) == (
+        f"cannot write {tmp_path / named}: {reason}; "
+        "remove what is in its way, or allow reading and writing there"
+    )
+
+
+@not_as_root
+@pytest.mark.parametrize(
+    ("closed", "named"),
+    [
+        (".", ".cmake"),
+        (
+            ".cmake/api/v1/query/client-devflow4qt",
+            ".cmake/api/v1/query/client-devflow4qt/codemodel-v2",
+        ),
+    ],
+)
+def test_no_right_to_write_the_query(closed: str, named: str, tmp_path: Path) -> None:
+    (tmp_path / closed).mkdir(parents=True, exist_ok=True)
+    (tmp_path / closed).chmod(0o500)
+    try:
+        with pytest.raises(ToolError) as raised:
+            request_model(tmp_path)
+    finally:
+        (tmp_path / closed).chmod(0o700)
+    assert raised.value.status == Status.WRONG
+    assert str(raised.value) == (
+        f"cannot write {tmp_path / named}: Permission denied; "
+        "remove what is in its way, or allow reading and writing there"
+    )
+
+
 def sample_reply(folder: Path) -> Path:
     reply = folder / ".cmake/api/v1/reply"
     shutil.copytree(DATA / "reply", reply)
@@ -211,9 +336,9 @@ def test_model(tmp_path: Path) -> None:
         generator="Unix Makefiles",
         several=False,
         flags={
-            ("app", "CXX"): '-fsanitize=address -DAPP_NAME="demo"',
-            ("core", "C"): "-Wall",
-            ("core", "CXX"): "-fsanitize=address -Wall",
+            ("app", "CXX"): ('-fsanitize=address -DAPP_NAME="demo"',),
+            ("core", "C"): ("-Wall",),
+            ("core", "CXX"): ("-fsanitize=address -Wall",),
         },
         files=(
             Path("/project/CMakeLists.txt"),
@@ -221,6 +346,21 @@ def test_model(tmp_path: Path) -> None:
             Path("/project/build/dev/CMakeFiles/4.4.5/CMakeSystem.cmake"),
         ),
     )
+
+
+def test_the_flags_of_each_compile_group(tmp_path: Path) -> None:
+    reply = sample_reply(tmp_path)
+    path = next(reply.glob("target-app-*.json"))
+    target = json.loads(path.read_text(encoding="utf-8"))
+    checked = {
+        "language": "CXX",
+        "compileCommandFragments": [{"fragment": "-fsanitize=address"}],
+        "defines": [{"define": "A"}],
+    }
+    unchecked = {"language": "CXX"}
+    target["compileGroups"] = [checked, unchecked, checked]
+    path.write_text(json.dumps(target), encoding="utf-8")
+    assert read_model(tmp_path).flags["app", "CXX"] == ("-fsanitize=address -DA", "")
 
 
 def test_the_newest_reply_counts(tmp_path: Path) -> None:
@@ -261,6 +401,15 @@ def test_no_reply(damage: str, tmp_path: Path) -> None:
     )
 
 
+def test_a_message_about_a_reply_stays_one_line(tmp_path: Path) -> None:
+    folder = tmp_path / "a\nb"
+    with pytest.raises(ToolError) as raised:
+        read_model(folder)
+    assert str(raised.value) == (
+        f"no reply of the file API of CMake in {str(folder)!r}; run the command again"
+    )
+
+
 @pytest.mark.parametrize(
     ("generator", "several"), [("Unix Makefiles", False), ("Ninja Multi-Config", True)]
 )
@@ -280,6 +429,22 @@ def test_model_of_cmake(
     assert qt / "lib/cmake/Qt6/Qt6Config.cmake" in model.files
     assert qt / "lib/cmake/Qt6Core/Qt6CoreConfig.cmake" in model.files
     assert is_generated(build)
+
+
+@not_as_root
+def test_whether_generated_cannot_be_seen(tmp_path: Path) -> None:
+    (tmp_path / "CMakeFiles").mkdir()
+    (tmp_path / "CMakeFiles").chmod(0)
+    try:
+        with pytest.raises(ToolError) as raised:
+            is_generated(tmp_path)
+    finally:
+        (tmp_path / "CMakeFiles").chmod(0o700)
+    assert raised.value.status == Status.WRONG
+    assert str(raised.value) == (
+        f"cannot read {tmp_path / 'CMakeFiles/TargetDirectories.txt'}: "
+        "Permission denied; allow reading it"
+    )
 
 
 def test_is_generated(tmp_path: Path) -> None:

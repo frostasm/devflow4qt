@@ -1,9 +1,11 @@
 """Whom a build folder belongs to, what is in it, its record, and its lock."""
 
 import contextlib
+import errno
 import fcntl
 import os
 import re
+import secrets
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -13,16 +15,29 @@ from typing import Final, NoReturn
 
 from devflow4qt.cmake import CACHE, is_generated, read_cache
 from devflow4qt.output import Output, Status, ToolError, shown, unreadable
-from devflow4qt.qt import Qt
+from devflow4qt.qt import Qt, real_path
 
 RECORD: Final = "devflow4qt-info.txt"
-# It takes the place of the record when it is complete.
-_NEW_RECORD: Final = f"{RECORD}.new"
+# A new record takes the place of the old one when it is complete. Its name is that of
+# the record with random digits behind it; a killed run can leave such a file.
+_SUFFIX_BYTES: Final = 8
+_LEFTOVER: Final = re.compile(rf"{re.escape(RECORD)}\.[0-9a-f]{{{2 * _SUFFIX_BYTES}}}")
 _HOME_VARIABLE: Final = "CMAKE_HOME_DIRECTORY"
 _PLACE_VARIABLE: Final = "CMAKE_CACHEFILE_DIR"
 _BUILDS: Final = "build"
 # The folders below build/ that the tool keeps for itself (docs/project-interface.md).
 _RESERVED: Final = ("check", "install", "pre-push")
+# The folders of a build in which CMake makes builds of its own: those of FetchContent
+# and of try_compile.
+_OWN_BUILDS: Final = ("_deps", "CMakeFiles")
+# The errors of flock() that say that a file system has no locks.
+_NO_LOCKS: Final = (
+    errno.ENOLCK,
+    errno.ENOTSUP,
+    errno.EOPNOTSUPP,
+    errno.ENOSYS,
+    errno.EINVAL,
+)
 
 # The names and words of the lines of a record.
 _PROJECT: Final = "project"
@@ -78,6 +93,7 @@ class Content(Enum):
     """What is in a build folder that the tool may use.
 
     `NEW` and `TRIED` are new folders: a record of failed runs counts for both.
+    `PLAIN_FAILED` is configured with the settings of a new folder that its cache lacks.
     """
 
     NEW = auto()  # no cache
@@ -96,16 +112,22 @@ def find_content(
     Args:
         folder: The build folder.
         cache: The values of its cache, as `read_cache` returns them.
-        record: Its record.
+        record: Its record. It counts only when the cache names no other project.
 
     Returns:
         The first row of the table of the design that fits.
+
+    Raises:
+        ToolError: The folder cannot be read, or its cache has gone meanwhile.
     """
+    home = cache.get(_HOME_VARIABLE)
+    if record and home and real_path(home) != real_path(record.project):
+        record = None
     if record and record.accepted:
         return Content.ACCEPTED if cache else Content.ACCEPTED_WITHOUT_CACHE
     if not cache:
         return Content.NEW
-    if record and record.cache_time == (folder / CACHE).stat().st_mtime_ns:
+    if record and record.cache_time and record.cache_time == _cache_time(folder):
         return Content.TRIED
     return Content.PLAIN if is_generated(folder) else Content.PLAIN_FAILED
 
@@ -174,19 +196,24 @@ def write_record(folder: Path, record: Record) -> None:
     if record.cache_time:
         lines.append((_CACHE_TIME, str(record.cache_time)))
     text = "".join(f"{name}: {value.translate(_ESCAPES)}\n" for name, value in lines)
-    new = folder / _NEW_RECORD
+    new = folder / f"{RECORD}.{secrets.token_hex(_SUFFIX_BYTES)}"
     try:
-        new.write_bytes(text.encode(errors="surrogateescape"))
-        new.replace(folder / RECORD)
+        # "x" opens only a file that it has made itself, and follows no link, so no
+        # file of the user is written, and only our own one is removed.
+        with new.open("xb") as file:
+            try:
+                file.write(text.encode(errors="surrogateescape"))
+                file.close()  # a full disk can show only here
+                new.replace(folder / RECORD)
+            finally:
+                # It is gone already when it has replaced the record.
+                with contextlib.suppress(OSError):
+                    new.unlink()
     except OSError as error:
         raise ToolError(
             f"cannot write {shown(folder / RECORD)}: {error.strerror}; "
             "allow writing into its folder and keep space free on its disk"
         ) from error
-    finally:
-        # It is gone already when it has replaced the record.
-        with contextlib.suppress(OSError):
-            new.unlink()
 
 
 def check_place(folder: Path, project: Path) -> None:
@@ -200,15 +227,15 @@ def check_place(folder: Path, project: Path) -> None:
         ToolError: With links resolved, the folder is or holds the folder of the
             project, or is in a folder that the tool keeps for itself.
     """
-    place = _real(folder)
-    if _real(project).is_relative_to(place):
+    place = real_path(folder)
+    if real_path(project).is_relative_to(place):
         raise ToolError(
             f"the build folder {shown(folder)} is or holds the folder of the project; "
             "choose another build folder, such as one below build/",
             Status.WRONG,
         )
     for name in _RESERVED:
-        if place.is_relative_to(_real(project / _BUILDS / name)):
+        if place.is_relative_to(real_path(project / _BUILDS / name)):
             raise ToolError(
                 f"the build folder {shown(folder)} is in {_BUILDS}/{name} of the "
                 "project, which the tool keeps for itself; choose another build folder",
@@ -242,9 +269,9 @@ def find_owner(
             raise unreadable(error) from error
         return Owner.UNUSED if unused else Owner.NOBODY
     made_at = cache.get(_PLACE_VARIABLE)
-    if made_at and _real(made_at) != _real(folder):
+    if made_at and real_path(made_at) != real_path(folder):
         return Owner.MOVED
-    return Owner.OURS if _real(home) == _real(project) else Owner.OTHER_PROJECT
+    return Owner.OURS if real_path(home) == real_path(project) else Owner.OTHER_PROJECT
 
 
 @contextmanager
@@ -262,7 +289,8 @@ def locked(folder: Path, output: Output) -> Generator[int | None]:
         The open folder with the lock; None on a file system without locks.
 
     Raises:
-        ToolError: Another run has the lock, or the folder cannot be made or opened.
+        ToolError: Another run has the lock, the folder cannot be made or opened, or
+            locking it fails.
     """
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -291,7 +319,7 @@ def is_disposable(folder: Path, project: Path) -> bool:
         Whether the folder is inside of the project, with links resolved, and holds no
         other build folder; False when not all of it can be looked through.
     """
-    place, root = _real(folder), _real(project)
+    place, root = real_path(folder), real_path(project)
     if place == root or not place.is_relative_to(root):
         return False
     try:
@@ -310,12 +338,28 @@ def _lock(descriptor: int, folder: Path, output: Output) -> bool:
             "to end, which can need up to half a minute after a build was stopped"
         ) from error
     except OSError as error:
+        if error.errno not in _NO_LOCKS:
+            raise ToolError(
+                f"cannot lock {shown(folder)}: {error.strerror}; "
+                "try again, or choose another build folder"
+            ) from error
         output.notice(
             f"no lock on {shown(folder)}: {error.strerror}; "
             "do not start a second build in this folder"
         )
         return False
     return True
+
+
+def _cache_time(folder: Path) -> int:
+    """Return `st_mtime_ns` of the cache that has just been read."""
+    try:
+        return (folder / CACHE).stat().st_mtime_ns
+    except OSError as error:
+        raise ToolError(
+            f"cannot read {shown(folder / CACHE)}: {error.strerror}; "
+            "run the command again when nothing else changes the folder"
+        ) from error
 
 
 def _home(cache: Mapping[str, str], record: Record | None) -> Path | None:
@@ -332,10 +376,10 @@ def _is_unused(folder: Path, project: Path) -> bool:
         return True
     if not folder.is_dir():
         return False
-    entries = [entry for entry in folder.iterdir() if entry.name != _NEW_RECORD]
+    entries = [entry for entry in folder.iterdir() if not _is_leftover(entry)]
     if not entries:
         return True
-    return _real(folder) == _real(project / _BUILDS) and all(
+    return real_path(folder) == real_path(project / _BUILDS) and all(
         entry.is_dir() and (entry.name in _RESERVED or _holds_only_ours(entry, project))
         for entry in entries
     )
@@ -345,32 +389,32 @@ def _holds_only_ours(folder: Path, project: Path) -> bool:
     """Whether a folder is a build of the project, or holds nothing but such ones."""
     home = _home(read_cache(folder), read_record(folder))
     if home is not None:
-        return _real(home) == _real(project)
+        return real_path(home) == real_path(project)
     return all(
         entry.is_dir() and _holds_only_ours(entry, project)
         for entry in folder.iterdir()
+        if not _is_leftover(entry)
+    )
+
+
+def _is_leftover(entry: Path) -> bool:
+    """Whether this is a new record that a killed write has left; a link is not."""
+    return (
+        _LEFTOVER.fullmatch(entry.name) is not None
+        and entry.is_file()
+        and not entry.is_symlink()
     )
 
 
 def _holds_another_build(folder: Path) -> bool:
-    """Whether a folder below holds a build that is no part of the build in `folder`.
-
-    A build can have builds of its own below it, such as those of FetchContent: their
-    sources are in its folder, and they have no record.
-    """
-    own = [folder]
-    # A folder that was moved names the old place, and so do the builds below it.
-    if made_at := read_cache(folder).get(_PLACE_VARIABLE):
-        own.append(_real(made_at))
+    """Whether a folder below holds a build that is no part of the build in `folder`."""
     for below, _, files in folder.walk(on_error=_raise):
         if below == folder:
             continue
         if RECORD in files:
             return True
-        if CACHE in files:
-            home = read_cache(below).get(_HOME_VARIABLE)
-            if not home or not any(_real(home).is_relative_to(place) for place in own):
-                return True
+        if CACHE in files and below.relative_to(folder).parts[0] not in _OWN_BUILDS:
+            return True
     return False
 
 
@@ -381,12 +425,4 @@ def _raise(error: OSError) -> NoReturn:
 def _qt_lines(qt: Qt | None) -> list[tuple[str, str]]:
     if qt is None:
         return [(_QT, _NO_QT)]
-    return [(_QT, str(_real(qt.cmake_folder))), (_QT_VERSION, qt.version)]
-
-
-def _real(path: Path | str) -> Path:
-    """Return a path with its links resolved.
-
-    Unlike `Path.resolve()` of Python 3.12, this does not raise for a loop of links.
-    """
-    return Path(os.path.realpath(path))
+    return [(_QT, str(real_path(qt.cmake_folder))), (_QT_VERSION, qt.version)]

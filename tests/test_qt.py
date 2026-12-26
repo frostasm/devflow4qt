@@ -3,6 +3,7 @@
 import os
 import platform
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,13 @@ from devflow4qt.qt import (
     qts_of_cache,
     qts_of_files,
 )
-from tests.support import ISOLATED, configure, fake_qt, write_project
+from tests.support import (
+    ISOLATED,
+    configure,
+    fake_qt,
+    not_as_root,
+    write_project,
+)
 
 PREFIX_LAYOUTS = (
     "cmake/Qt6",
@@ -101,6 +108,34 @@ def test_qt_below_the_folder_of_the_packages(tmp_path: Path) -> None:
     assert qt.folder == tmp_path
 
 
+def test_qt_below_the_folder_of_its_config(tmp_path: Path) -> None:
+    cmake_folder = make_config(tmp_path / "lib/cmake/Qt6", "6.8.3")
+    assert qt_below(cmake_folder) == Qt(cmake_folder, "6.8.3")
+
+
+@pytest.mark.parametrize("machine", ["x86_64", "aarch64"])
+def test_qt_below_for_this_computer(
+    machine: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for arch in ("aarch64-linux-gnu", "i386-linux-gnu", "x86_64-linux-gnu"):
+        make_config(tmp_path / "lib" / arch / "cmake/Qt6", "6.8.3")
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    assert qt_below(tmp_path) == Qt(
+        tmp_path / f"lib/{machine}-linux-gnu/cmake/Qt6", "6.8.3"
+    )
+
+
+def test_qt_below_when_none_is_for_this_computer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for arch in ("i386-linux-gnu", "aarch64-linux-gnu"):
+        make_config(tmp_path / "lib" / arch / "cmake/Qt6", "6.8.3")
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    qt = qt_below(tmp_path)
+    assert qt is not None
+    assert qt.cmake_folder == tmp_path / "lib/aarch64-linux-gnu/cmake/Qt6"
+
+
 def test_no_qt_below(tmp_path: Path) -> None:
     make_config(tmp_path / "lib/cmake/Qt5", "5.15.13", "Qt5")
     (tmp_path / "lib/cmake/Qt6").mkdir()
@@ -174,7 +209,7 @@ def test_same_qt(folder: str, version: str, same: bool) -> None:
 @pytest.mark.parametrize(
     ("machine", "folders"),
     [
-        ("x86_64", ["6.10.1/gcc_64", "6.8.3/gcc_64"]),
+        ("x86_64", ["6.10.1/gcc_64", "6.9.0/gcc_64", "6.8.3/gcc_64"]),
         ("aarch64", ["6.9.0/gcc_arm64"]),
     ],
 )
@@ -186,6 +221,8 @@ def test_installed_qts(
 ) -> None:
     fake_qt(tmp_path / "Qt/6.8.3/gcc_64", "6.8.3")
     fake_qt(tmp_path / "Qt/6.10.1/gcc_64", "6.10.1")
+    # By the names of the folders this one would be the first.
+    fake_qt(tmp_path / "Qt/6.9.0/gcc_64", "6.9.0")
     fake_qt(tmp_path / "Qt/6.9.0/gcc_arm64", "6.9.0")
     (tmp_path / "Qt/6.11.0/gcc_64").mkdir(parents=True)
     monkeypatch.setattr(platform, "machine", lambda: machine)
@@ -211,22 +248,63 @@ def test_no_installed_qts(tmp_path: Path) -> None:
 def test_named_by(name: str, below: str, direct: bool, tmp_path: Path) -> None:
     qt = a_qt(tmp_path, "6.8.3")
     values = {name: str(tmp_path / below), "CMAKE_BUILD_TYPE": "Debug"}
-    assert named_by(values, "-D") == [Named(qt, "-D", direct=direct)]
+    assert named_by(values, "-D", environment=False) == [Named(qt, "-D", direct=direct)]
 
 
-@pytest.mark.parametrize("separator", [";", ":"])
-def test_named_by_a_prefix_path(separator: str, tmp_path: Path) -> None:
+# A list of CMake is separated by `;`, a variable of the environment by `:`.
+LISTS = [(";", False), (":", True)]
+
+
+@pytest.mark.parametrize(("separator", "environment"), LISTS)
+def test_named_by_a_prefix_path(
+    separator: str, environment: bool, tmp_path: Path
+) -> None:
     first = a_qt(tmp_path / "first", "6.8.3")
     second = a_qt(tmp_path / "second", "6.10.1")
     a_qt(tmp_path / "skipped", "6.9.0")
     folders = ["first", "library", "skipped", "second"]
     value = separator.join(["", *(str(tmp_path / name) for name in folders)])
     assert named_by(
-        {"CMAKE_PREFIX_PATH": value}, "the preset mine", [tmp_path / "skipped"]
+        {"CMAKE_PREFIX_PATH": value},
+        "the preset mine",
+        environment=environment,
+        skip=[tmp_path / "skipped"],
     ) == [
         Named(first, "the preset mine", direct=False),
         Named(second, "the preset mine", direct=False),
     ]
+
+
+@pytest.mark.parametrize("name", ["CMAKE_PREFIX_PATH", "Qt6_ROOT", "QT_ROOT"])
+@pytest.mark.parametrize(("other", "environment"), [(":", False), (";", True)])
+def test_the_separator_of_the_other_kind_is_a_part_of_a_name(
+    name: str, other: str, environment: bool, tmp_path: Path
+) -> None:
+    qt = a_qt(tmp_path / f"a{other}b", "6.8.3")
+    values = {name: str(tmp_path / f"a{other}b")}
+    named = named_by(values, "-D", environment=environment)
+    assert [each.qt for each in named] == [qt]
+
+
+@pytest.mark.parametrize("name", ["Qt6_ROOT", "QT_ROOT"])
+@pytest.mark.parametrize(("separator", "environment"), LISTS)
+def test_the_first_folder_of_a_root_with_a_qt_counts(
+    name: str, separator: str, environment: bool, tmp_path: Path
+) -> None:
+    first = a_qt(tmp_path / "first", "6.8.3")
+    a_qt(tmp_path / "second", "6.10.1")
+    folders = ["library", "first", "second"]
+    value = separator.join(["", *(str(tmp_path / name) for name in folders)])
+    assert named_by({name: value}, "-D", environment=environment) == [
+        Named(first, "-D", direct=True)
+    ]
+
+
+@pytest.mark.parametrize("name", ["Qt6_ROOT", "CMAKE_PREFIX_PATH"])
+def test_named_by_the_folder_of_the_config(name: str, tmp_path: Path) -> None:
+    qt = a_qt(tmp_path, "6.8.3")
+    named = named_by({name: str(qt.cmake_folder)}, "-D", environment=False)
+    assert [each.qt for each in named] == [qt]
 
 
 def test_direct_names_stand_first(tmp_path: Path) -> None:
@@ -236,7 +314,7 @@ def test_direct_names_stand_first(tmp_path: Path) -> None:
         "CMAKE_PREFIX_PATH": str(tmp_path / "second"),
         "Qt6_DIR": str(first.cmake_folder),
     }
-    assert named_by(values, "-D") == [
+    assert named_by(values, "-D", environment=False) == [
         Named(first, "-D", direct=True),
         Named(second, "-D", direct=False),
     ]
@@ -251,13 +329,131 @@ def test_a_folder_without_a_qt_names_nothing(
     a_qt(tmp_path, "6.8.3")
     # An empty value is not the current folder, which holds a Qt here.
     monkeypatch.chdir(tmp_path / "lib/cmake/Qt6")
-    assert named_by({name: ""}, "-D") == []
+    assert named_by({name: ""}, "-D", environment=False) == []
     monkeypatch.chdir(tmp_path)
-    assert named_by({name: ""}, "-D") == []
-    assert named_by({name: str(tmp_path / "lib/cmake/Qt5")}, "-D") == []
+    assert named_by({name: ""}, "-D", environment=False) == []
+    values = {name: str(tmp_path / "lib/cmake/Qt5")}
+    assert named_by(values, "-D", environment=False) == []
     # A folder of a Qt that is gone holds none either.
     (tmp_path / "gone/lib/cmake/Qt6").mkdir(parents=True)
-    assert named_by({name: str(tmp_path / "gone/lib/cmake/Qt6")}, "-D") == []
+    values = {name: str(tmp_path / "gone/lib/cmake/Qt6")}
+    assert named_by(values, "-D", environment=False) == []
+
+
+def closed_qt(folder: Path) -> Path:
+    """Write a Qt that nobody may look into, and return its folder."""
+    fake_qt(folder, "6.8.3")
+    folder.chmod(0)
+    return folder
+
+
+def cannot_read(path: Path) -> str:
+    return f"cannot read {path}: Permission denied; allow reading it"
+
+
+@pytest.fixture
+def closed(tmp_path: Path) -> Iterator[Path]:
+    folder = closed_qt(tmp_path / "closed")
+    yield folder
+    folder.chmod(0o700)
+
+
+@not_as_root
+def test_qt_below_a_folder_that_cannot_be_read(closed: Path) -> None:
+    with pytest.raises(ToolError) as raised:
+        qt_below(closed)
+    assert raised.value.status == Status.WRONG
+    assert str(raised.value) == cannot_read(closed / "Qt6Config.cmake")
+
+
+@not_as_root
+def test_installed_qts_skip_what_cannot_be_read(tmp_path: Path) -> None:
+    qt = a_qt(tmp_path / "Qt/6.8.3/gcc_64", "6.8.3")
+    closed = closed_qt(tmp_path / "Qt/6.10.1/gcc_64")
+    try:
+        assert installed_qts(tmp_path) == [qt]
+    finally:
+        closed.chmod(0o700)
+
+
+# Below a folder that nobody may pass, `glob()` of Python 3.12 raises too.
+@not_as_root
+def test_qt_below_a_folder_that_cannot_be_reached(tmp_path: Path) -> None:
+    (tmp_path / "closed/qt").mkdir(parents=True)
+    (tmp_path / "closed").chmod(0o600)
+    try:
+        with pytest.raises(ToolError) as raised:
+            qt_below(tmp_path / "closed/qt")
+    finally:
+        (tmp_path / "closed").chmod(0o700)
+    assert raised.value.status == Status.WRONG
+    assert str(raised.value) == cannot_read(tmp_path / "closed/qt")
+
+
+@not_as_root
+@pytest.mark.parametrize("name", ["Qt/6.10.1", "Qt/6.10.1/gcc_64/lib"])
+def test_installed_qts_skip_a_folder_that_cannot_be_passed(
+    name: str, tmp_path: Path
+) -> None:
+    qt = a_qt(tmp_path / "Qt/6.8.3/gcc_64", "6.8.3")
+    a_qt(tmp_path / "Qt/6.10.1/gcc_64", "6.10.1")
+    (tmp_path / name).chmod(0o600)
+    try:
+        assert installed_qts(tmp_path) == [qt]
+    finally:
+        (tmp_path / name).chmod(0o700)
+
+
+@not_as_root
+def test_a_prefix_path_skips_what_cannot_be_read(tmp_path: Path, closed: Path) -> None:
+    qt = a_qt(tmp_path / "qt", "6.8.3")
+    values = {"CMAKE_PREFIX_PATH": f"{closed};{tmp_path / 'qt'}"}
+    assert named_by(values, "-D", environment=False) == [Named(qt, "-D", direct=False)]
+
+
+@not_as_root
+@pytest.mark.parametrize(
+    ("name", "below", "config"),
+    [
+        ("Qt6_DIR", "lib/cmake/Qt6", "lib/cmake/Qt6/Qt6Config.cmake"),
+        ("QT_DIR", "lib/cmake/Qt6", "lib/cmake/Qt6/Qt6Config.cmake"),
+        ("Qt6_ROOT", "", "Qt6Config.cmake"),
+        ("QT_ROOT", "", "Qt6Config.cmake"),
+    ],
+)
+def test_a_direct_name_that_cannot_be_read(
+    name: str, below: str, config: str, closed: Path
+) -> None:
+    # For a root, the folder itself is looked into first.
+    with pytest.raises(ToolError) as raised:
+        named_by({name: str(closed / below)}, "-D", environment=False)
+    assert raised.value.status == Status.WRONG
+    assert str(raised.value) == cannot_read(closed / config)
+
+
+@not_as_root
+def test_a_version_file_that_cannot_be_read(tmp_path: Path) -> None:
+    qt = a_qt(tmp_path, "6.8.3")
+    file = qt.cmake_folder / "Qt6ConfigVersionImpl.cmake"
+    file.chmod(0)
+    with pytest.raises(ToolError) as raised:
+        qt_at(qt.cmake_folder)
+    assert str(raised.value) == cannot_read(file)
+
+
+@not_as_root
+def test_a_module_that_cannot_be_read(tmp_path: Path) -> None:
+    qt = a_qt(tmp_path, "6.8.3")
+    config_folder = qt.cmake_folder.parent / "Qt6Core"
+    (config_folder / "Qt6CoreConfigVersionImpl.cmake").chmod(0)
+    with pytest.raises(ToolError):
+        qts_of_cache({"Qt6Core_DIR": str(config_folder)})
+
+
+def test_a_loop_of_links(tmp_path: Path) -> None:
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    gone = tmp_path / "loop/Qt6"
+    assert qts_of_cache({"Qt6_DIR": str(gone)}) == [Qt(gone, "")]
 
 
 def test_direct_names_that_agree(tmp_path: Path) -> None:
@@ -306,12 +502,37 @@ def test_several_prefix_paths_stay() -> None:
         ("Qt6Widgets", "6.10.1", False),
         ("Qt6HostInfo", "6.8.3", False),
         ("Qt6CoreTools", "6.8.3", False),
+        # Three libraries although their names end so, and tools of two of them.
+        ("Qt6Tools", "6.8.3", True),
+        ("Qt6UiTools", "6.8.3", True),
+        ("Qt6ShaderTools", "6.8.3", True),
+        ("Qt6ToolsTools", "6.8.3", False),
+        ("Qt6ShaderToolsTools", "6.8.3", False),
     ],
 )
 def test_is_module(package: str, version: str, module: bool, tmp_path: Path) -> None:
     make_config(tmp_path / "Qt6", "6.8.3")
     make_config(tmp_path / package, version, package)
     assert is_module(tmp_path / package / f"{package}Config.cmake") is module
+
+
+def test_the_packages_of_the_installed_qts() -> None:
+    qts = installed_qts(Path.home())
+    if not qts:
+        pytest.skip("no Qt kit in ~/Qt")
+    for qt in qts:
+        folders = qt.cmake_folder.parent.glob("Qt6*Tools")
+        packages = {
+            folder.name: (folder / f"{folder.name}Targets.cmake").read_text("utf-8")
+            for folder in folders
+        }
+        libraries = {name for name, text in packages.items() if "add_library(" in text}
+        modules = {
+            name
+            for name in packages
+            if is_module(qt.cmake_folder.parent / name / f"{name}Config.cmake")
+        }
+        assert modules == libraries, qt.folder
 
 
 def test_no_module_without_a_qt_beside_it(tmp_path: Path) -> None:

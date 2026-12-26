@@ -1,5 +1,6 @@
 """A Qt as a folder with a version, and what names one."""
 
+import os
 import platform
 import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -7,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from devflow4qt.output import Status, ToolError
+from devflow4qt.output import Status, ToolError, unreadable
 
 _PACKAGE: Final = "Qt6"
 _CONFIG: Final = "Config.cmake"
@@ -20,8 +21,19 @@ _VERSION: Final = re.compile(
 _FOLDER_VARIABLES: Final = ("Qt6_DIR", "QT_DIR")
 _ROOT_VARIABLES: Final = ("Qt6_ROOT", "QT_ROOT")
 _PREFIX_VARIABLE: Final = "CMAKE_PREFIX_PATH"
-# A list of CMake is separated by `;`, a variable of the environment by `:`.
-_SEPARATORS: Final = re.compile("[;:]")
+# The packages that are libraries although their names end in "Tools"; the others
+# with this end have the programs of the computer that builds.
+_TOOLS_LIBRARIES: Final = tuple(
+    f"{_PACKAGE}{name}" for name in ("Tools", "UiTools", "ShaderTools")
+)
+
+
+def real_path(path: Path | str) -> Path:
+    """Return a path with its links resolved.
+
+    Unlike `Path.resolve()` of Python 3.12, this does not raise for a loop of links.
+    """
+    return Path(os.path.realpath(path))
 
 
 @dataclass(frozen=True)
@@ -51,7 +63,7 @@ class Qt:
     @property
     def _identity(self) -> tuple[Path, str]:
         """What two equal Qts share: the folder, links resolved, and the minor version."""
-        return self.cmake_folder.resolve(), _minor(self.version)
+        return real_path(self.cmake_folder), _minor(self.version)
 
     def is_same(self, other: "Qt") -> bool:
         """Whether both are one Qt; a Qt that is gone is never the same as another."""
@@ -84,8 +96,11 @@ def qt_at(cmake_folder: Path) -> Qt | None:
     Returns:
         The Qt; without a version when a folder `Qt6` has no `Qt6Config.cmake` any
         more; None for every other folder.
+
+    Raises:
+        ToolError: A file of the Qt cannot be read.
     """
-    if (cmake_folder / _QT_CONFIG).is_file():
+    if _has_config(cmake_folder):
         return Qt(cmake_folder, _version_of(cmake_folder, _PACKAGE))
     if cmake_folder.name == _PACKAGE:
         return Qt(cmake_folder, "")
@@ -93,29 +108,60 @@ def qt_at(cmake_folder: Path) -> Qt | None:
 
 
 def qt_below(folder: Path) -> Qt | None:
-    """Return the Qt that is installed below a folder, as `--qt-path` names one."""
+    """Return the Qt that is installed below a folder, as `--qt-path` names one.
+
+    Args:
+        folder: The folder of a Qt, or the one that holds its `Qt6Config.cmake`, which
+            CMake takes too.
+
+    Returns:
+        The Qt; None without one. Of those in `lib/*`, the one for this computer comes
+        first.
+
+    Raises:
+        ToolError: The folder, or a file of the Qt, cannot be read.
+    """
+    try:
+        of_architectures = sorted(
+            folder.glob(f"lib/*/cmake/{_PACKAGE}"),
+            # lib/<arch>/cmake/Qt6, and <arch> begins with the name of the machine.
+            key=lambda found: (
+                not found.parts[-3].startswith(platform.machine()),
+                found,
+            ),
+        )
+    except OSError as error:
+        raise unreadable(error) from error
     candidates = [
+        folder,
         folder / "cmake" / _PACKAGE,
         folder / _PACKAGE,
         folder / "lib/cmake" / _PACKAGE,
         folder / "lib64/cmake" / _PACKAGE,
-        *sorted(folder.glob(f"lib/*/cmake/{_PACKAGE}")),
+        *of_architectures,
     ]
-    return next(
-        (qt_at(found) for found in candidates if (found / _QT_CONFIG).is_file()), None
-    )
+    return next((qt_at(found) for found in candidates if _has_config(found)), None)
 
 
 def installed_qts(home: Path) -> list[Qt]:
-    """Return the Qts for this computer in `~/Qt`, the newest first."""
+    """Return the Qts for this computer in `~/Qt`, the newest first.
+
+    A folder that cannot be read is skipped.
+    """
     arm = platform.machine() in ("aarch64", "arm64")
-    folders = sorted(home.glob(f"Qt/*/{'gcc_arm64' if arm else 'gcc_64'}"))
-    found = [qt for folder in folders if (qt := qt_below(folder))]
+    kit = "gcc_arm64" if arm else "gcc_64"
+    # Not `Qt/*/<kit>` at once: one version that nobody may pass would end the search.
+    folders = sorted(version / kit for version in home.glob("Qt/*"))
+    found = [qt for folder in folders if (qt := _qt_if_readable(folder))]
     return sorted(found, key=_numbers, reverse=True)
 
 
 def named_by(
-    values: Mapping[str, str], by: str, skip: Collection[Path] = ()
+    values: Mapping[str, str],
+    by: str,
+    *,
+    environment: bool,
+    skip: Collection[Path] = (),
 ) -> list[Named]:
     """Return the Qts that variables name.
 
@@ -123,23 +169,32 @@ def named_by(
         values: Variables by their name; others than those that name a Qt are
             ignored.
         by: What has set them, as a message says it.
+        environment: Whether these are variables of the environment, which CMake
+            splits at `:`; it splits those of the cache at `;`.
         skip: Folders of `CMAKE_PREFIX_PATH` that do not count.
 
     Returns:
-        The direct names first. A value without a Qt names nothing.
+        The direct names first. A value without a Qt names nothing. Of the folders of
+        a `Qt6_ROOT` or `QT_ROOT`, the first one with a Qt counts.
+
+    Raises:
+        ToolError: A direct name leads to what cannot be read. Such a folder of
+            `CMAKE_PREFIX_PATH` is skipped.
     """
+    separator = ":" if environment else ";"
     direct = [
         qt_at(Path(value))
         for name in _FOLDER_VARIABLES
         # An empty value would be the current folder.
-        if (value := values.get(name)) and (Path(value) / _QT_CONFIG).is_file()
+        if (value := values.get(name)) and _has_config(Path(value))
     ]
-    direct += [
-        qt_below(Path(value)) for name in _ROOT_VARIABLES if (value := values.get(name))
-    ]
+    for name in _ROOT_VARIABLES:
+        items = values.get(name, "").split(separator)
+        below = (qt_below(Path(item)) for item in items if item)
+        direct.append(next((qt for qt in below if qt), None))
     prefixes = [
-        qt_below(Path(item))
-        for item in _SEPARATORS.split(values.get(_PREFIX_VARIABLE, ""))
+        _qt_if_readable(Path(item))
+        for item in values.get(_PREFIX_VARIABLE, "").split(separator)
         if item and Path(item) not in skip
     ]
     return [Named(qt, by, direct=True) for qt in direct if qt] + [
@@ -221,12 +276,27 @@ def is_module(config: Path) -> bool:
         package == config.name
         or not package.startswith(_PACKAGE)
         or package in (_PACKAGE, f"{_PACKAGE}HostInfo")
-        or package.endswith("Tools")
+        or (package.endswith("Tools") and package not in _TOOLS_LIBRARIES)
     ):
         return False
     version = _minor(_version_of(config.parent, package))
     beside = config.parent.parent / _PACKAGE
     return bool(version) and version == _minor(_version_of(beside, _PACKAGE))
+
+
+def _has_config(cmake_folder: Path) -> bool:
+    try:
+        return (cmake_folder / _QT_CONFIG).is_file()
+    except OSError as error:
+        raise unreadable(error) from error
+
+
+def _qt_if_readable(folder: Path) -> Qt | None:
+    """Return `qt_below()` of a folder in which the tool only looks around."""
+    try:
+        return qt_below(folder)
+    except ToolError:
+        return None
 
 
 def _version_of(folder: Path, package: str) -> str:
@@ -236,6 +306,8 @@ def _version_of(folder: Path, package: str) -> str:
             text = (folder / name).read_text(encoding="utf-8", errors="replace")
         except (FileNotFoundError, NotADirectoryError):
             continue
+        except OSError as error:
+            raise unreadable(error) from error
         if found := _VERSION.search(text):
             return found[1]
     return ""

@@ -17,6 +17,7 @@ import pytest
 
 from devflow4qt.output import Output, Status, ToolError
 from devflow4qt.programs import Program, data_folder, find_programs
+from tests.support import not_as_root
 
 UV_ADDRESS: Final = "https://docs.astral.sh/uv/getting-started/installation/"
 CMAKE_PLACE: Final = "cmake/data/bin/cmake"
@@ -306,6 +307,7 @@ def test_a_folder_of_data_that_cannot_be_made(
     )
 
 
+@not_as_root
 def test_a_folder_of_data_that_cannot_be_searched(
     home: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -515,6 +517,7 @@ def test_a_pyproject_that_cannot_be_understood(
     assert message.endswith("; correct it")
 
 
+@not_as_root
 def test_a_pyproject_that_cannot_be_read(
     installed: Mapping[str, Program], project: Path
 ) -> None:

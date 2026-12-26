@@ -6,7 +6,14 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
+import pytest
+
 from devflow4qt.programs import Program
+
+# For a test that takes a permission away: root has it all the same.
+not_as_root: Final = pytest.mark.skipif(
+    os.geteuid() == 0, reason="root reads every file"
+)
 
 # CMake code in front of find_package() that hides the Qt of this computer.
 ISOLATED: Final = """\

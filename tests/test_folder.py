@@ -3,7 +3,10 @@
 import errno
 import fcntl
 import os
+import resource
+import secrets
 import signal
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Generator
@@ -28,8 +31,11 @@ from devflow4qt.folder import (
 )
 from devflow4qt.output import Output, Status, Stopped, ToolError
 from devflow4qt.qt import Qt
+from tests.support import not_as_root
 
 CACHE = "CMakeCache.txt"
+# The name of a new record that a killed write has left.
+LEFTOVER = f"{RECORD}.0123456789abcdef"
 GENERATED = "CMakeFiles/TargetDirectories.txt"
 IN_USE = (
     "wait for that run to end, which can need up to half a minute after a build "
@@ -244,6 +250,7 @@ def test_no_record(folder: str, tmp_path: Path) -> None:
     assert read_record(tmp_path / folder) is None
 
 
+@not_as_root
 def test_a_record_that_cannot_be_read(tmp_path: Path) -> None:
     write_record(tmp_path, Record(PROJECT, accepted=False))
     with without_permission(tmp_path / RECORD, 0o000):
@@ -254,6 +261,7 @@ def test_a_record_that_cannot_be_read(tmp_path: Path) -> None:
     )
 
 
+@not_as_root
 def test_the_old_record_stays_when_writing_fails(tmp_path: Path) -> None:
     old = Record(PROJECT, accepted=True, qt=QT)
     write_record(tmp_path, old)
@@ -266,6 +274,33 @@ def test_the_old_record_stays_when_writing_fails(tmp_path: Path) -> None:
         f"cannot write {tmp_path / RECORD}: Permission denied; "
         "allow writing into its folder and keep space free on its disk",
     )
+    assert read_record(tmp_path) == old
+    assert names(tmp_path) == [RECORD]
+
+
+@contextmanager
+def no_room_beyond(size: int) -> Generator[None]:
+    """Let no file grow beyond `size` bytes, as on a full disk.
+
+    Python ignores the signal of this limit, so the write fails.
+    """
+    before = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (size, before[1]))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, before)
+
+
+def test_the_old_record_stays_when_the_disk_is_full(tmp_path: Path) -> None:
+    old = Record(PROJECT, accepted=True, qt=QT)
+    write_record(tmp_path, old)
+    with no_room_beyond(10):
+        status, message = failure(
+            lambda: write_record(tmp_path, Record(PROJECT, accepted=False))
+        )
+    assert status == Status.FAILED
+    assert message.startswith(f"cannot write {tmp_path / RECORD}: File too large; ")
     assert read_record(tmp_path) == old
     assert names(tmp_path) == [RECORD]
 
@@ -284,6 +319,56 @@ def test_a_stop_while_writing_leaves_the_old_record(
         write_record(tmp_path, Record(PROJECT, accepted=False))
     assert read_record(tmp_path) == old
     assert names(tmp_path) == [RECORD]
+
+
+@pytest.mark.parametrize("name", [f"{RECORD}.new", f"{RECORD}.bak", LEFTOVER])
+@pytest.mark.parametrize("link", [False, True])
+def test_writing_leaves_the_files_beside_the_record(
+    name: str, link: bool, tmp_path: Path
+) -> None:
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    mine = tmp_path / "mine" if link else folder / name
+    mine.write_text("precious", encoding="utf-8")
+    if link:
+        (folder / name).symlink_to(mine)
+    write_record(folder, Record(PROJECT, accepted=False))
+    assert mine.read_text(encoding="utf-8") == "precious"
+    assert (folder / name).is_symlink() is link
+    assert sorted(names(folder)) == sorted([RECORD, name])
+
+
+@pytest.mark.parametrize("link", [False, True])
+def test_a_name_that_is_taken_is_not_written(
+    link: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # By chance the name of the new record is that of a file that is there.
+    monkeypatch.setattr(secrets, "token_hex", lambda _: "0123456789abcdef")
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    mine = tmp_path / "mine"
+    if link:
+        (folder / LEFTOVER).symlink_to(mine)
+    else:
+        mine = folder / LEFTOVER
+        mine.write_text("", encoding="utf-8")
+    status, message = failure(
+        lambda: write_record(folder, Record(PROJECT, accepted=False))
+    )
+    assert status == Status.FAILED
+    assert message.startswith(f"cannot write {folder / RECORD}: File exists; ")
+    assert names(folder) == [LEFTOVER]
+    assert (folder / LEFTOVER).is_symlink() is link
+    assert mine.exists() is not link
+
+
+def test_a_record_has_the_rights_of_an_ordinary_new_file(tmp_path: Path) -> None:
+    before = os.umask(0o027)
+    try:
+        write_record(tmp_path, Record(PROJECT, accepted=False))
+    finally:
+        os.umask(before)
+    assert stat.S_IMODE((tmp_path / RECORD).stat().st_mode) == 0o640
 
 
 # Whom does it belong to?
@@ -409,9 +494,43 @@ OTHER_HOME = a_cache("build/dev", "other")
         ),
         pytest.param(
             "outside",
-            [a_file(f"outside/{RECORD}.new")],
+            [a_file(f"outside/{LEFTOVER}")],
             Owner.UNUSED,
             id="only what a killed write of the record has left",
+        ),
+        pytest.param(
+            "outside",
+            [a_file(f"outside/{RECORD}.new")],
+            Owner.NOBODY,
+            id="a file of the user named like the record",
+        ),
+        pytest.param(
+            "outside",
+            [a_file("mine"), a_link(f"outside/{LEFTOVER}", "mine")],
+            Owner.NOBODY,
+            id="a link named like a leftover",
+        ),
+        pytest.param(
+            "outside",
+            [a_folder(f"outside/{LEFTOVER}")],
+            Owner.NOBODY,
+            id="a folder named like a leftover",
+        ),
+        pytest.param(
+            "project/build",
+            [
+                a_file(f"project/build/{LEFTOVER}"),
+                a_file(f"project/build/asan/{LEFTOVER}"),
+                a_file(f"project/build/linux/debug/{LEFTOVER}"),
+            ],
+            Owner.UNUSED,
+            id="build/ with leftovers, also further below",
+        ),
+        pytest.param(
+            "project/build",
+            [a_file("mine"), a_link(f"project/build/asan/{LEFTOVER}", "mine")],
+            Owner.NOBODY,
+            id="build/ with a link named like a leftover below",
         ),
         pytest.param(
             "project/build",
@@ -485,6 +604,7 @@ def test_owner(folder: str, steps: list[Step], owner: Owner, tmp_path: Path) -> 
     assert found is owner
 
 
+@not_as_root
 @pytest.mark.parametrize("closed", ["outside", "project/build/dev"])
 def test_a_folder_that_cannot_be_read(closed: str, tmp_path: Path) -> None:
     project = made(
@@ -540,12 +660,58 @@ def test_content(
     tmp_path: Path,
 ) -> None:
     if cache:
-        a_cache("dev", "project")(tmp_path)
+        a_cache("dev", str(PROJECT))(tmp_path)
         os.utime(tmp_path / "dev" / CACHE, ns=(TIME, TIME))
     if generated:
         a_file(f"dev/{GENERATED}")(tmp_path)
     folder = tmp_path / "dev"
     assert find_content(folder, read_cache(folder), record) is content
+
+
+@pytest.mark.parametrize(
+    ("record", "generated", "content"),
+    [
+        pytest.param(OURS, True, Content.PLAIN, id="accepted"),
+        pytest.param(OURS, False, Content.PLAIN_FAILED, id="accepted, failed"),
+        pytest.param(TRIED, True, Content.PLAIN, id="tried"),
+    ],
+)
+def test_a_record_of_another_project_than_the_cache(
+    record: Record, generated: bool, content: Content, tmp_path: Path
+) -> None:
+    a_cache("dev", "project")(tmp_path)
+    os.utime(tmp_path / "dev" / CACHE, ns=(TIME, TIME))
+    if generated:
+        a_file(f"dev/{GENERATED}")(tmp_path)
+    folder = tmp_path / "dev"
+    assert find_content(folder, read_cache(folder), record) is content
+
+
+def test_a_record_that_names_the_project_through_a_link(tmp_path: Path) -> None:
+    made(tmp_path, a_link("also", "project"), a_cache("dev", "project"))
+    folder = tmp_path / "dev"
+    record = Record(tmp_path / "also", accepted=True, qt=QT)
+    assert find_content(folder, read_cache(folder), record) is Content.ACCEPTED
+
+
+def test_a_time_that_is_unknown_equals_no_time(tmp_path: Path) -> None:
+    a_cache("dev", str(PROJECT))(tmp_path)
+    a_file(f"dev/{GENERATED}")(tmp_path)
+    os.utime(tmp_path / "dev" / CACHE, ns=(0, 0))
+    folder = tmp_path / "dev"
+    assert find_content(folder, read_cache(folder), KILLED) is Content.PLAIN
+
+
+def test_a_cache_that_vanishes_between_two_looks(tmp_path: Path) -> None:
+    a_cache("dev", str(PROJECT))(tmp_path)
+    folder = tmp_path / "dev"
+    cache = read_cache(folder)
+    (folder / CACHE).unlink()
+    assert failure(lambda: find_content(folder, cache, TRIED)) == (
+        Status.FAILED,
+        f"cannot read {folder / CACHE}: No such file or directory; "
+        "run the command again when nothing else changes the folder",
+    )
 
 
 # Reserved places.
@@ -672,12 +838,16 @@ def test_the_lock_goes_only_to_a_program_that_gets_it(
         assert lock is not None
         assert not os.get_inheritable(lock)
         child = subprocess.Popen(
-            [sys.executable, "-I", "-S", "-c", "input()"],
+            [sys.executable, "-I", "-S", "-c", "print(flush=True); input()"],
             stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
             close_fds=passed,
             pass_fds=[lock] if passed else [],
         )
     with child:
+        # A new program closes what it does not get shortly after `Popen()` returns.
+        assert child.stdout is not None
+        assert child.stdout.readline() == b"\n"
         # The tool has closed its end; only a child that has one keeps the lock.
         assert is_free(tmp_path) is not passed
         child.communicate(b"\n")
@@ -701,18 +871,47 @@ def test_a_failure_while_locked_stays_as_it_is(tmp_path: Path) -> None:
     assert is_free(tmp_path)
 
 
-def test_a_file_system_without_locks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def flock_fails(monkeypatch: pytest.MonkeyPatch, number: int) -> None:
     def refuse(*_: object) -> None:
-        raise OSError(errno.EBADF, os.strerror(errno.EBADF))
+        raise OSError(number, os.strerror(number))
 
     monkeypatch.setattr(fcntl, "flock", refuse)
+
+
+@pytest.mark.parametrize(
+    "number",
+    # ENOTSUP is EOPNOTSUPP on Linux.
+    [errno.ENOLCK, errno.ENOTSUP, errno.ENOSYS, errno.EINVAL],
+)
+def test_a_file_system_without_locks(
+    number: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    flock_fails(monkeypatch, number)
     with locked(tmp_path, Output()) as lock:
         assert lock is None
     assert capsys.readouterr().err == (
-        f"devflow4qt: notice: no lock on {tmp_path}: Bad file descriptor; "
+        f"devflow4qt: notice: no lock on {tmp_path}: {os.strerror(number)}; "
         "do not start a second build in this folder\n"
+    )
+
+
+@pytest.mark.parametrize("number", [errno.EBADF, errno.EIO, errno.ENOMEM])
+def test_a_lock_that_fails(
+    number: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    flock_fails(monkeypatch, number)
+
+    def use() -> None:
+        with locked(tmp_path, Output()):
+            pytest.fail("the folder was used without a lock")
+
+    assert failure(use) == (
+        Status.FAILED,
+        f"cannot lock {tmp_path}: {os.strerror(number)}; "
+        "try again, or choose another build folder",
     )
 
 
@@ -747,6 +946,7 @@ def test_something_in_the_way(
     )
 
 
+@not_as_root
 @pytest.mark.parametrize(
     ("folder", "mode"),
     [
@@ -769,6 +969,7 @@ def test_a_folder_without_permission(folder: str, mode: int, tmp_path: Path) -> 
     )
 
 
+@not_as_root
 def test_a_folder_without_write_permission(tmp_path: Path) -> None:
     with without_permission(tmp_path, 0o500), locked(tmp_path, Output()):
         status, message = failure(
@@ -862,6 +1063,39 @@ SUB_BUILD = "_deps/a-subbuild"
             False,
             id="another cache that names no project",
         ),
+        pytest.param(
+            "project/build",
+            [
+                a_cache("project/build", "project"),
+                a_cache("project/build/manual/out", "project/build/manual"),
+            ],
+            False,
+            id="another build of sources inside of the folder",
+        ),
+        pytest.param(
+            "project/build",
+            [a_cache("project/build/x/_deps/y", "project/build/x/_deps/y")],
+            False,
+            id="what another folder has in its _deps/",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_cache("project/build/dev", "project"),
+                a_cache(
+                    "project/build/dev/CMakeFiles/CMakeScratch/a",
+                    "project/build/dev/CMakeFiles/CMakeScratch/a",
+                ),
+            ],
+            True,
+            id="with what try_compile has left",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [a_record("project/build/dev/_deps/a", "project")],
+            False,
+            id="another record in _deps/",
+        ),
         pytest.param("outside", [a_cache("outside", "project")], False, id="outside"),
         pytest.param("project", [], False, id="the project"),
         pytest.param(".", [], False, id="above the project"),
@@ -880,6 +1114,20 @@ def test_disposable(
     assert is_disposable(tmp_path / folder, project) is disposable
 
 
+@not_as_root
+@pytest.mark.parametrize(
+    ("below", "disposable"), [("manual", False), ("_deps/a", True)]
+)
+def test_disposable_reads_no_cache_below(
+    below: str, disposable: bool, tmp_path: Path
+) -> None:
+    project = made(tmp_path, a_file(f"project/build/dev/{below}/{CACHE}"))
+    folder = project / "build/dev"
+    with without_permission(folder / below / CACHE, 0o000):
+        assert is_disposable(folder, project) is disposable
+
+
+@not_as_root
 def test_a_folder_that_cannot_be_looked_through_is_kept(tmp_path: Path) -> None:
     project = made(tmp_path, a_folder("project/build/dev/closed"))
     with without_permission(project / "build/dev/closed", 0o000):
