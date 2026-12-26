@@ -39,7 +39,11 @@ commands use it, and `CHANGELOG.md` names that release.
 | `strict-gcc` | GCC, Release, warnings are errors | `check` |
 | `coverage` | GCC, Debug, counts the lines that ran | `check` |
 
-The tool hands the chosen Qt over to CMake. It also switches `CMAKE_INSTALL_RPATH_USE_LINK_PATH` on when neither the project nor the
+The tool hands the Qt that `setup qt` has chosen over to CMake. Without one CMake looks for Qt by itself, first in the folders of
+`CMAKE_PREFIX_PATH`, then in those of the system. It does not look into `~/Qt`, the usual place of the official installer, so this
+variable has to name a Qt there.
+
+The tool also switches `CMAKE_INSTALL_RPATH_USE_LINK_PATH` on when neither the project nor the
 user has set it; otherwise an installed program does not find a Qt outside of the system.
 
 Who also builds with plain CMake after `setup qt` can put the link `.qt` behind the `CMAKE_PREFIX_PATH` of a preset, in its
@@ -89,7 +93,7 @@ Python package keeps its own arrangement and adds `devflow4qt` to a group.
 | `build/pre-push` | the build folder of the hook for a push, made anew after a change of Qt |
 | `devflow4qt-info.txt` in each of these folders | the version and the folder of the Qt of this build, and the path of the project |
 | `.qt` | a link to the Qt that `setup qt` has chosen |
-| `.venv/` | made by uv, not by the tool: for a start through `uv run`, and for the programs of the group `dev` |
+| `.venv/` | made by uv, not by the tool: for a start through `uv run` |
 | `.vscode/` | tasks and the debugger, from `setup vscode` |
 | the hooks of the git repository | those of prek, from `setup hooks` |
 

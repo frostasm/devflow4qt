@@ -31,6 +31,10 @@ environment in the folder of data of the tool, one for each set of versions. The
 build folder remembers the paths of its CMake and Ninja, and a cache can be emptied at any time.
 
 A version in the group `dev` of the `pyproject.toml` of a project wins when its `uv.lock` fixes it. The tool never writes this file.
+These programs go into the folder of data too, and not into the `.venv/` of the project. That one belongs to the developers. Its
+programs stop working when the folder of the project is renamed, and a plain `uv sync` removes them when `dev` is not one of the
+default groups (tried with uv 0.11.16).
+
 Two programs are left out of this rule: aqtinstall ([adr-0003](0003-aqtinstall-downloads-qt.md)), and the CMake that asks for the needs of
 Qt ([adr-0005](0005-cmake-tells-which-qt-a-project-needs.md)).
 
