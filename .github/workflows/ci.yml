@@ -8,9 +8,32 @@ permissions:
   contents: read
 
 jobs:
+  # The groups do not depend on each other, so they run at the same time.
   check:
+    name: ${{ matrix.group }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      # Every group tells its own result, also when another one fails.
+      fail-fast: false
+      matrix:
+        include:
+          - group: secrets in the history
+            run: >-
+              uv run --locked betterleaks git . --include=merges,commit-messages
+              --redact --no-allow-signatures --no-color
+          - group: full check
+            run: ./scripts/check
+          # Two hooks would pass without a check: here is nothing staged and no private list.
+          - group: hooks on all files
+            run: SKIP=secrets,private-text uv run --locked prek run --all-files
+          # The package has to work without this repository.
+          - group: package
+            run: |
+              uv build
+              cd "$RUNNER_TEMP"
+              uvx --from "$GITHUB_WORKSPACE"/dist/*.whl devflow4qt --version
+              uvx --from "$GITHUB_WORKSPACE"/dist/*.whl devflow4qt --help
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,12 +43,7 @@ jobs:
         with:
           version: "0.11.16"
           python-version: "3.12"
-          enable-cache: true
-      - name: Scan the whole history for secrets
-        run: >-
-          uv run --locked betterleaks git . --include=merges,commit-messages
-          --redact --no-allow-signatures --no-color
-      - run: ./scripts/check
-      # Without the changes of the fixers: they could show a secret in a public log.
-      - run: uv run --locked prek run --all-files
-      - run: uv build
+          # uv loads the tools anew in a second, and the action keeps no wheels.
+          enable-cache: false
+      - name: Run the group
+        run: ${{ matrix.run }}
