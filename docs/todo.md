@@ -50,6 +50,14 @@ that of the CI or of a hook.
 - Where it reads the version. The standard library of Python reads TOML, such as `uv.lock`, but not the YAML of
   `.pre-commit-config.yaml`.
 
+## Settings of a project
+
+For the requirements of `check`. The tool has no file for settings: it uses the files that a project has anyway, and options. `check` may be
+the first command that needs more, such as a threshold for the coverage or a step that a project does not want.
+
+- Whether a file is needed at all. A step runs only when the project has the settings of its program, which may be enough.
+- Its name. Proposal: `devflow4qt.toml` in the folder of the project, because a C++ project often has no `pyproject.toml`.
+
 ## Packages for users
 
 `install` puts a program into a folder. A `.deb`, an AppImage or a Flatpak would be easier to hand to a user, but each of them is a

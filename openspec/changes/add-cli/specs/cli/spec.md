@@ -98,11 +98,44 @@ error.
 - **WHEN** a command prints a notice, such as that a version in the group `dev` does not count, and standard output leads into a file
 - **THEN** the notice is on the screen and not in the file
 
+### Requirement: Details of a run
+Every command SHALL accept `--verbose`. It SHALL add to standard error what the tool has found out and why it decided so: the project, the
+preset, the Qt, the version and the path of each program, the variables that the tool sets or removes for it, and its exit status and
+duration. Other variables of the environment SHALL NOT be shown, because they can be secrets.
+
+#### Scenario: Reason for a choice
+- **WHEN** `devflow4qt build --verbose` runs in a project
+- **THEN** standard error names the folder of the project, the Qt, the path and the version of CMake and Ninja, and how long each program ran
+- **AND** standard output and the exit status are the same as without `--verbose`
+
+#### Scenario: Secret in the environment
+- **WHEN** a variable that the tool does not touch holds a token, and `devflow4qt build --verbose --log-file build.log` runs
+- **THEN** neither the screen nor the file holds this token
+
+### Requirement: Log file
+Every command SHALL accept `--log-file FILE`. It SHALL add to the end of FILE the time, the version of the tool, the arguments, the details of
+`--verbose`, the printed commands, the notices and errors of the tool and the output of the programs. The screen SHALL show the same as
+without this option, except that colors and the progress of a program may be missing. The help SHALL say that the file holds paths of this
+computer.
+
+#### Scenario: Log of a failure
+- **WHEN** a source file does not compile, and `devflow4qt build --log-file build.log` runs
+- **THEN** `build.log` holds the command, the message of the compiler, the details, and the last line that begins with `devflow4qt:`
+- **AND** the message and this last line are on the screen too, the details are not, and the exit status is 1
+
+#### Scenario: Two runs with one file
+- **WHEN** two commands one after the other get the same `--log-file`
+- **THEN** the file holds both runs, and each begins with its time, the version of the tool and its arguments
+
+#### Scenario: Log that cannot be written
+- **WHEN** the folder of the file for `--log-file` does not exist
+- **THEN** the exit status is 2, and nothing is started
+
 ### Requirement: Dry run
 Every command that changes a file SHALL accept `--dry-run`. It SHALL then print the lines of a real run to standard output,
 name what only a real run can find out, and change neither the project nor the folder of data of the tool nor the system. Caches of uv and
-Python and temporary folders do not count. It SHALL end with 2 when it can see that the arguments or the settings of the project are wrong,
-otherwise with 0, even if something is missing that a real run needs.
+Python, temporary folders and the file of `--log-file` do not count. It SHALL end with 2 when it can see that the arguments or the
+settings of the project are wrong, otherwise with 0, even if something is missing that a real run needs.
 
 #### Scenario: Dry run on a new computer
 - **WHEN** `devflow4qt build --dry-run` runs in a fresh clone, without Qt, a compiler and the programs of the tool
