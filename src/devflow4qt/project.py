@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
-from devflow4qt.output import Status, ToolError
+from devflow4qt.output import Status, ToolError, shown
 
 _CMAKE_LISTS: Final = "CMakeLists.txt"
 # The pieces of CMake code that can hold a parenthesis or the text of a command.
@@ -65,7 +65,7 @@ def find_project(start: Path, named: Path | None) -> Path:
         return _named_project(start / named)
     except OSError as error:
         raise ToolError(
-            f"cannot read {_shown(error.filename)}: {error.strerror}; "
+            f"cannot read {shown(error.filename)}: {error.strerror}; "
             "allow reading it, or name another folder with --project"
         ) from error
 
@@ -78,7 +78,7 @@ def _named_project(folder: Path) -> Path:
     else:
         return folder.resolve()
     raise ToolError(
-        f"the folder {_shown(folder)} {lack}; "
+        f"the folder {shown(folder)} {lack}; "
         f"give --project a folder with a {_CMAKE_LISTS}",
         Status.WRONG,
     )
@@ -98,9 +98,9 @@ def _searched_project(start: Path) -> Path:
             f"run again with {' or '.join(choices)}",
             Status.WRONG,
         )
-    where = _shown(start)
+    where = shown(start)
     if len(folders) > 1:
-        where += f" or above it, up to {_shown(folders[-1])}"
+        where += f" or above it, up to {shown(folders[-1])}"
     raise ToolError(
         f"no {_CMAKE_LISTS} with project() in {where}; "
         "name the folder of the project with --project FOLDER",
@@ -126,9 +126,3 @@ def _calls(folder: Path) -> bool:
     # CMake takes a byte order mark, and any encoding of comments and texts.
     text = lists.read_text(encoding="utf-8-sig", errors="replace")
     return "project" in command_names(text)
-
-
-def _shown(path: Path | str) -> str:
-    """Return a path for a message, which has to stay one line."""
-    text = str(path)
-    return text if text.isprintable() else repr(text)

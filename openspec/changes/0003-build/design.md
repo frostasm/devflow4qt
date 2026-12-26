@@ -73,9 +73,9 @@ Rejected: reading the JSON files in Python, which would repeat inheritance, macr
 
 | Answer | What follows |
 |---|---|
+| any project, and the cache names another place for the build folder itself (`CMAKE_CACHEFILE_DIR`), which CMake refuses | "moved or copied", 2, with the command that removes it when that is allowed (9) |
 | this project | the folder is used |
-| it does not exist, is empty, or is `build/` and holds only folders that belong to this project or are reserved | the folder is used |
-| another project, and the cache names another place for the build folder itself (`CMAKE_CACHEFILE_DIR`) | "moved or copied", 2, with the command that removes it when that is allowed (9) |
+| it does not exist, is empty, or is `build/` and holds, at any depth, only folders that belong to this project or are reserved | the folder is used |
 | another project | 2 |
 | nobody: neither a cache nor a record | 2 |
 
@@ -188,7 +188,7 @@ says so.
 
 ### 8. Why configuring failed
 
-The status is 3 only with a proof from this run. The tool remembers the size of `CMakeFiles/CMakeConfigureLog.yaml` before the run and reads what was added.
+The status is 3 only with a proof from this run. The tool remembers `CMakeFiles/CMakeConfigureLog.yaml` before the run, its content and its time, and reads what was added. The size alone is not enough: after `--fresh` the same failure writes the same bytes again (tried).
 
 | Proof | Meaning |
 |---|---|

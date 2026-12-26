@@ -85,6 +85,20 @@ class Output:
         _write(sys.stderr, f"{_MARK}{text}\n")
 
 
+def shown(path: Path | str) -> str:
+    """Return a path for a message, which has to stay one line."""
+    text = str(path)
+    return text if text.isprintable() else repr(text)
+
+
+def unreadable(error: OSError) -> ToolError:
+    """Return the end of a command that could not read a file or a folder."""
+    return ToolError(
+        f"cannot read {shown(error.filename)}: {error.strerror}; allow reading it",
+        Status.WRONG,
+    )
+
+
 def flush() -> None:
     """Write out what the standard streams still hold; stop when nobody reads it."""
     for stream in (sys.stdout, sys.stderr):

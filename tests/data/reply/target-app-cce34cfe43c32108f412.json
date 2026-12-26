@@ -1,0 +1,23 @@
+{
+ "name": "app",
+ "type": "EXECUTABLE",
+ "compileGroups": [
+  {
+   "language": "CXX",
+   "compileCommandFragments": [
+    {
+     "fragment": "-fsanitize=address"
+    }
+   ],
+   "defines": [
+    {
+     "backtrace": 2,
+     "define": "APP_NAME=\"demo\""
+    }
+   ],
+   "sourceIndexes": [
+    0
+   ]
+  }
+ ]
+}

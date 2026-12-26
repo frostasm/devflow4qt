@@ -1,0 +1,97 @@
+
+---
+events:
+  -
+    kind: "find-v1"
+    backtrace:
+      - "/cmake/share/cmake-4.4/Modules/CMakeDetermineCompiler.cmake:73 (find_program)"
+      - "CMakeLists.txt:2 (project)"
+    mode: "program"
+    variable: "CMAKE_CXX_COMPILER"
+    description: "CXX compiler"
+    settings:
+      SearchFramework: "NEVER"
+      CMAKE_FIND_USE_CMAKE_PATH: true
+    names:
+      - "c++"
+      - "g++"
+    candidate_directories:
+      - "/usr/bin/"
+    found: false
+    search_context:
+      ENV{PATH}:
+        - "/usr/bin"
+  -
+    kind: "message-v1"
+    backtrace:
+      - "/cmake/share/cmake-4.4/Modules/CMakeDetermineCompilerId.cmake:17 (message)"
+      - "CMakeLists.txt:2 (project)"
+    message: |
+      Compiling the CXX compiler identification source file "CMakeCXXCompilerId.cpp" failed.
+      Compiler: CMAKE_CXX_COMPILER-NOTFOUND
+      name: "not a key of the event"
+        -
+      found: null
+  -
+    kind: "find_package-v1"
+    backtrace:
+      - "CMakeLists.txt:6 (find_package)"
+    name: "QT"
+    components:
+      -
+        name: "Core"
+        required: true
+        found: false
+    configs:
+      -
+        filename: "Qt6Config.cmake"
+        kind: "cmake"
+    version_request:
+      exact: false
+    settings:
+      required: "optional"
+      quiet: false
+      names:
+        - "Qt6"
+        - "Qt5"
+      path_suffixes:
+        - ""
+    candidates:
+      -
+        path: "/opt/qt/Qt6Config.cmake"
+        mode: "config"
+        reason: "no_exist"
+    found:
+      path: "/opt/qt/lib/cmake/Qt6/Qt6Config.cmake"
+      mode: "config"
+      version: "6.8.3"
+    search_context:
+      CMAKE_PREFIX_PATH:
+        - "/opt/qt"
+  -
+    kind: "find_package-v1"
+    backtrace:
+      - "CMakeLists.txt:7 (find_package)"
+    name: "Qt6"
+    version_request:
+      version: "6.9"
+      version_complete: "6.9"
+      exact: false
+    settings:
+      required: "required_explicit"
+      quiet: false
+      names:
+        - "Qt6"
+      path_suffixes:
+        - ""
+    candidates:
+      -
+        path: "/opt/qt/lib/cmake/Qt6/Qt6Config.cmake"
+        mode: "config"
+        reason: "insufficient_version"
+        message: "The version found is not compatible with the version requested."
+    found: null
+    search_context:
+      CMAKE_PREFIX_PATH:
+        - "/opt/qt"
+...

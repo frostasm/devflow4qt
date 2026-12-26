@@ -1,0 +1,33 @@
+{
+ "name": "core",
+ "type": "STATIC_LIBRARY",
+ "compileGroups": [
+  {
+   "language": "C",
+   "compileCommandFragments": [
+    {
+     "backtrace": 2,
+     "fragment": "-Wall"
+    }
+   ],
+   "sourceIndexes": [
+    0
+   ]
+  },
+  {
+   "language": "CXX",
+   "compileCommandFragments": [
+    {
+     "fragment": "-fsanitize=address"
+    },
+    {
+     "backtrace": 2,
+     "fragment": "-Wall"
+    }
+   ],
+   "sourceIndexes": [
+    1
+   ]
+  }
+ ]
+}

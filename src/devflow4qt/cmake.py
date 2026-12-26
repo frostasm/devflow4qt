@@ -1,0 +1,231 @@
+"""What CMake leaves in a build folder."""
+
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+from devflow4qt.output import ToolError, unreadable
+
+CACHE: Final = "CMakeCache.txt"
+# KEY:TYPE=VALUE; a key with a colon, or one that begins like a comment, is quoted.
+_CACHE_ENTRY: Final = re.compile(
+    r'(?:"(?P<quoted>[^"]*)"|(?P<key>[^=:]*)):[^=]*=(?P<value>.*)'
+)
+
+_LOG: Final = Path("CMakeFiles/CMakeConfigureLog.yaml")
+_EVENT_START: Final = "  -"
+# The indents of a key of an event, of a key below it, and of an item below that.
+_KEY_DEPTH: Final = 4
+_SUBKEY_DEPTH: Final = 6
+_ITEM_DEPTH: Final = 8
+# A key of an event, or one below it, or an item of a list below that.
+_LOG_LINE: Final = re.compile(
+    r"(?P<indent> {4}| {6}| {8})(?:(?P<key>\w+):(?: (?P<value>.*))?|- (?P<item>.*))"
+)
+_EVENT_FIELDS: Final = (
+    "kind",
+    "name",
+    "variable",
+    "found",
+    "required",
+    "version",
+    "names",
+)
+# Where a field stands in an event, when it is not a key of the event itself.
+_FIELD_PATHS: Final = {
+    ("found", "path"): "found",
+    ("settings", "required"): "required",
+    ("version_request", "version"): "version",
+}
+_NAMES_PATH: Final = ("settings", "names")
+
+_API: Final = Path(".cmake/api/v1")
+_CLIENT: Final = "client-devflow4qt"
+_CODE_MODEL: Final = "codemodel-v2"
+_CMAKE_FILES: Final = "cmakeFiles-v1"
+
+
+def read_cache(folder: Path) -> dict[str, str]:
+    """Return the values of the cache of a build folder.
+
+    Args:
+        folder: The build folder.
+
+    Returns:
+        The value of each variable; empty without `CMakeCache.txt`. Bytes that are no
+        UTF-8 are kept as `Path` keeps them.
+
+    Raises:
+        ToolError: The cache cannot be read.
+    """
+    try:
+        data = (folder / CACHE).read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except OSError as error:
+        raise unreadable(error) from error
+    cache: dict[str, str] = {}
+    for line in data.decode(errors="surrogateescape").split("\n"):
+        if line.startswith(("#", "//")):
+            continue
+        if entry := _CACHE_ENTRY.fullmatch(line.rstrip("\r\t ")):
+            value = entry["value"]
+            # CMake puts quotes around a value with a space at an end.
+            if len(value) > 1 and value[0] == value[-1] == "'":
+                value = value[1:-1]
+            cache[entry["quoted"] or entry["key"]] = value
+    return cache
+
+
+class ConfigureLog:
+    """What a run of CMake adds to its `CMakeConfigureLog.yaml`."""
+
+    def __init__(self, folder: Path) -> None:
+        """Remember the log of a build folder as it is before the run."""
+        self._path = folder / _LOG
+        self._before = self._state()
+
+    def events(self) -> list[dict[str, str]]:
+        """Return the events that were added since this object was made.
+
+        Returns:
+            For each event its `kind`, `name`, `variable`, `found`, `required`,
+            `version` and `names`; empty when the event has no such key. `found` is
+            `false`, `null` or the path that was found, `version` the version that was
+            asked for, and `names` a list of CMake, such as `Qt6;Qt5`.
+        """
+        state = self._state()
+        if state == self._before:
+            return []
+        (old, _), (new, _) = self._before, state
+        # `cmake --fresh` writes the log anew, maybe with the same text; then all of
+        # it is new, as it is when the log has become smaller.
+        if len(new) > len(old):
+            new = new.removeprefix(old)
+        return _events(new.decode(errors="surrogateescape"))
+
+    def _state(self) -> tuple[bytes, int]:
+        try:
+            return self._path.read_bytes(), self._path.stat().st_mtime_ns
+        except FileNotFoundError:
+            return b"", 0
+
+
+def _events(text: str) -> list[dict[str, str]]:
+    # The log is YAML, but CMake writes it always in the same form, one key in a line.
+    events: list[dict[str, str]] = []
+    outer = inner = ""
+    for line in text.split("\n"):
+        if line == _EVENT_START:
+            events.append(dict.fromkeys(_EVENT_FIELDS, ""))
+            outer = inner = ""
+        elif events and (parts := _LOG_LINE.fullmatch(line)):
+            event = events[-1]
+            depth, key, item = len(parts["indent"]), parts["key"], parts["item"]
+            value = _scalar(parts["value"] or "")
+            if key and depth == _KEY_DEPTH:
+                outer, inner = key, ""
+                if key in event:
+                    event[key] = value
+            elif key and depth == _SUBKEY_DEPTH:
+                inner = key
+                if field := _FIELD_PATHS.get((outer, inner)):
+                    event[field] = value
+            elif item and depth == _ITEM_DEPTH and (outer, inner) == _NAMES_PATH:
+                names = [event["names"], _scalar(item)]
+                event["names"] = ";".join(filter(None, names))
+    return events
+
+
+def _scalar(text: str) -> str:
+    return str(json.loads(text, strict=False)) if text.startswith('"') else text
+
+
+def request_model(folder: Path) -> None:
+    """Ask CMake to say in its next run what it has built.
+
+    Args:
+        folder: The build folder.
+    """
+    query = folder / _API / "query" / _CLIENT
+    query.mkdir(parents=True, exist_ok=True)
+    for kind in (_CODE_MODEL, _CMAKE_FILES):
+        (query / kind).touch()
+
+
+@dataclass(frozen=True)
+class Model:
+    """What CMake has generated.
+
+    Attributes:
+        build_type: The build type that counts; empty without one.
+        generator: The name of the generator.
+        several: Whether the folder has several configurations.
+        flags: The flags and definitions of the compiler for a target and a language.
+        files: Every CMake file that the run has read.
+    """
+
+    build_type: str
+    generator: str
+    several: bool
+    flags: Mapping[tuple[str, str], str]
+    files: tuple[Path, ...]
+
+
+def read_model(folder: Path) -> Model:
+    """Read what CMake has answered to `request_model`.
+
+    Args:
+        folder: The build folder that CMake has configured.
+
+    Returns:
+        What CMake has generated.
+
+    Raises:
+        ToolError: There is no complete reply.
+    """
+    reply = folder / _API / "reply"
+    try:
+        # The newest index has the largest name.
+        index = _read_json(max(reply.glob("index-*.json")))
+        answers = index["reply"][_CLIENT]
+        code = _read_json(reply / answers[_CODE_MODEL]["jsonFile"])
+        inputs = _read_json(reply / answers[_CMAKE_FILES]["jsonFile"])
+        configuration = code["configurations"][0]
+        source = Path(inputs["paths"]["source"])
+        generator = index["cmake"]["generator"]
+        return Model(
+            build_type=configuration["name"],
+            generator=generator["name"],
+            several=generator["multiConfig"],
+            flags=_flags(reply, configuration["targets"]),
+            files=tuple(source / entry["path"] for entry in inputs["inputs"]),
+        )
+    except (OSError, ValueError, KeyError) as error:
+        raise ToolError(
+            f"no reply of the file API of CMake in {folder}; run the command again"
+        ) from error
+
+
+def _flags(reply: Path, targets: list[Any]) -> dict[tuple[str, str], str]:
+    flags: dict[tuple[str, str], list[str]] = {}
+    for entry in targets:
+        target = _read_json(reply / entry["jsonFile"])
+        for group in target.get("compileGroups", []):
+            parts = flags.setdefault((target["name"], group["language"]), [])
+            fragments = group.get("compileCommandFragments", [])
+            parts += [fragment["fragment"] for fragment in fragments]
+            parts += [f"-D{define['define']}" for define in group.get("defines", [])]
+    return {key: " ".join(parts) for key, parts in flags.items()}
+
+
+def _read_json(path: Path) -> Any:  # noqa: ANN401 - whatever the file holds
+    return json.loads(path.read_bytes().decode(errors="surrogateescape"))
+
+
+def is_generated(folder: Path) -> bool:
+    """Whether a run of CMake has generated the build of this folder to its end."""
+    return (folder / "CMakeFiles/TargetDirectories.txt").is_file()

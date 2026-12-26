@@ -1,0 +1,311 @@
+"""What CMake leaves in a build folder."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from devflow4qt.cmake import (
+    ConfigureLog,
+    Model,
+    is_generated,
+    read_cache,
+    read_model,
+    request_model,
+)
+from devflow4qt.output import Status, ToolError
+from tests.support import (
+    CMAKE,
+    ISOLATED,
+    configure,
+    fake_qt,
+    needs_cmake,
+    write_project,
+)
+
+DATA = Path(__file__).parent / "data"
+SAMPLE_LOG = (DATA / "configure-log.yaml").read_text(encoding="utf-8")
+
+
+def event(kind: str, **fields: str) -> dict[str, str]:
+    names = ("kind", "name", "variable", "found", "required", "version", "names")
+    return dict.fromkeys(names, "") | {"kind": kind} | fields
+
+
+# The events of the sample.
+SAMPLE_EVENTS = [
+    event("find-v1", variable="CMAKE_CXX_COMPILER", found="false"),
+    event("message-v1"),
+    event(
+        "find_package-v1",
+        name="QT",
+        found="/opt/qt/lib/cmake/Qt6/Qt6Config.cmake",
+        required="optional",
+        names="Qt6;Qt5",
+    ),
+    event(
+        "find_package-v1",
+        name="Qt6",
+        found="null",
+        required="required_explicit",
+        version="6.9",
+        names="Qt6",
+    ),
+]
+
+
+def write_cache(folder: Path, content: bytes) -> dict[str, str]:
+    (folder / "CMakeCache.txt").write_bytes(content)
+    return read_cache(folder)
+
+
+def test_read_cache(tmp_path: Path) -> None:
+    assert write_cache(tmp_path, (DATA / "cache.txt").read_bytes()) == {
+        "CMAKE_AR": "/usr/bin/ar",
+        "CMAKE_BUILD_TYPE": "",
+        "CMAKE_PREFIX_PATH": "/opt/qt;/opt/library",
+        "Qt6_DIR": "/opt/qt/lib/cmake/Qt6",
+        "Qt6Charts_DIR": "Qt6Charts_DIR-NOTFOUND",
+        "CMAKE_HOME_DIRECTORY": "/project",
+        "CMAKE_AR-ADVANCED": "1",
+    }
+
+
+def test_read_values_of_a_cache_that_are_not_plain(tmp_path: Path) -> None:
+    content = (
+        b'"a:b":STRING=quoted\n'
+        b'"//c":STRING=no comment\n'
+        b"EQUALS:STRING=a=b=c\n"
+        b"EMPTY:STRING=\n"
+        b"\n"
+        b"no entry\n"
+        b"SPACES:STRING=' padded '\n"
+        b"QUOTE:STRING='\n"
+        b"BREAK:STRING=one\x0ctwo\r\n"
+        b"LATIN:PATH=/\xfc\n"
+    )
+    assert write_cache(tmp_path, content) == {
+        "a:b": "quoted",
+        "//c": "no comment",
+        "EQUALS": "a=b=c",
+        "EMPTY": "",
+        "SPACES": " padded ",
+        "QUOTE": "'",
+        "BREAK": "one\x0ctwo",
+        "LATIN": "/\udcfc",  # the bytes of the path, as `Path` holds them
+    }
+
+
+def test_no_cache(tmp_path: Path) -> None:
+    assert read_cache(tmp_path) == {}
+    assert read_cache(tmp_path / "nowhere") == {}
+
+
+def test_a_cache_that_cannot_be_read(tmp_path: Path) -> None:
+    cache = tmp_path / "CMakeCache.txt"
+    cache.write_text("A:STRING=1\n", encoding="utf-8")
+    cache.chmod(0)
+    with pytest.raises(ToolError) as error:
+        read_cache(tmp_path)
+    assert error.value.status == Status.WRONG
+    assert str(error.value) == (
+        f"cannot read {cache}: Permission denied; allow reading it"
+    )
+    (tmp_path / "file").touch()
+    assert read_cache(tmp_path / "file") == {}
+
+
+def log_of(folder: Path) -> Path:
+    path = folder / "CMakeFiles/CMakeConfigureLog.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def append(path: Path, text: str) -> None:
+    with path.open("a", encoding="utf-8") as log:
+        log.write(text)
+
+
+def test_log_without_a_new_event(tmp_path: Path) -> None:
+    assert ConfigureLog(tmp_path).events() == []
+    log_of(tmp_path).write_text(SAMPLE_LOG, encoding="utf-8")
+    assert ConfigureLog(tmp_path).events() == []
+
+
+def test_log_that_was_not_there(tmp_path: Path) -> None:
+    log = ConfigureLog(tmp_path)
+    log_of(tmp_path).write_text(SAMPLE_LOG, encoding="utf-8")
+    assert log.events() == SAMPLE_EVENTS
+
+
+def test_log_gives_only_what_was_added(tmp_path: Path) -> None:
+    log_of(tmp_path).write_text(SAMPLE_LOG, encoding="utf-8")
+    log = ConfigureLog(tmp_path)
+    append(log_of(tmp_path), '\n---\nevents:\n  -\n    kind: "message-v1"\n...\n')
+    assert log.events() == [event("message-v1")]
+
+
+def test_log_that_ends_within_an_event(tmp_path: Path) -> None:
+    log = ConfigureLog(tmp_path)
+    log_of(tmp_path).write_text(
+        '\n---\nevents:\n  -\n    kind: "find-v1"\n    variable: "A\\"B"\n'
+        "    found: false",
+        encoding="utf-8",
+    )
+    assert log.events() == [event("find-v1", variable='A"B', found="false")]
+
+
+def test_log_that_became_smaller(tmp_path: Path) -> None:
+    log_of(tmp_path).write_text(SAMPLE_LOG * 2, encoding="utf-8")
+    log = ConfigureLog(tmp_path)
+    log_of(tmp_path).write_text(SAMPLE_LOG, encoding="utf-8")
+    assert log.events() == SAMPLE_EVENTS
+
+
+def test_log_that_was_replaced_by_the_same_text(tmp_path: Path) -> None:
+    # `cmake --fresh` removes the log, and the same failure writes the same bytes.
+    log_of(tmp_path).write_text(SAMPLE_LOG, encoding="utf-8")
+    log = ConfigureLog(tmp_path)
+    fresh = tmp_path / "fresh"
+    fresh.write_text(SAMPLE_LOG, encoding="utf-8")
+    os.utime(fresh, ns=(0, log_of(tmp_path).stat().st_mtime_ns + 1))
+    fresh.replace(log_of(tmp_path))
+    assert log.events() == SAMPLE_EVENTS
+
+
+def cmake_version() -> tuple[int, int]:
+    if CMAKE is None:
+        return (0, 0)
+    out = subprocess.run(
+        [CMAKE, "--version"], capture_output=True, text=True, check=True
+    ).stdout
+    found = re.search(r"(\d+)\.(\d+)", out)
+    assert found
+    return int(found[1]), int(found[2])
+
+
+@pytest.mark.skipif(cmake_version() < (4, 1), reason="no CMake 4.1 or newer in PATH")
+def test_log_of_cmake(tmp_path: Path) -> None:
+    body = ISOLATED + "find_package(Qt6 6.9 REQUIRED)\n"
+    project = write_project(tmp_path, body)
+    missing = event(
+        "find_package-v1",
+        name="Qt6",
+        found="null",
+        required="required_explicit",
+        version="6.9",
+        names="Qt6",
+    )
+    log = ConfigureLog(project / "build")
+    assert configure(project).returncode == 1
+    assert [e for e in log.events() if e["name"] == "Qt6"] == [missing]
+    log = ConfigureLog(project / "build")
+    assert configure(project, "--fresh").returncode == 1
+    assert [e for e in log.events() if e["name"] == "Qt6"] == [missing]
+
+
+def test_request_model(tmp_path: Path) -> None:
+    request_model(tmp_path)
+    request_model(tmp_path)
+    query = tmp_path / ".cmake/api/v1/query/client-devflow4qt"
+    assert sorted(path.name for path in query.iterdir()) == [
+        "cmakeFiles-v1",
+        "codemodel-v2",
+    ]
+
+
+def sample_reply(folder: Path) -> Path:
+    reply = folder / ".cmake/api/v1/reply"
+    shutil.copytree(DATA / "reply", reply)
+    return reply
+
+
+def test_model(tmp_path: Path) -> None:
+    sample_reply(tmp_path)
+    assert read_model(tmp_path) == Model(
+        build_type="",
+        generator="Unix Makefiles",
+        several=False,
+        flags={
+            ("app", "CXX"): '-fsanitize=address -DAPP_NAME="demo"',
+            ("core", "C"): "-Wall",
+            ("core", "CXX"): "-fsanitize=address -Wall",
+        },
+        files=(
+            Path("/project/CMakeLists.txt"),
+            Path("/cmake/share/cmake-4.4/Modules/CMakeSystemSpecificInitialize.cmake"),
+            Path("/project/build/dev/CMakeFiles/4.4.5/CMakeSystem.cmake"),
+        ),
+    )
+
+
+def test_the_newest_reply_counts(tmp_path: Path) -> None:
+    reply = sample_reply(tmp_path)
+    index = json.loads(next(reply.glob("index-*.json")).read_text(encoding="utf-8"))
+    index["cmake"]["generator"]["name"] = "Ninja"
+    newer = reply / "index-9999-01-01T00-00-00-0000.json"
+    newer.write_text(json.dumps(index), encoding="utf-8")
+    assert read_model(tmp_path).generator == "Ninja"
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["no folder", "no index", "no answer", "no file", "no JSON", "an error"],
+)
+def test_no_reply(damage: str, tmp_path: Path) -> None:
+    if damage != "no folder":
+        reply = sample_reply(tmp_path)
+        index = next(reply.glob("index-*.json"))
+        if damage == "no index":
+            index.unlink()
+        elif damage == "no answer":
+            index.write_text('{"reply": {}}', encoding="utf-8")
+        elif damage == "no file":
+            next(reply.glob("codemodel-*.json")).unlink()
+        elif damage == "no JSON":
+            index.write_text("{", encoding="utf-8")
+        else:
+            text = index.read_text(encoding="utf-8")
+            data = json.loads(text)
+            data["reply"]["client-devflow4qt"]["codemodel-v2"] = {"error": "unknown"}
+            index.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ToolError) as raised:
+        read_model(tmp_path)
+    assert raised.value.status == Status.FAILED
+    assert str(raised.value) == (
+        f"no reply of the file API of CMake in {tmp_path}; run the command again"
+    )
+
+
+@needs_cmake
+@pytest.mark.parametrize(
+    ("generator", "several"), [("Unix Makefiles", False), ("Ninja Multi-Config", True)]
+)
+def test_model_of_cmake(generator: str, several: bool, tmp_path: Path) -> None:
+    if several and shutil.which("ninja") is None:
+        pytest.skip("no ninja in PATH")
+    qt = fake_qt(tmp_path / "qt", "6.8.3")
+    body = ISOLATED + "find_package(Qt6 REQUIRED COMPONENTS Core)\n"
+    project = write_project(tmp_path / "project", body)
+    build = project / "build"
+    request_model(build)
+    run = configure(project, "-G", generator, f"-DCMAKE_PREFIX_PATH={qt}")
+    assert run.returncode == 0, run.stderr
+    model = read_model(build)
+    assert (model.generator, model.several, model.flags) == (generator, several, {})
+    assert project / "CMakeLists.txt" in model.files
+    assert qt / "lib/cmake/Qt6/Qt6Config.cmake" in model.files
+    assert qt / "lib/cmake/Qt6Core/Qt6CoreConfig.cmake" in model.files
+    assert is_generated(build)
+
+
+def test_is_generated(tmp_path: Path) -> None:
+    (tmp_path / "CMakeFiles").mkdir()
+    (tmp_path / "CMakeCache.txt").touch()
+    assert not is_generated(tmp_path)
+    (tmp_path / "CMakeFiles/TargetDirectories.txt").touch()
+    assert is_generated(tmp_path)
