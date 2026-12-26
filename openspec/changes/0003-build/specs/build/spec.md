@@ -163,6 +163,10 @@ computer in `~/Qt`, the place of the official installer, it SHALL name them in a
 - **WHEN** `--qt-path ~/Qt/6.8.3` is given, and only `gcc_64` in it holds a Qt
 - **THEN** the exit status is 2, nothing is configured, and the last line names `~/Qt/6.8.3/gcc_64`
 
+#### Scenario: Variable without a Qt
+- **WHEN** the system has a Qt, and `devflow4qt build -DQt6_DIR=FOLDER` names a folder without `Qt6Config.cmake`
+- **THEN** the exit status is 2, nothing is configured, and the last line names the variable and the folder
+
 ### Requirement: Qt that does not fit
 When configuring a new build folder has not led to a Qt that was named, the tool SHALL build nothing, end with 1, and say that the project did not
 accept the named one. When CMake has taken two Qts for one build, the tool SHALL build nothing, end with 1, and name both. The folder stays new.
@@ -319,6 +323,10 @@ SHALL be stopped as after a request to terminate.
 #### Scenario: After an abrupt end
 - **WHEN** a `devflow4qt build` was killed with SIGKILL during a build step
 - **THEN** no program of this build is running any more after at most a minute, and `devflow4qt build` then builds the project
+
+#### Scenario: File system without locks
+- **WHEN** the build folder is on a file system that has no locks, as some network file systems, and `devflow4qt build` runs
+- **THEN** the project is built, and a notice says that a second run in this folder would not be noticed
 
 ### Requirement: Output of a build
 In a terminal the user SHALL see what CMake and the build program print. When standard output is no terminal and `--verbose` is not given, the tool SHALL ask these programs to

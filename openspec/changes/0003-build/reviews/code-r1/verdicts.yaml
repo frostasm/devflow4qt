@@ -1,0 +1,19 @@
+checked_by: claude-code:claude-opus-5-6
+range: the modules below the command, before `programs.py` and `build.py`
+corrected_in:
+  - "docs: correct the designs of build after a review of the first modules"
+  - "fix: stop, write and end as designed also in rare cases"
+  - "fix: judge folders and Qts more carefully"
+note: The report of claude-sonnet-5-6 comes from reading only, that of gpt-6.3-astra also from trials.
+findings: 33
+taken_over: all others; how CMake splits paths and which packages of Qt are libraries was tried first
+other_way:
+  - finding: gpt-6.3-astra 6
+    reason: Where the sources of an inner build are is not asked any more. Only what lies in `_deps/` or `CMakeFiles/` is a part of the build.
+  - finding: gpt-6.3-astra 7
+    reason: >-
+      On a file system that has no locks the tool still goes on with a notice, since otherwise it would be of no use there. The requirement says so now. Every other error of the lock ends the run.
+rejected:
+  - finding: claude-sonnet-5-6 9
+    reason: >-
+      The questions are `cmake -N`, `cmake --list-presets`, `uv export` and `ninja --version`. None leaves programs behind, and in the session of the tool Ctrl-C ends them at once.

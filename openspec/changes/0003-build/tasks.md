@@ -56,10 +56,11 @@ gets a test that starts the command and carries its name as a mark.
 - [ ] 11.1 The refusals, without a change in the folder
 - [ ] 11.2 Scenario: Folder of another project
 - [ ] 11.3 Scenario: Folder with other files
-- [ ] 11.4 Scenario: Reserved folder
-- [ ] 11.5 Scenario: Interrupted at first
-- [ ] 11.6 Scenario: Project that was moved
-- [ ] 11.7 Scenario: Two at the same time
+- [ ] 11.4 Scenario: File system without locks
+- [ ] 11.5 Scenario: Reserved folder
+- [ ] 11.6 Scenario: Interrupted at first
+- [ ] 11.7 Scenario: Project that was moved
+- [ ] 11.8 Scenario: Two at the same time
 
 ## 12. The Qt of a new folder
 
@@ -71,9 +72,10 @@ gets a test that starts the command and carries its name as a mark.
 - [ ] 12.6 Scenario: Other libraries of the caller
 - [ ] 12.7 Scenario: Two names for a Qt
 - [ ] 12.8 Scenario: Folder without a Qt
-- [ ] 12.9 Scenario: Named Qt too old
-- [ ] 12.10 Scenario: Named Qt that is not needed
-- [ ] 12.11 Scenario: Two Qts in one build
+- [ ] 12.9 Scenario: Variable without a Qt
+- [ ] 12.10 Scenario: Named Qt too old
+- [ ] 12.11 Scenario: Named Qt that is not needed
+- [ ] 12.12 Scenario: Two Qts in one build
 
 ## 13. Something is missing
 

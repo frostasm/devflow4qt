@@ -21,7 +21,8 @@ What every command shares: the command line, finding the project, the programs o
 | `keeper.py` | a small program of its own that holds a started program and everything below it | everything else; it cannot even import the package |
 | `data/programs.json` | the versions of the programs | |
 
-`build.py` and the modules of `0003-build` stand on top. No module imports `cli.py`, and none but `output.py` writes to the standard streams.
+`build.py` and the modules of `0003-build` stand on top. No module imports `cli.py`. Only `output.py` writes to the standard streams, besides
+argparse with its help and the keeper, which can import nothing of the package.
 
 ## Decisions
 
@@ -32,6 +33,7 @@ wrong and what helps. An unexpected exception keeps its traceback: that is a fau
 
 - Notices are `devflow4qt: notice: …`, details `devflow4qt: detail: …`. Printed commands carry no mark, so that a whole line can be pasted.
 - Python writes a line of standard error at once. Before a program starts, both streams are flushed, so in a pipe a command stands before the output of its program.
+- When the output cannot be written for another reason, such as a full disk, the status is 1 and never the 120 of Python. A standard stream that the caller has closed leads to `/dev/null` from the start, so that no other file gets its number.
 - When nobody reads the output any more, as in `devflow4qt build 2>&1 | head -1` or after the terminal was closed, writing fails with `BrokenPipeError` or `EIO`. The tool then stops as after a signal, without a message, and leads both streams to
   `/dev/null`, so that Python does not complain when it ends. It does not watch for a reader that has gone while the tool writes nothing.
 - `cli.py` prints the notice for a system that was not tested, once in every run of a command that builds, tests or checks.
@@ -42,7 +44,7 @@ wrong and what helps. An unexpected exception keeps its traceback: that is a fau
 - `error()` writes the usage and then a last line `devflow4qt: … See devflow4qt build --help`, because the line of argparse begins with `devflow4qt build:`.
 - Unknown arguments are collected with `parse_known_args()`, and the message names the option that they begin or resemble (`difflib`).
 
-A parent parser holds what several commands share: `--project`, `--jobs`, `--dry-run`, `--verbose`. A test compares the help of every command with the arguments of its parser.
+`add_common()` adds what several commands share: `--project`, `--jobs`, `--dry-run`, `--verbose`. A test compares the help of every command with the arguments of its parser.
 
 ### 3. The project is found by reading `CMakeLists.txt` with a small lexer
 
@@ -104,12 +106,15 @@ devflow4qt ── keeper.py (python -I -S, a session of its own) ── cmake �
 The keeper starts the program with `/dev/null` as its input, waits for its end and passes on its status. It also reads a pipe whose other end only the tool holds. When this end closes, the keeper ends its session: SIGTERM to every process in it, also to those that
 appear later, SIGKILL after 30 seconds, and it looks every 0.1 seconds until none is left. It counts neither itself nor processes that have ended and wait for their parent. A process of another user, as below `sudo`, cannot be stopped and is left out.
 
+- **It is sure only after two looks in a row that found nobody.** A process can start another one and end between the list of the processes and the look at itself (tried by a reviewer).
+- **A request to stop wins over a success** that comes at the same moment. An error of the keeper itself ends the session too.
 - **It ends its session also when the program has failed.** A closed output kills Ninja, and CMake ends with 1, but the compilers would go on (tried). After a success nothing is touched, as with plain CMake.
 - **All ways to stop are one.** Ctrl-C, SIGTERM and SIGHUP make the tool close the pipe and wait for the keeper. A tool that is killed closes the pipe too, because the system does it.
 - **A handler in the tool only notes the signal and closes the pipe of the running keeper.** An exception out of the handler could hit `Popen()` after the process exists and before the tool knows it (tried by a reviewer). The handler knows the pipe before
   the keeper starts. `run()` looks at the note before the start and after the end, and only there raises `Stopped`. From the first signal on all three are ignored until the tool has ended, so a second Ctrl-C changes nothing.
 - The tool sets SIGCHLD to its default. When the caller ignores it, Python would give 0 for a program that has failed (tried).
-- **The keeper treats SIGTERM, SIGINT and SIGHUP like the end of the pipe**, since `pkill -f devflow4qt` or the end of a container reaches it too. It uses handlers and not `SIG_IGN`, which the program would inherit. A signal that was ignored
+- **The keeper treats SIGTERM, SIGINT and SIGHUP like the end of the pipe**, since `pkill -f devflow4qt` or the end of a container reaches it too. It uses handlers and not `SIG_IGN`, which the program would inherit, and
+  unblocks these signals and SIGCHLD, because a caller can have blocked them. A signal that was ignored
   from the start, as SIGHUP under `nohup`, stays ignored in both.
 - **When the keeper itself is killed**, the tool sees a status that no program has passed on, and ends the session with the same code.
 - A terminal sends Ctrl-C only to the tool, since the keeper has a session of its own. Progress is still shown: Ninja only asks whether its output is a terminal (tried).

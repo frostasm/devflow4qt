@@ -74,7 +74,7 @@ Rejected: reading the JSON files in Python, which would repeat inheritance, macr
 | Answer | What follows |
 |---|---|
 | any project, and the cache names another place for the build folder itself (`CMAKE_CACHEFILE_DIR`), which CMake refuses | "moved or copied", 2, with the command that removes it when that is allowed (9) |
-| this project | the folder is used |
+| this project | the folder is used; a record that names another project does not count |
 | it does not exist, is empty, or is `build/` and holds, at any depth, only folders that belong to this project or are reserved | the folder is used |
 | another project | 2 |
 | nobody: neither a cache nor a record | 2 |
@@ -107,7 +107,8 @@ When a Qt was refused (6), the options that name one are not written down. So a 
 `flock` on the open folder, tried once. Two names for the folder lead to the same lock, `cmake --fresh` does not remove it, and no file is left behind (tried). The keeper inherits the open folder and the program does not, so the folder is in use exactly as long as the keeper
 stops or waits for its program, and a server that a build step has started cannot hold it. It is released only by closing: `LOCK_UN` in one process would release it for the other too.
 
-The message for a folder in use says that a build that was stopped can need up to half a minute. Any other error of `flock`, as on some network file systems, means that there is no lock, and a notice says so.
+The message for a folder in use says that a build that was stopped can need up to half a minute. Some network file systems have no locks and say so (`ENOLCK`, `ENOTSUP`,
+`ENOSYS`, `EINVAL`); then the tool goes on, and a notice says that it cannot see another run. Any other error is a failure.
 
 ### 4. How a Qt is handed over
 
@@ -133,6 +134,9 @@ With `cmake_minimum_required` below 3.12 CMake ignores `Qt6_ROOT`. Step 8 notice
 
 The names of this run come first. Only when it has none of them, those of the failed runs in the record count, with the same weight.
 
+CMake separates the folders of a variable of the environment only at `:` and those of `-D` and of a preset only at `;` (tried), and so does the tool. When `Qt6_DIR` or `Qt6_ROOT` in `-D` leads to no Qt 6, the status is 2, because CMake would silently take another one (tried). In a preset this is no error:
+it can be meant for another computer.
+
 Direct names have to agree, or the status is 2. The result is the list of the expected Qts; it is empty when nothing names one. A folder that has a Qt always expects this one: when the list has only others, or `Qt6_DIR` or `QT_DIR` of the cache lies in another Qt 6, the status is 2.
 
 A Qt is the folder of its `Qt6Config.cmake`, resolved, and the version in `Qt6ConfigVersionImpl.cmake` or `Qt6ConfigVersion.cmake`. Below a given folder it is looked for in `cmake/Qt6`, `Qt6`, `lib/cmake/Qt6`, `lib64/cmake/Qt6` and `lib/*/cmake/Qt6`. Two are the same when the folder and the first two
@@ -145,7 +149,7 @@ numbers of the version are. When the cache names a folder that has no `Qt6Config
 | succeeded | `cmakeFiles-v1` of the file API lists every file that this run has read, so also each `Qt6…Config.cmake`. No `Qt6Config.cmake` means built without Qt 6. An optional Qt that is too old is not in the list (tried) |
 | failed | `Qt6_DIR`, `QT_DIR` and `Qt6<Module>_DIR` of the cache, when they name a folder. `NOTFOUND`, or no entry because CMake has stopped before it looked for Qt, proves nothing here and goes to 8 |
 
-A package `Qt6<Name>` counts as a module only when its version has the same first two numbers as the Qt that it lies beside. So `Qt6Keychain` 0.14, which a distribution puts beside its Qt, does not disturb. `Qt6HostInfo` and `Qt6<Name>Tools` do not count, because a build for another system takes them from
+A package `Qt6<Name>` counts as a module only when its version has the same first two numbers as the Qt that it lies beside. So `Qt6Keychain` 0.14, which a distribution puts beside its Qt, does not disturb. `Qt6HostInfo` and `Qt6<Name>Tools` do not count, except for the libraries `Qt6Tools`, `Qt6UiTools` and `Qt6ShaderTools`, because a build for another system takes them from
 the Qt of this computer.
 
 The Qt is refused with status 1 when
@@ -204,7 +208,8 @@ When a Qt was found and configuring failed all the same, the output names this Q
 ### 9. Commands that the tool suggests
 
 They are made from the arguments of this run: the same options, with one changed. `--project` and paths stay as the user has written them, so they fit the folder where the user is. A command that removes a folder is shown as `rm -r FOLDER && devflow4qt build …`. FOLDER is quoted, and
-absolute unless the user is in the folder of the project. It is shown only when the folder is in the project and holds no other build folder.
+absolute unless the user is in the folder of the project. It is shown only when the folder is in the project and holds no other build folder. Only a cache below `_deps/` or
+`CMakeFiles/` is a part of the build itself. Any other one counts as another build, also that of an `ExternalProject`: where its sources are does not prove whose it is.
 
 `~/Qt` is searched for `*/gcc_64`, on arm64 `*/gcc_arm64`, with a Qt 6 in it, the newest first.
 

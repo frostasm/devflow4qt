@@ -1,7 +1,7 @@
 # Decisions
 
 What the requirements of the owner left open, decided with [docs/goal.md](../../../docs/goal.md). Two models of different families, Opus 5.6 and GPT 6.2 Sol, answered the
-questions on their own; "both" means that they agreed. D16 to D38 come from their reviews of the requirements, the design and the plan and from trials with CMake 4.4.5. The status of all is
+questions on their own; "both" means that they agreed. D16 to D40 come from their reviews of the requirements, the design and the plan and from trials with CMake 4.4.5. The status of all is
 `proposed` until the owner has read them; D32 is accepted (2026-12-26).
 
 | ID | Decision | Reason | Who | Undo |
@@ -41,6 +41,8 @@ questions on their own; "both" means that they agreed. D16 to D38 come from thei
 | D33 | `asan` uses GCC unless the caller has set `CC` or `CXX` | who has chosen a compiler wants it here too | agent | easy |
 | D34 | When CMake changes the Qt of a folder, the tool puts the cache of before back | otherwise a try of another branch would make the folder useless for ever, although nobody has changed it by hand. `-D` of this run is lost, and the message says so | one model | easy |
 | D35 | The run path that the tool switches on wins over a default that a project writes only into the cache | CMake has no way to give a default that is weaker than this one; a plain `set()` of the project still wins | agent | easy |
-| D36 | Without a lock, as on some network file systems, the tool goes on with a notice | a rare case gets a message. One model wanted to refuse the folder | agent, the simpler way | easy |
+| D36 | On a file system without locks the tool goes on with a notice; the requirement says so now | a rare case gets a message. Two models wanted to refuse the folder; then the tool would be of no use there | agent, the simpler way | easy |
 | D37 | Two Qts in one build are refused, also when nobody has named one | such a build mixes headers and libraries of two versions, and may even start | one model | easy |
 | D38 | After a failed first run the tool configures from scratch with the same options, instead of clearing single variables | a retry is then the same as a first run, and nothing of the user is lost. Clearing by pattern had removed variables of the user | both had found faults of the old way; this one is the agent's | easy |
+| D39 | `-DQt6_DIR` or `-DQt6_ROOT` that leads to no Qt 6 is an error; in a preset it is not | tried: CMake takes another Qt without a word. A preset can be written for another computer, and works there with plain CMake | one model found the case, the agent decided | easy |
+| D40 | No command that removes a build folder is shown when a build of `ExternalProject` is in it | the tool cannot tell it from a build that somebody has made by hand, and nothing may get lost | one model | easy |
