@@ -44,7 +44,7 @@ runs no code of CMake to find this out.
 | `coverage` | GCC, Debug, counts the lines that ran | `check` |
 
 A new build folder gets the Qt of `--qt-path`, otherwise the one that `setup qt` has chosen, otherwise the one that CMake finds, as it always
-does. The tool hands it over in the variable `Qt6_DIR`, so `CMAKE_PREFIX_PATH` still counts for other libraries. CMake does not look into
+does. The tool hands it over beside `CMAKE_PREFIX_PATH`, which still counts for other libraries. CMake does not look into
 `~/Qt`, the usual place of the official installer. The tool looks there only to name the versions that a user could choose. A build
 folder keeps its Qt.
 
@@ -94,7 +94,7 @@ Python package keeps its own arrangement and adds `devflow4qt` to a group.
 
 | Where | What |
 |---|---|
-| `build/dev`, `build/release`, `build/asan` | the builds, or the folders that the presets of the project name for them |
+| `build/<name>` | the builds, or the folders that the presets of the project name for them |
 | `build/install` | the usual place of an installation, made anew every time |
 | `build/check` | builds and logs of `check`, which never uses the folder of a preset; every build starts from an empty folder |
 | `build/pre-push` | the build folder of the hook for a push, made anew after a change of Qt |
