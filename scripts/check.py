@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Final
 
 COMMAND_TIMEOUT_S: Final = 600
+# As many as a runner of the CI has processors; a computer at work keeps the others.
+TEST_PROCESSES: Final = "4"
 # Ctrl-C reaches the check's process group but not the step's own session, so an interrupted
 # check stops the step's group itself: these signals in turn, each given STOP_WAIT_S for every
 # process of the group to end.
@@ -78,7 +80,10 @@ def run_checks(root: Path) -> int:
         ("mypy", [python, "-m", "mypy", "--strict"]),
         (
             "tests",
-            [python, "-m", "pytest", "--cov", "--cov-report=", "--cov-fail-under=0"],
+            [
+                *(python, "-m", "pytest", "-n", TEST_PROCESSES),
+                *("--cov", "--cov-report=", "--cov-fail-under=0"),
+            ],
         ),
         ("coverage", [python, "-m", "coverage", "report"]),
     ]

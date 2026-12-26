@@ -244,7 +244,7 @@ uv run --locked pytest --cov
 
 Plain pytest runs no coverage measurement or threshold check. `pytest --cov` collects and
 reports coverage and fails below the configured threshold. The full check separates collection
-(`pytest --cov --cov-report= --cov-fail-under=0`) from `coverage report`.
+(`pytest -n 4 --cov --cov-report= --cov-fail-under=0`) from `coverage report`.
 
 `[tool.coverage.run]` enables branch measurement and `source_pkgs = ["devflow4qt"]`.
 Only package code counts; tests and scripts do not. Modules that no test imports show as 0%.
