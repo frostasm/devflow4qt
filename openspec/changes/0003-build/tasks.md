@@ -53,14 +53,14 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 11. Folders that are not used
 
-- [ ] 11.1 The refusals, without a change in the folder
-- [ ] 11.2 Scenario: Folder of another project
-- [ ] 11.3 Scenario: Folder with other files
-- [ ] 11.4 Scenario: File system without locks
-- [ ] 11.5 Scenario: Reserved folder
-- [ ] 11.6 Scenario: Interrupted at first
-- [ ] 11.7 Scenario: Project that was moved
-- [ ] 11.8 Scenario: Two at the same time
+- [x] 11.1 The refusals, without a change in the folder
+- [x] 11.2 Scenario: Folder of another project
+- [x] 11.3 Scenario: Folder with other files
+- [x] 11.4 Scenario: File system without locks
+- [x] 11.5 Scenario: Reserved folder
+- [x] 11.6 Scenario: Interrupted at first
+- [x] 11.7 Scenario: Project that was moved
+- [x] 11.8 Scenario: Two at the same time
 
 ## 12. The Qt of a new folder
 

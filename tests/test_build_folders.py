@@ -1,0 +1,454 @@
+"""Build folders that `build` refuses or uses, and two runs in one folder."""
+
+import errno
+import fcntl
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+from devflow4qt.cmake import CACHE, read_cache
+from devflow4qt.folder import RECORD, Record, read_record
+from devflow4qt.programs import Program
+from tests.processes import LIMIT_S, requests_heard, wait_until
+from tests.support import (
+    BROKEN,
+    BUILT,
+    STEP,
+    Result,
+    cmake_lines,
+    plain_cmake,
+    write_presets,
+    write_project,
+)
+
+type Tool = Callable[..., Result]
+type Start = Callable[..., subprocess.Popen[bytes]]
+
+# Configuring waits here until the project has the file `go`, after it has left the file
+# `configuring`.
+WAIT: Final = """\
+file(TOUCH "${CMAKE_SOURCE_DIR}/configuring")
+execute_process(COMMAND sh -c "while [ ! -e go ]; do sleep 0.01; done"
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+"""
+
+
+def preset(folder: str | Path, name: str = "mine") -> dict[str, str]:
+    return {"name": name, "binaryDir": str(folder)}
+
+
+def snapshot(root: Path) -> dict[str, tuple[int, bytes]]:
+    """Return a folder and all below it, each with its time of change and its content."""
+    found = {}
+    for path in (root, *root.rglob("*")):
+        if path.is_symlink():
+            content = os.fsencode(path.readlink())
+        else:
+            content = path.read_bytes() if path.is_file() else b""
+        found[str(path.relative_to(root))] = (path.lstat().st_mtime_ns, content)
+    return found
+
+
+def refused(result: Result, message: str) -> None:
+    """Check that a run has ended at the folder, before anything was configured."""
+    assert (result.status, result.last) == (2, f"devflow4qt: {message}")
+    assert cmake_lines(result.err) == []
+
+
+@pytest.mark.parametrize("state", ["built", "only its record"])
+@pytest.mark.scenario("build", "Folder of another project")
+def test_a_folder_of_another_project(state: str, tool: Tool, tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    other = write_project(tmp_path / "other", STEP)
+    project = write_project(tmp_path / "demo", STEP)
+    for folder in (other, project):
+        write_presets(folder, preset(shared))
+    assert tool("build", "--preset", "mine", cwd=other).status == 0
+    if state == "only its record":  # as after a run that was stopped at first
+        (shared / CACHE).unlink()
+    before = snapshot(shared), snapshot(project)
+    result = tool("build", "--preset", "mine", cwd=project)
+    refused(
+        result,
+        f"{shared} is the build folder of another project, {other}; "
+        "give the preset 'mine' another binaryDir",
+    )
+    assert "rm -r" not in result.err
+    assert (snapshot(shared), snapshot(project)) == before
+
+
+def test_a_build_of_the_tool_in_a_folder_of_another_project(
+    tool: Tool, programs: dict[str, Program], tmp_path: Path
+) -> None:
+    other = write_project(tmp_path / "other", STEP)
+    project = write_project(tmp_path / "demo", STEP)
+    assert plain_cmake(programs, project, "-S", str(other)).returncode == 0
+    before = snapshot(project)
+    result = tool("build", cwd=project)
+    refused(
+        result,
+        f"{project / 'build/dev'} is the build folder of another project, {other}; "
+        "move that folder away",
+    )
+    assert "rm -r" not in result.err
+    assert snapshot(project) == before
+
+
+@pytest.mark.parametrize(
+    ("folder", "options", "way"),
+    [
+        pytest.param(
+            "notes",
+            ["--preset", "mine"],
+            "give the preset 'mine' another binaryDir",
+            id="preset inside of the project",
+        ),
+        pytest.param(
+            "../notes",
+            ["--preset", "mine"],
+            "give the preset 'mine' another binaryDir",
+            id="preset outside of the project",
+        ),
+        pytest.param("build/dev", [], "move that folder away", id="build of the tool"),
+    ],
+)
+@pytest.mark.parametrize(
+    "files",
+    [
+        pytest.param({"notes.txt": "mine\n"}, id="a file"),
+        pytest.param(
+            {CACHE: "X:STRING=1\n", "notes.txt": "mine\n"},
+            id="a cache that names no project",
+        ),
+    ],
+)
+@pytest.mark.scenario("build", "Folder with other files")
+def test_a_folder_with_other_files(
+    files: dict[str, str],
+    folder: str,
+    options: list[str],
+    way: str,
+    *,
+    tool: Tool,
+    tmp_path: Path,
+) -> None:
+    project = write_project(tmp_path / "demo", STEP)
+    write_presets(project, preset(f"${{sourceDir}}/{folder}"))
+    other_files = Path(os.path.normpath(project / folder))
+    other_files.mkdir(parents=True)
+    for name, text in files.items():
+        (other_files / name).write_text(text, encoding="utf-8")
+    before = snapshot(other_files), snapshot(project)
+    result = tool("build", *options, cwd=project)
+    refused(
+        result,
+        f"{other_files} is not empty, and no {CACHE} or {RECORD} in it says which "
+        f"project it belongs to; {way}",
+    )
+    assert "rm -r" not in result.err
+    assert (snapshot(other_files), snapshot(project)) == before
+
+
+@pytest.mark.parametrize("there", [False, True], ids=["no build/check", "build/check"])
+@pytest.mark.scenario("build", "Reserved folder")
+def test_a_link_to_a_reserved_folder(there: bool, tool: Tool, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", STEP)
+    write_presets(project, preset("${sourceDir}/out"))
+    if there:
+        (project / "build/check").mkdir(parents=True)
+    (project / "out").symlink_to("build/check")
+    before = snapshot(project)
+    result = tool("build", "--preset", "mine", cwd=project)
+    refused(
+        result,
+        f"the build folder {project / 'out'} is in build/check of the project, "
+        "which the tool keeps for itself; choose another build folder",
+    )
+    assert snapshot(project) == before
+
+
+@pytest.mark.scenario("build", "Reserved folder")
+def test_the_folder_above_the_project(tool: Tool, tmp_path: Path) -> None:
+    above = tmp_path / "work"
+    project = write_project(above / "demo", STEP)
+    write_presets(project, preset("${sourceDir}/.."))
+    before = snapshot(above)
+    result = tool("build", "--preset", "mine", cwd=project)
+    refused(
+        result,
+        f"the build folder {above} is or holds the folder of the project; "
+        "choose another build folder, such as one below build/",
+    )
+    assert snapshot(above) == before
+
+
+@pytest.mark.scenario("build", "File system without locks")
+def test_a_file_system_without_locks(
+    tool: Tool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def no_locks(*_: object) -> None:
+        raise OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    project = write_project(tmp_path / "demo", STEP)
+    result = tool("build", cwd=project)
+    assert (result.status, result.last) == (0, BUILT)
+    assert (project / "build/dev/built").exists()
+    assert (
+        f"devflow4qt: notice: no lock on {project / 'build/dev'}: "
+        f"{os.strerror(errno.ENOLCK)}; a second run in this folder would not be "
+        "noticed, so do not start one"
+    ) in result.err.splitlines()
+
+
+@pytest.mark.scenario("build", "Interrupted at first")
+def test_interrupted_at_first(start: Start, tool: Tool, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", WAIT + STEP)
+    with requests_heard():
+        first = start("build", cwd=project, stderr=subprocess.PIPE)
+    wait_until((project / "configuring").exists)
+    first.send_signal(signal.SIGTERM)
+    err = first.communicate(timeout=LIMIT_S)[1].decode()
+    assert (first.returncode, err.splitlines()[-1]) == (
+        1,
+        "devflow4qt: stopped by SIGTERM",
+    )
+    assert not (project / "build/dev" / CACHE).exists()
+    (project / "go").touch()
+    result = tool("build", cwd=project)
+    assert (result.status, result.last) == (0, BUILT)
+    cache = read_cache(project / "build/dev")
+    assert cache["CMAKE_BUILD_TYPE"] == "Debug"
+    assert cache["CMAKE_INSTALL_RPATH_USE_LINK_PATH"] == "ON"
+    assert (project / "build/dev/built").exists()
+
+
+@pytest.mark.scenario("build", "Two at the same time")
+def test_two_at_the_same_time(start: Start, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", WAIT + STEP)
+    write_presets(project, preset("${sourceDir}/build/link"))
+    (project / "build").mkdir()
+    (project / "build/link").symlink_to("dev")
+    first = start("build", cwd=project, stderr=subprocess.PIPE)
+    wait_until((project / "configuring").exists)
+    second = start("build", "--preset", "mine", cwd=project, stderr=subprocess.PIPE)
+    err = second.communicate(timeout=LIMIT_S)[1].decode()
+    assert (second.returncode, err.splitlines()[-1]) == (
+        1,
+        f"devflow4qt: the folder {project / 'build/link'} is in use by another run; "
+        "wait for that run to end, which can need up to half a minute after a build "
+        "was stopped",
+    )
+    assert cmake_lines(err) == []
+    assert first.poll() is None
+    (project / "go").touch()
+    err = first.communicate(timeout=LIMIT_S)[1].decode()
+    assert (first.returncode, err.splitlines()[-1]) == (0, BUILT)
+    assert (project / "build/dev/built").exists()
+
+
+def paste_suggested(
+    result: Result, cwd: Path, programs_home: Path
+) -> subprocess.CompletedProcess[str]:
+    """Run the command at the end of a message as the user who reads it does."""
+    command = result.last.partition("build again: ")[2]
+    path = f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"
+    return subprocess.run(
+        ["sh", "-c", command],
+        cwd=cwd,
+        env={**os.environ, "PATH": path, "XDG_DATA_HOME": str(programs_home)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+# The name of the project, which a suggested command has to quote.
+MOVED_NAME: Final = "a démo's copy"
+
+
+def moved_message(folder: Path, made_at: Path, what_helps: str) -> str:
+    return (
+        "the project or its build folder was moved or copied: CMake refuses "
+        f"{folder}, which was configured as {made_at}; {what_helps}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("where", "options", "command"),
+    [
+        pytest.param(
+            MOVED_NAME,
+            [],
+            "rm -r build/dev && devflow4qt build",
+            id="in the folder of the project",
+        ),
+        pytest.param(
+            f"{MOVED_NAME}/sub",
+            ["-DA=x y", "-j", "2"],
+            "rm -r {folder} && devflow4qt build '-DA=x y' --jobs 2",
+            id="below the folder of the project",
+        ),
+        pytest.param(
+            ".",
+            ["--project", MOVED_NAME],
+            "rm -r {folder} && devflow4qt build --project {project}",
+            id="outside of the project",
+        ),
+    ],
+)
+@pytest.mark.scenario("build", "Project that was moved")
+def test_a_project_that_was_moved(
+    where: str,
+    options: list[str],
+    command: str,
+    *,
+    tool: Tool,
+    programs_home: Path,
+    tmp_path: Path,
+) -> None:
+    old = write_project(tmp_path / "demo", STEP)
+    assert tool("build", cwd=old).status == 0
+    project = old.rename(tmp_path / MOVED_NAME)
+    (project / "sub").mkdir()
+    before = snapshot(project)
+    result = tool("build", *options, cwd=tmp_path / where)
+    command = command.format(
+        folder=f"""'{tmp_path}/a démo'"'"'s copy/build/dev'""",
+        project="""'a démo'"'"'s copy'""",
+    )
+    refused(
+        result,
+        moved_message(
+            project / "build/dev",
+            old / "build/dev",
+            f"remove it and build again: {command}",
+        ),
+    )
+    assert snapshot(project) == before
+    pasted = paste_suggested(result, tmp_path / where, programs_home)
+    assert (pasted.returncode, pasted.stderr.splitlines()[-1]) == (0, BUILT)
+    cache = read_cache(project / "build/dev")
+    assert cache["CMAKE_CACHEFILE_DIR"] == str(project / "build/dev")
+
+
+def test_a_preset_folder_that_was_moved(
+    tool: Tool, programs_home: Path, tmp_path: Path
+) -> None:
+    old = write_project(tmp_path / "old", STEP)
+    write_presets(old, preset("${sourceDir}/build/own"))
+    assert tool("build", "--preset", "mine", cwd=old).status == 0
+    project = old.rename(tmp_path / "demo")
+    result = tool("build", "--preset", "mine", cwd=project)
+    command = "rm -r build/own && devflow4qt build --preset mine"
+    refused(
+        result,
+        moved_message(
+            project / "build/own",
+            old / "build/own",
+            f"remove it and build again: {command}",
+        ),
+    )
+    assert paste_suggested(result, project, programs_home).returncode == 0
+    assert read_cache(project / "build/own")["CMAKE_CACHEFILE_DIR"] == str(
+        project / "build/own"
+    )
+
+
+def test_a_moved_folder_outside_of_the_project(tool: Tool, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", STEP)
+    write_presets(project, preset("${sourceDir}/../out"))
+    assert tool("build", "--preset", "mine", cwd=project).status == 0
+    shutil.copytree(tmp_path / "out", tmp_path / "copy")
+    write_presets(project, preset("${sourceDir}/../copy"))
+    before = snapshot(tmp_path / "copy")
+    result = tool("build", "--preset", "mine", cwd=project)
+    refused(
+        result,
+        moved_message(
+            tmp_path / "copy",
+            tmp_path / "out",
+            "give the preset 'mine' another binaryDir",
+        ),
+    )
+    assert "rm -r" not in result.err
+    assert snapshot(tmp_path / "copy") == before
+
+
+def test_a_moved_folder_around_other_builds(tool: Tool, tmp_path: Path) -> None:
+    old = write_project(tmp_path / "old", STEP)
+    write_presets(old, preset("${sourceDir}/build"))
+    assert tool("build", "--preset", "mine", cwd=old).status == 0
+    assert tool("build", cwd=old).status == 0
+    project = old.rename(tmp_path / "demo")
+    before = snapshot(project)
+    result = tool("build", "--preset", "mine", cwd=project)
+    refused(
+        result,
+        moved_message(
+            project / "build",
+            old / "build",
+            "give the preset 'mine' another binaryDir",
+        ),
+    )
+    assert "rm -r" not in result.err
+    assert snapshot(project) == before
+
+
+def test_a_moved_build_of_the_tool_outside_of_the_project(
+    tool: Tool, tmp_path: Path
+) -> None:
+    old = write_project(tmp_path / "old", STEP)
+    (tmp_path / "elsewhere").mkdir()
+    (old / "build").mkdir()
+    (old / "build/dev").symlink_to(tmp_path / "elsewhere")
+    assert tool("build", cwd=old).status == 0
+    project = old.rename(tmp_path / "demo")
+    result = tool("build", cwd=project)
+    refused(
+        result,
+        moved_message(
+            project / "build/dev", old / "build/dev", "move that folder away"
+        ),
+    )
+    assert "rm -r" not in result.err
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        pytest.param("${sourceDir}/build", id="build/ with only builds of the project"),
+        pytest.param("${sourceDir}/link", id="a link to a build of the project"),
+    ],
+)
+def test_a_folder_that_is_used(folder: str, tool: Tool, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", STEP)
+    write_presets(project, preset(folder))
+    assert tool("build", cwd=project).status == 0
+    (project / "link").symlink_to("build/dev")
+    result = tool("build", "--preset", "mine", cwd=project)
+    assert result.status == 0, result.err
+
+
+def test_a_record_of_another_project_gives_nothing(
+    tool: Tool, programs: dict[str, Program], tmp_path: Path
+) -> None:
+    """Such a record stays when plain CMake configures a moved folder anew."""
+    old = write_project(tmp_path / "old", BROKEN)
+    assert tool("build", "-DFOREIGN=1", cwd=old).status == 1
+    project = old.rename(tmp_path / "demo")
+    assert plain_cmake(programs, project, "--fresh").returncode == 1
+    result = tool("build", "--verbose", cwd=project)
+    assert result.status == 1
+    assert "FOREIGN" not in "".join(cmake_lines(result.err))
+    assert read_record(project / "build/dev") == Record(project, accepted=False)
+    write_project(project, STEP)
+    assert tool("build", cwd=project).status == 0
+    assert "FOREIGN" not in read_cache(project / "build/dev")

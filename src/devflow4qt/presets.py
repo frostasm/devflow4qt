@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Final
 
+from devflow4qt.folder import BUILDS
 from devflow4qt.output import COMMAND, Output, Status, ToolError, shown
 from devflow4qt.process import Command, Value, Variable, ask
 from devflow4qt.qt import real_path
@@ -238,10 +239,10 @@ def _own_folder(name: str) -> Path:
     if name == ".." or Path(name).name != name:
         raise ToolError(
             f"the preset {name!r} names no build folder, and "
-            f"{shown(f'build/{name}')} is no place for one; give it a binaryDir",
+            f"{shown(f'{BUILDS}/{name}')} is no place for one; give it a binaryDir",
             Status.WRONG,
         )
-    return Path("build", name)
+    return Path(BUILDS, name)
 
 
 def _parts_of_values(

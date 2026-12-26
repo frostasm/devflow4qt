@@ -894,7 +894,7 @@ def test_a_file_system_without_locks(
         assert lock is None
     assert capsys.readouterr().err == (
         f"devflow4qt: notice: no lock on {tmp_path}: {os.strerror(number)}; "
-        "do not start a second build in this folder\n"
+        "a second run in this folder would not be noticed, so do not start one\n"
     )
 
 

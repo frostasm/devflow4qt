@@ -23,8 +23,8 @@ RECORD: Final = "devflow4qt-info.txt"
 _SUFFIX_BYTES: Final = 8
 _LEFTOVER: Final = re.compile(rf"{re.escape(RECORD)}\.[0-9a-f]{{{2 * _SUFFIX_BYTES}}}")
 _HOME_VARIABLE: Final = "CMAKE_HOME_DIRECTORY"
-_PLACE_VARIABLE: Final = "CMAKE_CACHEFILE_DIR"
-_BUILDS: Final = "build"
+PLACE_VARIABLE: Final = "CMAKE_CACHEFILE_DIR"  # where the cache was configured
+BUILDS: Final = "build"  # the folder of a project for its build folders
 # The folders below build/ that the tool keeps for itself (docs/project-interface.md).
 _RESERVED: Final = ("check", "install", "pre-push")
 # The folders of a build in which CMake makes builds of its own: those of FetchContent
@@ -235,9 +235,9 @@ def check_place(folder: Path, project: Path) -> None:
             Status.WRONG,
         )
     for name in _RESERVED:
-        if place.is_relative_to(real_path(project / _BUILDS / name)):
+        if place.is_relative_to(real_path(project / BUILDS / name)):
             raise ToolError(
-                f"the build folder {shown(folder)} is in {_BUILDS}/{name} of the "
+                f"the build folder {shown(folder)} is in {BUILDS}/{name} of the "
                 "project, which the tool keeps for itself; choose another build folder",
                 Status.WRONG,
             )
@@ -261,14 +261,14 @@ def find_owner(
     Raises:
         ToolError: The folder, or one below `build/`, cannot be read.
     """
-    home = _home(cache, record)
+    home = home_of(cache, record)
     if home is None:
         try:
             unused = _is_unused(folder, project)
         except OSError as error:
             raise unreadable(error) from error
         return Owner.UNUSED if unused else Owner.NOBODY
-    made_at = cache.get(_PLACE_VARIABLE)
+    made_at = cache.get(PLACE_VARIABLE)
     if made_at and real_path(made_at) != real_path(folder):
         return Owner.MOVED
     return Owner.OURS if real_path(home) == real_path(project) else Owner.OTHER_PROJECT
@@ -345,7 +345,7 @@ def _lock(descriptor: int, folder: Path, output: Output) -> bool:
             ) from error
         output.notice(
             f"no lock on {shown(folder)}: {error.strerror}; "
-            "do not start a second build in this folder"
+            "a second run in this folder would not be noticed, so do not start one"
         )
         return False
     return True
@@ -362,8 +362,13 @@ def _cache_time(folder: Path) -> int:
         ) from error
 
 
-def _home(cache: Mapping[str, str], record: Record | None) -> Path | None:
-    """Return the project that a folder was made for, when the folder says it."""
+def home_of(cache: Mapping[str, str], record: Record | None) -> Path | None:
+    """Return the project that a folder was made for, when the folder says it.
+
+    Args:
+        cache: The values of the cache of the folder, as `read_cache` returns them.
+        record: The record of the folder; it counts only without a cache.
+    """
     if cache:
         home = cache.get(_HOME_VARIABLE)
         return Path(home) if home else None
@@ -379,7 +384,7 @@ def _is_unused(folder: Path, project: Path) -> bool:
     entries = [entry for entry in folder.iterdir() if not _is_leftover(entry)]
     if not entries:
         return True
-    return real_path(folder) == real_path(project / _BUILDS) and all(
+    return real_path(folder) == real_path(project / BUILDS) and all(
         entry.is_dir() and (entry.name in _RESERVED or _holds_only_ours(entry, project))
         for entry in entries
     )
@@ -387,7 +392,7 @@ def _is_unused(folder: Path, project: Path) -> bool:
 
 def _holds_only_ours(folder: Path, project: Path) -> bool:
     """Whether a folder is a build of the project, or holds nothing but such ones."""
-    home = _home(read_cache(folder), read_record(folder))
+    home = home_of(read_cache(folder), read_record(folder))
     if home is not None:
         return real_path(home) == real_path(project)
     return all(

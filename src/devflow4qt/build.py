@@ -13,10 +13,17 @@ from typing import Final
 
 from devflow4qt.cmake import CACHE, Model, read_cache, read_model, request_model
 from devflow4qt.folder import (
+    BUILDS,
+    PLACE_VARIABLE,
+    RECORD,
     Content,
+    Owner,
     Record,
     check_place,
     find_content,
+    find_owner,
+    home_of,
+    is_disposable,
     locked,
     read_record,
     write_record,
@@ -25,7 +32,7 @@ from devflow4qt.output import COMMAND, Output, Status, ToolError, shown
 from devflow4qt.presets import Preset, ask_preset, list_presets
 from devflow4qt.process import Command, Value, Variable, ask, run
 from devflow4qt.programs import Program, find_programs
-from devflow4qt.qt import Qt, qts_of_files
+from devflow4qt.qt import Qt, qts_of_files, real_path
 
 SUMMARY: Final = "configure the project and build it"
 
@@ -171,7 +178,8 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
     folder = project / chosen.place
     check_place(folder, project)
     with locked(folder, output) as lock:
-        found = _look_into(folder)
+        _check_owner(arguments, chosen, project)
+        found = _look_into(folder, project)
         options = _configure_options(chosen, found, arguments.defines, ninja)
         if output.short:
             options.append(_LOG_LEVEL)
@@ -249,7 +257,7 @@ def _choose_build(
             f"the project has presets, but none is {name}, so this is the build of the "
             f"tool; choose one with --preset: {presets}"
         )
-    return _Build(Path("build", name), _BUILD_TYPES[name])
+    return _Build(Path(BUILDS, name), _BUILD_TYPES[name])
 
 
 def _variables_for_presets(ninja: Path) -> dict[str, Value]:
@@ -268,8 +276,78 @@ def _variables_for_presets(ninja: Path) -> dict[str, Value]:
     return variables
 
 
-def _look_into(folder: Path) -> _Found:
+def _check_owner(arguments: argparse.Namespace, chosen: _Build, project: Path) -> None:
+    """Refuse a build folder that is not one of this project, or that was moved.
+
+    It is called behind the lock. That changes nothing in a folder that is there, and a
+    folder that is not there is never refused.
+
+    Args:
+        arguments: The options of the run.
+        chosen: What is built.
+        project: The folder of the project.
+
+    Raises:
+        ToolError: The folder is refused, or cannot be read.
+    """
+    folder = project / chosen.place
     cache, record = read_cache(folder), read_record(folder)
+    another = (
+        f"give the preset {chosen.preset.name!r} another binaryDir"
+        if chosen.preset
+        else "move that folder away"
+    )
+    match find_owner(folder, project, cache, record):
+        case Owner.OURS | Owner.UNUSED:
+            return
+        case Owner.MOVED:
+            command = _removal(arguments, chosen.place, project)
+            helps = f"remove it and build again: {command}" if command else another
+            message = (
+                "the project or its build folder was moved or copied: CMake refuses "
+                f"{shown(folder)}, which was configured as "
+                f"{shown(cache[PLACE_VARIABLE])}; {helps}"
+            )
+        case Owner.OTHER_PROJECT:
+            home = shown(str(home_of(cache, record)))
+            message = (
+                f"{shown(folder)} is the build folder of another project, {home}; "
+                f"{another}"
+            )
+        case Owner.NOBODY:
+            message = (
+                f"{shown(folder)} is not empty, and no {CACHE} or {RECORD} in it says "
+                f"which project it belongs to; {another}"
+            )
+    raise ToolError(message, Status.WRONG)
+
+
+def _removal(arguments: argparse.Namespace, place: Path, project: Path) -> str | None:
+    """Return the command that removes a build folder and builds again.
+
+    Args:
+        arguments: The options of the run.
+        place: The build folder as CMake gets it, from the folder of the project.
+        project: The folder of the project.
+
+    Returns:
+        The command for the folder where the user is; None when no command may be shown
+        that removes the folder.
+    """
+    folder = project / place
+    if not is_disposable(folder, project):
+        return None
+    if not Path.cwd().samefile(project):
+        place = folder
+    return f"rm -r {shlex.quote(str(place))} && {suggest(arguments)}"
+
+
+def _look_into(folder: Path, project: Path) -> _Found:
+    cache, record = read_cache(folder), read_record(folder)
+    # Beside a cache of this project, a record of another one is left from before the
+    # project was moved; nothing of it counts, also not its `-D`.
+    if record and real_path(record.project) != real_path(project):
+        record = None
     return _Found(find_content(folder, cache, record), cache, record)
 
 
