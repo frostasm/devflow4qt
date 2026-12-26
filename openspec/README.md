@@ -45,7 +45,8 @@ question and the parts `tools` and `hooks`, and one for each of the parts `qt`, 
    program changes, such as a wrong message. What no test notices gets a test.
 8. Review the code. The full check has to pass, with more than 95 % of lines and branches covered.
 9. Try the command with agents that know nothing but `--help`, and improve the help until they no longer guess.
-10. `openspec archive <name>` moves the requirements to `specs/`. The owner allows the merge into `main`.
+10. `openspec archive <name>` moves the requirements to `specs/`. The agent merges the branch into `main` and reports to the owner, who
+    allows every release.
 
 ## The program
 
