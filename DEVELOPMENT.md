@@ -17,7 +17,7 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 | typos | spelling in code, comments, docstrings and documentation | `[tool.typos]` |
 | ty | type checking | `[tool.ty]` |
 | mypy (`--strict`) | second, strict type checker | `[tool.mypy]` |
-| pytest, pytest-cov, coverage | tests and branch coverage (threshold 90%) | `[tool.pytest]`, `[tool.coverage.*]` |
+| pytest, pytest-cov, coverage | tests and branch coverage (threshold 95%) | `[tool.pytest]`, `[tool.coverage.*]` |
 | prek | hooks for commits, their messages and pushes | `.pre-commit-config.yaml` |
 | betterleaks | scan for secrets, as a commit hook and in CI | |
 | `scripts/check.py` | the one full check used by people, agents and CI | |
@@ -230,9 +230,9 @@ reports coverage and fails below the configured threshold. The full check separa
 
 `[tool.coverage.run]` enables branch measurement and `source_pkgs = ["devflow4qt"]`.
 Only package code counts; tests and scripts do not. Modules that no test imports show as 0%.
-When renaming the package, update `source_pkgs`. `[tool.coverage.report] fail_under = 90`
-is the initial threshold: change it deliberately, record why, and obtain the owner's consent
-before lowering it.
+When renaming the package, update `source_pkgs`. `[tool.coverage.report] fail_under = 95`
+is the threshold that the owner has chosen: change it deliberately, record why, and obtain the
+owner's consent before lowering it.
 
 ## Spell checking
 

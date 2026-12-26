@@ -34,13 +34,18 @@ question and the parts `tools` and `hooks`, and one for each of the parts `qt`, 
 
 1. Write `proposal.md` and `specs/`, then validate the change. The program checks the requirements, but not whether the
    proposal fits them; that is a matter of the review.
-2. Review by at least two AI models of different families, corrections, and the approval of the owner.
-3. Write `design.md` and `tasks.md`. OpenSpec asks for a design before the tasks, so when there is nothing to decide,
-   `design.md` says this in one sentence.
-4. Implement it. The tests for the scenarios come first.
-5. Try the command with agents that know nothing but `--help`, and improve the help until they no longer guess.
-6. Review the code, then `openspec archive <name>`, which moves the requirements to `specs/`.
-7. The owner allows the merge into `main`.
+2. Review by at least two AI models of different families, corrections, and the approval of the owner. What follows is technical
+   work, which an AI agent does alone. It comes back to the owner when the approved behavior would have to change.
+3. Write `design.md` and have it reviewed in the same way. OpenSpec asks for a design before the tasks, so when there is nothing to
+   decide, `design.md` says this in one sentence.
+4. Write `tasks.md`, with a task for every scenario, and have it reviewed too.
+5. Implement it. The tests for the scenarios come first, and each has to fail before its code is there.
+6. Where several parameters act on each other, let PICT choose combinations, and keep the useful ones as tests.
+7. Break the new code on purpose and see whether a test notices: first by a program, Cosmic Ray, then by an agent that adds what no
+   program changes, such as a wrong message. What no test notices gets a test.
+8. Review the code. The full check has to pass, with more than 95 % of lines and branches covered.
+9. Try the command with agents that know nothing but `--help`, and improve the help until they no longer guess.
+10. `openspec archive <name>` moves the requirements to `specs/`. The owner allows the merge into `main`.
 
 ## The program
 
