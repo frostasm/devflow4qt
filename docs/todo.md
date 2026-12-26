@@ -1,0 +1,35 @@
+# To do
+
+Ideas for later. Nothing here is decided or promised for a version.
+
+## Builds in a git worktree
+
+A new worktree starts without `.venv/`, `build/` and `.qt`, because each folder of a project has its own.
+
+- How a new worktree gets ready to build with as few steps as possible, and with the Qt that the main folder uses.
+- What a `BUILD_ROOT` outside of the project means for several worktrees of one repository.
+
+## ccache
+
+A compiler cache would help most where the same files are compiled again: in a new build folder, after a change of the branch, or
+in another worktree.
+
+- Whether the tool installs ccache and switches it on for the presets of the daily work, or only names the variable of CMake,
+  `CMAKE_CXX_COMPILER_LAUNCHER`.
+- `check` has to stay without it. In two cases ccache returned a stored success for code that GCC rejects: a comparison that a
+  macro hid before, and a new header that hides another one of the same name.
+- ccache 4.9.1 does not cache `-fprofile-update=atomic`, so a build for coverage may gain nothing.
+
+## Change the Qt of a project
+
+For the requirements of `setup qt`. A change to a Qt that is already installed should take one command and no download, both with
+`--qt-path FOLDER` and with `--qt-version VERSION`.
+
+- `--qt-version` looks for this version in `~/Qt`, the usual place of the official installer, before it downloads one.
+- The plan names the build folders that were made with the old Qt, and offers to remove them after the one question that it asks
+  anyway. Otherwise `build` stops there, and the user has to remove them by hand.
+
+## Packages for users
+
+`install` puts a program into a folder. A `.deb`, an AppImage or a Flatpak would be easier to hand to a user, but each of them is a
+task of its own.

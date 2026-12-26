@@ -1,5 +1,5 @@
 ---
-id: adr-0012
+id: adr-0004
 status: accepted
 date: 2026-12-25
 decision_makers: owner
@@ -14,8 +14,8 @@ recorded_by:
 
 ## Context and Problem Statement
 
-Which package of Ubuntu brings a library, which modules a version of Qt has, and which mirrors work changes without a change
-of the tool.
+Which package of Ubuntu brings a library, which modules a version of Qt has, and which commands its CMake files define changes
+without a change of the tool.
 
 ## Considered Options
 
@@ -28,3 +28,6 @@ of the tool.
 
 A set of packages is named by the system with its version, the architecture, the minor version of Qt and the modules. Without
 data for one of them the tool says so and guesses nothing.
+
+The mirrors of the download server are not in these files. `download.qt.io` tells the current ones for every file, in the
+form of a metalink (`<address of the file>.meta4`, tried on 2026-12-26).

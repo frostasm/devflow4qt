@@ -1,9 +1,19 @@
 # Decision records
 
 A decision that is expensive to reverse gets a record here, in the form of [MADR 4.0.0](https://adr.github.io/madr/): a
-public contract such as the command line, an exit status or a file that a project has to hold; a dependency or a program; a
-rule that binds later changes. Other choices go into the commit message, or into the `design.md` of an OpenSpec change. One
+public contract of all commands, such as the exit statuses; a dependency or a program; a rule that binds later changes. One
 record holds one decision. [index.md](index.md) lists them.
+
+A record is about the tool itself, and somebody who knows only this repository understands it. Other things have a place of
+their own:
+
+- what one command does: its requirements in [openspec](../../openspec/README.md);
+- what a project has to hold: [project-interface.md](../project-interface.md);
+- the goal and the platforms: the [README](../../README.md);
+- how this project is developed: [DEVELOPMENT.md](../../DEVELOPMENT.md) and [openspec](../../openspec/README.md);
+- a smaller choice: the `design.md` of an OpenSpec change, or the commit message.
+
+The form of a record:
 
 - A record is `NNNN-<slug>.md`, numbered in order, with the ID `adr-NNNN`.
 - `decision_makers` is `owner` or `AI`. Decisions of the owner are binding: do not reopen them unless the owner asks.

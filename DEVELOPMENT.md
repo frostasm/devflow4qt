@@ -50,6 +50,7 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 - `docs/decisions/`: the decisions behind the tool, one file each, with an index.
 - `docs/project-interface.md`: what the tool expects from a project that uses it.
 - `openspec/`: the requirements of the commands and how a change goes.
+- `docs/todo.md`: ideas for later that nobody has decided.
 - `docs/known-issues.md`: known problems, including those found on unsupported platforms;
   record each one there.
 

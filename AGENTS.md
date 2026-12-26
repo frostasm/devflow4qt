@@ -21,7 +21,7 @@ Notes for coding agents working on `devflow4qt`. `CLAUDE.md` imports this file.
 ## Rules
 
 - At run time the package uses only the Python standard library: `dependencies` in
-  `pyproject.toml` stays empty. Development tools go to the `dev` dependency group.
+  `pyproject.toml` stays empty. Tests and development tools may use other packages, in the `dev` dependency group.
 - Everything in the repository is in English: code, comments, documentation and commit messages.
 
 ## Commit trailers

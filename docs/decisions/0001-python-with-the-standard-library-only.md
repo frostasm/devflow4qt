@@ -1,5 +1,5 @@
 ---
-id: adr-0004
+id: adr-0001
 status: accepted
 date: 2026-12-26
 decision_makers: owner
@@ -25,5 +25,5 @@ The tool has to run on Linux and later on Windows and macOS, and has to start fa
 
 ## Decision Outcome
 
-`dependencies` in `pyproject.toml` stays empty. The tools for the development of this repository are not concerned. A program
-that a command needs is started as a program and never imported.
+`dependencies` in `pyproject.toml` stays empty. Tests and the tools for the development of this repository may use other
+packages; those are in the dependency group `dev`. A program that a command needs is started as a program and never imported.

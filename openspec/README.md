@@ -3,6 +3,10 @@
 [OpenSpec](https://github.com/Fission-AI/OpenSpec) holds the requirements of the tool. A requirement describes what a user or
 an agent can observe, not how the code does it.
 
+They come before the code, because the behavior of the tool is a promise to people, scripts and AI agents. OpenSpec gives
+requirements and scenarios a form that a program checks, and they stay with the code. A design document describes one moment and
+nobody updates it; tests alone do not say what was left out on purpose.
+
 - `specs/` holds what is in force: requirements that are implemented.
 - `changes/<name>/` holds one planned change: `proposal.md` says why, `specs/` what, `design.md` how, and `tasks.md` in which
   steps.

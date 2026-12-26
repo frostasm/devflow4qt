@@ -2,21 +2,24 @@ schema: spec-driven
 
 context: |
   This repository is devflow4qt, a Python package with one command, devflow4qt, for the daily work on Qt 6 projects that use
-  CMake. People, scripts and AI agents start it in a project as `uv run devflow4qt COMMAND`.
+  CMake. People, scripts and AI agents start it in a project. `uv run devflow4qt COMMAND` is a convenient way, not the only
+  one.
   docs/decisions/ holds the decisions behind it, docs/project-interface.md what it expects from a project. Do not repeat
   them in a requirement, refer to them.
   Everything is written in English, in plain words and short sentences.
-  Linux on x64 with GCC is supported first. Do not promise Windows, macOS, arm64 or Clang.
+  Linux on x64 with GCC is supported first. Choose ways that can work on Windows and macOS too, but do not promise Windows,
+  macOS, arm64 or Clang.
 
   Constraints for every change:
-  - Python 3.12 or newer, only the standard library. A pinned tool of the project, such as CMake, is started through uv and
-    never imported; programs of the system, such as git, are started as they are.
+  - Python 3.12 or newer, at run time only the standard library; tests may use other packages. A pinned tool of
+    the project, such as CMake, is started through uv and never imported; programs of the system, such as git, are started
+    as they are.
   - The tool names no template and no other project. It takes the settings of a project only from the files that
     docs/project-interface.md names. A change that needs more from a project changes this page too.
-  - The exit statuses are 0, 1, 2 and 3 with the meaning of docs/decisions/0006-four-exit-statuses.md.
-  - uv starts the tool, so every promise begins after this start. It makes `.venv/` with the tool in it, and a failure of uv
-    has the message and the status of uv (docs/decisions/0002-...). Do not promise anything about this start.
-  - What goes stale, such as names of packages and mirrors, is data in JSON files, not code.
+  - The exit statuses are 0, 1, 2 and 3 with the meaning of docs/decisions/0002-four-exit-statuses.md.
+  - Every promise begins when the tool runs. What `uv run` does before that, such as making `.venv/` or failing with a message
+    and a status of its own, is not a promise of the tool.
+  - What goes stale, such as names of packages and of the commands of Qt, is data in JSON files, not code.
   - Building, testing and installing a project stay possible with plain CMake and CTest, in the same folders.
 
 rules:
