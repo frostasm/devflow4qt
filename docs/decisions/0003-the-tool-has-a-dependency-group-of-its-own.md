@@ -33,5 +33,8 @@ Chosen option: the group `flow`. The tool installs the pinned tools with `uv syn
 ### Consequences
 
 - Without the tool a developer writes `uv run --group dev cmake --preset dev`, at least the first time.
-- A plain `uv sync` removes the pinned tools, because they are in no default group. The next command that needs them installs
-  them again.
+- A plain `uv sync` removes the pinned tools, because they are in no default group. The next command of the tool that needs
+  them installs them again. A commit hook does not go through the tool and may no longer find prek:
+  `uv run devflow4qt setup tools` brings it back.
+- Whatever starts a pinned tool without this tool, such as a commit hook, names the group: `uv run --locked --group dev TOOL`.
+  Without the group a program of the same name from the system would run after a plain `uv sync`, without a message.

@@ -19,13 +19,13 @@ while somebody works in such a project, and there the source of the template is 
 
 ## Considered Options
 
-- **A repository and a package on PyPI, from the start**: chosen by the owner. The tool has one source, and a project gets a
-  new version by a change of one number.
+- **A repository and a package of its own, from the start**: chosen by the owner. The tool has one source, and a project gets
+  a new version by a change of one number.
 - A copy in every project, moved to a package once the interface is stable: rejected. Copies go stale, and corrections have
   to find their way back.
 
 ## Decision Outcome
 
 The repository is `frostasm/devflow4qt`, the package and its command have the same name. The repository is public, so that
-GitHub runs its CI. What only a template can decide, such as whether a project gets the tool at all, stays with the
-template.
+GitHub runs its CI. The package is meant for PyPI. Until it is there, a project takes it from a tag of the repository. What only
+a template can decide, such as whether a project gets the tool at all, stays with the template.

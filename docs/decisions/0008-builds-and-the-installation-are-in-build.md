@@ -27,3 +27,7 @@ Developers, editors and the tool need the same places, and some want the builds 
 
 `BUILD_ROOT` is in the environment of the preset `base` in `CMakePresets.json`, and `binaryDir` and `installDir` follow from it.
 It is `build` in the project or a folder outside of it. `build/install` belongs to the tool, which makes it anew every time.
+
+A folder outside of the project can hold files of somebody else, or be shared by mistake. There the tool notes the path of
+the project in each folder that it makes. It empties or removes only a folder with this note, and leaves every other one as
+it is.

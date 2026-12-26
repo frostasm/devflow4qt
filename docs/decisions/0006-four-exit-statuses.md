@@ -31,4 +31,5 @@ Scripts, CI and AI agents have to tell an error in the code from a computer that
 | 2 | the arguments or the settings of the project are wrong; found before anything is built |
 | 3 | something is missing that this command does not bring itself; the output says how to get it |
 
-`run` ends with the status of the program that it has started.
+`run` ends with the status of the program that it has started. The meaning holds once the tool runs. A failure of uv before
+that has the status of uv ([adr-0002](0002-a-project-names-the-version-and-starts-uv-run-devflow4qt.md)).

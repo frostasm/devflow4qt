@@ -17,3 +17,4 @@
 | [adr-0013](0013-linux-with-gcc-comes-first.md) | Linux with GCC comes first | owner | 2026-12-25 | accepted |
 | [adr-0014](0014-install-copies-qt-on-request.md) | `install` copies Qt only on request | owner | 2026-12-25 | accepted |
 | [adr-0015](0015-requirements-in-openspec-come-before-code.md) | Requirements in OpenSpec come before code | owner | 2026-12-25 | accepted |
+| [adr-0016](0016-the-tool-names-the-version-of-aqtinstall.md) | The tool, not the project, names the version of aqtinstall | AI | 2026-12-26 | proposed |

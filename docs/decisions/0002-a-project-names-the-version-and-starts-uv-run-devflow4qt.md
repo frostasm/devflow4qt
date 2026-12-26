@@ -35,10 +35,17 @@ project. Commit hooks and CI use `uv run --locked devflow4qt COMMAND`.
 Tried on 2026-12-26 with uv 0.11.16:
 
 - A start takes about 0.15 seconds, and works offline once uv has loaded the package.
-- After a change of `pyproject.toml` without `uv lock`, plain `uv run` writes `uv.lock` anew before the tool starts, so the tool
-  cannot prevent that. With `--locked` uv refuses to start instead.
-- In a project folder that was renamed uv says "Failed to spawn: `devflow4qt`", because the start script in `.venv/` names the
-  old folder. The tool cannot explain this itself. The documents say it: remove `.venv/` and start again.
-- In a copied folder the script starts the Python of the original. The tool has to notice that and say the same.
+- uv works before the tool does, so what the tool promises begins after this start:
+  - The start makes `.venv/` with the tool in it, also for `--help`, `--dry-run` and `doctor`, and before `setup` asks.
+  - When uv itself fails, the message and the status are those of uv, usually 2, and no line comes from the tool.
+  - When an environment of another project is active, uv warns that it ignores it. `uv run --no-active` does not warn.
+- After a change of `pyproject.toml` without `uv lock`, plain `uv run` writes `uv.lock` anew. With `--locked` uv ends with status 2
+  instead, so in CI a stale lock file never reaches `check`.
+- In a project folder that was renamed uv says "Failed to spawn: `devflow4qt`" and ends with 2, because the start script in
+  `.venv/` names the old folder. The documents say what helps: remove `.venv/` and start again.
+- In a copied folder the script starts the Python of the original. The tool has to notice that and say the same. When the
+  original is gone, uv fails as in a renamed folder.
+- uv takes the nearest `pyproject.toml`. From another Python project inside of the project, the tool is started with
+  `uv run --project ROOT devflow4qt COMMAND`.
 - A developer of the tool tries a local copy in a project without a change of the project:
   `uv run --with-editable ../devflow4qt devflow4qt COMMAND`.

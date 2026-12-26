@@ -24,5 +24,6 @@ An installed program finds a Qt outside of the system through a path of this com
 
 ## Decision Outcome
 
-The deploy script of Qt itself decides what is copied, as an installation component of the project. Nothing is copied from a Qt
-in a folder of the system. A library never brings Qt, because the project that uses it has its own.
+The deploy script of Qt itself decides what is copied. It is an installation component of the project that an ordinary
+installation leaves out. Nothing is copied from a Qt in a folder of the system. A library never brings Qt, because the
+project that uses it has its own.

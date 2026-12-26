@@ -14,13 +14,15 @@ context: |
   - The tool names no template and no other project. It takes the settings of a project only from the files that
     docs/project-interface.md names. A change that needs more from a project changes this page too.
   - The exit statuses are 0, 1, 2 and 3 with the meaning of docs/decisions/0006-four-exit-statuses.md.
+  - uv starts the tool, so every promise begins after this start. It makes `.venv/` with the tool in it, and a failure of uv
+    has the message and the status of uv (docs/decisions/0002-...). Do not promise anything about this start.
   - What goes stale, such as names of packages and mirrors, is data in JSON files, not code.
   - Building, testing and installing a project stay possible with plain CMake and CTest, in the same folders.
 
 rules:
   proposal:
-    - One command is one change with one capability, so that a review stays small. What holds for all commands is in the
-      capability `cli`, and a command only says what is special about it.
+    - One command, or one part of `setup`, is one change with one capability, so that a review stays small. `hook` belongs to
+      `check`. What holds for all commands is in the capability `cli`, and a command only says what is special about it.
   specs:
     - Describe what a user or an agent can observe, not how the code is divided.
     - Name an exit status for every failure, and what the output tells the user to do next.

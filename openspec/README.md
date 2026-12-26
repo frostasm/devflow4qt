@@ -25,11 +25,13 @@ possible into a test.
 
 ## How a change goes
 
-One command is one change:
+One command, or one part of `setup`, is one change. `hook` belongs to `check`.
 
-1. Write `proposal.md` and `specs/`, then validate them.
+1. Write `proposal.md` and `specs/`, then validate the change. The program looks only at the form of `specs/`; whether the
+   proposal fits is a matter of the review.
 2. Review by at least two AI models of different families, corrections, and the approval of the owner.
-3. Write `design.md` where there is something to decide, and `tasks.md`.
+3. Write `design.md` and `tasks.md`. OpenSpec asks for a design before the tasks, so when there is nothing to decide,
+   `design.md` says this in one sentence.
 4. Implement it. The tests for the scenarios come first.
 5. Try the command with agents that know nothing but `--help`, and improve the help until they no longer guess.
 6. Review the code, then `openspec archive <name>`, which moves the requirements to `specs/`.

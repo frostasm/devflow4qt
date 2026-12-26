@@ -30,5 +30,5 @@ The commands are `setup`, `doctor`, `build`, `test`, `run`, `install`, `format` 
 `setup` has the parts `system`, `tools`, `qt`, `hooks` and `vscode`. All of them belong to version 1.0.0.
 
 Plain CMake, CTest and an editor stay a full way to work: they use the same presets and the same folders, and the tool prints
-the commands that it starts. `setup vscode` always adds the same tasks; an option to choose them was taken out again
-(owner, 2026-12-25).
+the commands that it starts. `setup vscode` has no option to choose the tasks that it adds; it was taken out again (owner,
+2026-12-25).
