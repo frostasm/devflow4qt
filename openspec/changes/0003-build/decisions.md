@@ -1,7 +1,7 @@
 # Decisions
 
 What the requirements of the owner left open, decided with [docs/goal.md](../../../docs/goal.md). Two models of different families, Opus 5.6 and GPT 6.2 Sol, answered the
-questions on their own; "both" means that they agreed. D16 to D31 come from their two reviews of the requirements and from trials with CMake 4.4.5. The status of all is
+questions on their own; "both" means that they agreed. D16 to D36 come from their reviews of the requirements and the design and from trials with CMake 4.4.5. The status of all is
 `proposed` until the owner has read them.
 
 | ID | Decision | Reason | Who | Undo |
@@ -39,3 +39,6 @@ questions on their own; "both" means that they agreed. D16 to D31 come from thei
 | D31 | A build of the tool without its build type or its sanitizers is reported, no matter who removed them | tried: a project that sets `CMAKE_CXX_FLAGS` itself loses the sanitizers, and the user would trust a build that finds nothing | both | easy |
 | D32 | The folder of data has one folder for each program and version, not one for each set | a refinement of adr-0006: projects share what is the same, and the packages below two programs cannot contradict each other | agent | easy |
 | D33 | `asan` uses GCC unless the caller has set `CC` or `CXX` | who has chosen a compiler wants it here too | agent | easy |
+| D34 | When CMake changes the Qt of a folder, the tool puts the cache of before back | otherwise a try of another branch would make the folder useless for ever, although nobody has changed it by hand. `-D` of this run is lost, and the message says so | one model | easy |
+| D35 | The run path that the tool switches on wins over a default that a project writes only into the cache | CMake has no way to give a default that is weaker than this one; a plain `set()` of the project still wins | agent | easy |
+| D36 | Without a lock, as on some network file systems, the tool goes on with a notice | a rare case gets a message. One model wanted to refuse the folder | agent, the simpler way | easy |

@@ -50,7 +50,7 @@ folder keeps its Qt.
 
 The tool brings its own Ninja. A preset or a build folder that already names the path of another one keeps it as long as it is there, also one of an earlier version of the tool.
 
-In a new build folder, also in that of a preset, the tool switches `CMAKE_INSTALL_RPATH_USE_LINK_PATH` on when neither the project nor the user has set it; otherwise an installed
+In a new build folder, also in that of a preset, the tool switches `CMAKE_INSTALL_RPATH_USE_LINK_PATH` on, unless the user, the preset or a `set()` of the project sets it; a default that a project only writes into the cache does not count; otherwise an installed
 program does not find a Qt outside of the system. This is for the Qt of this computer, not for a copy beside the program.
 
 Who also builds with plain CMake after `setup qt` can put the link `.qt` into a preset, behind the variable of the caller:

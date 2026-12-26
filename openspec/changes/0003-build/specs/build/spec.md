@@ -259,6 +259,7 @@ both and how to go on.
 #### Scenario: Project that asks for more
 - **WHEN** `build/dev` was built with Qt 6.8.3, the project now asks for 6.9, `CMAKE_PREFIX_PATH` names 6.10.1, and `devflow4qt build` runs
 - **THEN** nothing is built, the exit status is 1, and the output names both and the commands that remove the folder and build again
+- **AND** the same command ends in the same way again, and when the project asks for 6.5 as before, `devflow4qt build` builds with 6.8.3
 
 #### Scenario: Qt that is gone
 - **WHEN** the Qt of `build/dev` was removed from the computer, CMake finds another one, and `devflow4qt build` runs

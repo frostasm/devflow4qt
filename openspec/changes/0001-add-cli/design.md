@@ -32,6 +32,8 @@ wrong and what helps. An unexpected exception keeps its traceback: that is a fau
 
 - Notices are `devflow4qt: notice: …`, details `devflow4qt: detail: …`. Printed commands carry no mark, so that a whole line can be pasted.
 - Python writes a line of standard error at once. Before a program starts, both streams are flushed, so in a pipe a command stands before the output of its program.
+- When nobody reads the output any more, as in `devflow4qt build | head -1` or after the terminal was closed, writing fails with `BrokenPipeError` or `EIO`. The tool then stops as after a signal, without a message.
+- `cli.py` prints the notice for a system that was not tested, once in every run of a command that builds, tests or checks.
 
 ### 2. argparse with three changes
 
@@ -53,14 +55,14 @@ The search goes from the current folder up to the first one with `.git`, a folde
 `<folder of data>/programs/cmake-4.4.5/`, made with
 
 ```sh
-uv pip install --directory DATA --python PYTHON --only-binary :all: --target DATA/programs/cmake-4.4.5.PID.tmp cmake==4.4.5 && mv -T DATA/programs/cmake-4.4.5.PID.tmp DATA/programs/cmake-4.4.5
+uv pip install --directory DATA --python PYTHON --only-binary :all: --link-mode copy --target DATA/programs/cmake-4.4.5.PID.tmp cmake==4.4.5 && mv -T DATA/programs/cmake-4.4.5.PID.tmp DATA/programs/cmake-4.4.5
 ```
 
-This is also the line that the tool prints; it does the second step itself with `os.rename()`.
+This is also the line that the tool prints; it does the second step itself with `os.rename()`, after it has seen that the program is in the folder.
 
 - A folder with its final name is complete. An interrupted installation leaves only a folder `.tmp`, which a later installation removes when it is older than a day.
 - Two installations at the same time each make their own; the second `rename` fails because the folder is there, and its copy is removed. No lock is needed.
-- `--directory` keeps the uv settings of the project out, not those of the user, such as a mirror.
+- `--directory` keeps the uv settings of the project out, not those of the user, such as a mirror. `--link-mode copy` makes the folder independent of the cache of uv, also when a user has chosen symbolic links.
 - The tool starts the real programs in the packages, `cmake/data/bin/cmake` and `bin/ninja` or in older packages `ninja/data/bin/ninja`. The file `bin/cmake` is a script of Python, which would depend on the Python of the caller.
 - One folder for each program, not one for the whole set as adr-0006 puts it: a project that names only its own CMake shares Ninja with the others, and the packages below two programs cannot
   contradict each other. The purpose of the record stays: outside of the cache, one place for each version. `decisions.md` of `0003-build` lists it (D32).
@@ -72,20 +74,24 @@ names a version. Without it the status is 3.
 
 1. `tomllib` reads the group `dev` of the `pyproject.toml` beside `CMakeLists.txt`, with `include-group`. When it names none of the needed programs, nothing else happens, so a wrong lock file does not matter.
 2. A lock file is `uv.lock` in the same folder, or beside the nearest `pyproject.toml` above that has `[tool.uv.workspace]`. Without one the version of the tool is used, with a notice.
-3. `uv export --locked --only-group dev --no-emit-project --no-hashes …` gives the fixed versions. It installs nothing and makes no `.venv/` (tried). When it fails, its message is shown and the status is 2.
-4. The lines of the needed programs go to `uv pip install`, with their markers, so uv decides which one is for this computer. With several lines the name of the folder ends with a digest of them instead of
-   the version.
+3. `uv export --locked --only-group dev --no-emit-project --no-hashes …` gives the fixed versions. It installs nothing and makes no `.venv/` (tried); `UV_PYTHON_DOWNLOADS=never` keeps it from loading a Python. When it fails, its message is
+   shown and the status is 2.
+4. The lines of a needed program go to `uv pip install`, with their markers, so uv decides which one is for this computer. With one line the folder has the name of its version. With several it ends with a digest of the lines, the version of
+   Python and the kind of computer, because uv can choose another one elsewhere. When no line is for this computer, the package is missing in the result, and the version of the tool is used, with a notice.
 
 Reading `uv.lock` directly was rejected: its format belongs to uv, and markers and workspaces would have to be understood too.
 
 ### 6. A command is data
 
-`Command` holds the arguments, the variables that it sets and those that it removes. `Command.text()` gives the line for a POSIX shell, and `run()` starts exactly this. So the printed line cannot differ from
-what happens. All commands start in the folder of the project.
+`Command` holds the arguments, the variables that it changes and the folder where it starts, which is that of the project. `Command.text()` gives the line for a POSIX shell, and `run()` starts exactly this. So the printed line cannot differ from
+what happens.
 
-A set variable is printed before the program, `NAME='value' cmake …`, or with `env` when its name is no word for a shell or one is removed. When the value contains that of a variable of the caller, that part is printed as
-`"$NAME"`: first the variable of the same name, as in `CXXFLAGS="$CXXFLAGS -g"`, then any other with at least 8 characters, the longest first. Thus a token that a preset has taken from the caller is not printed, and a long
-`PATH` stays short. In the shell of the caller the pasted line has the same meaning.
+The value of a changed variable is a list of parts: a text, or a reference to a variable of the caller. The tool knows the parts, because it has put them together, as in `CXXFLAGS="$CXXFLAGS -g"`; for a preset CMake tells them
+(`0003-build`, decision 1). A reference is printed as `"$NAME"` and never as its value. So a token of the caller cannot get into the line, however short it is, and in the shell of the caller the line does the same.
+
+Rejected: looking for the values of the caller in the finished value. It misses a short token, and finds `$PWD` or `$VIRTUAL_ENV` where only the text is the same.
+
+A changed variable is printed before the program, `NAME='value' cmake …`, or with `env` when its name is no word for a shell.
 
 ### 7. A keeper holds each program
 
@@ -95,15 +101,18 @@ Ninja puts every job into a process group of its own, so a signal to the group o
 devflow4qt ── keeper.py (python -I -S, a session of its own) ── cmake ── ninja ── compilers
 ```
 
-The keeper starts the program, waits for its end and passes on its status. It also reads a pipe whose other end only the tool holds. When this end closes, the keeper sends SIGTERM to all processes of its session, looks for new
-ones every 0.1 seconds, sends SIGKILL after 30 seconds to those that are left, and ends.
+The keeper starts the program with `/dev/null` as its input, waits for its end and passes on its status. It also reads a pipe whose other end only the tool holds. When this end closes, the keeper ends its session: SIGTERM to every process in it, also to those that
+appear later, SIGKILL after 30 seconds, and it looks every 0.1 seconds until none is left. It counts neither itself nor processes that have ended and wait for their parent.
 
-- **All ways to stop are one.** Ctrl-C, SIGTERM and SIGHUP raise an exception in the tool, which closes the pipe and waits for the keeper. A tool that is killed closes the pipe too, because the system does it.
+- **All ways to stop are one.** Ctrl-C, SIGTERM and SIGHUP make the tool close the pipe and wait for the keeper. A tool that is killed closes the pipe too, because the system does it.
+- **A handler in the tool only notes the signal and closes the pipe of the running keeper.** An exception out of the handler could hit `Popen()` after the process exists and before the tool knows it (tried by a reviewer). `run()` looks at the note right
+  after the start of the keeper and again after its end, and only there raises `Stopped`. Further signals change nothing.
+- **The keeper treats SIGTERM, SIGINT and SIGHUP like the end of the pipe**, since `pkill -f devflow4qt` or the end of a container reaches it too. It uses handlers and not `SIG_IGN`, which the program would inherit. A signal that was ignored
+  from the start, as SIGHUP under `nohup`, stays ignored in both.
+- **When the keeper itself is killed**, the tool sees a status that no program has passed on, and ends the session with the same code.
 - A terminal sends Ctrl-C only to the tool, since the keeper has a session of its own. Progress is still shown: Ninja only asks whether its output is a terminal (tried).
-- Under `nohup` SIGHUP is ignored from the start, and the tool leaves it like this.
-- After the first signal the tool ignores further ones, so that it does not end before the compilers do.
 - A process that has moved into another session, such as the server of a compiler cache, is not touched, as the requirements say.
-- The processes of the session come from `/proc/*/stat`; without `/proc`, on a system that the tool was not tested on, `ps` tells them.
+- The processes of a session come from `/proc/*/stat`; without `/proc`, on a system that the tool was not tested on, `ps` tells them.
 - `-I -S` ignores the Python variables of the caller, which the program still gets. The start takes about 40 ms (measured).
 
 Rejected:
@@ -117,12 +126,14 @@ Known limits, accepted: Ctrl-Z stops only the tool while Ninja goes on. A build 
 
 ### 8. Questions run without a keeper
 
-A question is a short start whose output the tool reads and the user does not see, such as `uv export`. It is not printed. When it fails, the tool prints the command that shows the same failure, and then the message of the program.
+A question is a start whose output the tool reads and the user does not see, such as `uv export`. It runs nothing of the project and takes a fraction of a second, so the tool always waits for its end, at most a minute, and only then looks whether it has to stop.
+
+It is not printed. When it fails, the tool prints a command that shows the same failure, and then the error output of the program. What the question wrote to standard output is not shown, because an older CMake lists the variables of a preset there.
 
 ### 9. A dry run takes the same way
 
-There is one flow. `run()` prints and starts; in a dry run it prints to standard output and starts nothing. Questions are asked when their program is there. What stays unknown is collected and written to standard error as
-`devflow4qt: notice: only a real run can find out …`. So a dry run cannot forget a step that a real run has.
+There is one flow. `run()` prints and starts; in a dry run it prints to standard output and starts nothing. Questions are asked when their program is there. What stays unknown is written to standard error as
+`devflow4qt: notice: only a real run can find out …`. So a dry run cannot forget a step that a real run has, and it never prints a guess as a fact.
 
 ## Tests
 
