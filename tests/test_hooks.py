@@ -146,8 +146,12 @@ def test_name_like_an_option(repository: Path) -> None:
 
 def test_attributes_do_not_hide_a_secret(repository: Path) -> None:
     stage(repository, ".gitattributes", "a.py -diff\n")
-    stage(repository, "a.py", f'token = "{TOKEN}"\n')
-    assert run([PREK, "run", "secrets"], repository).returncode == 1
+    stage(repository, "a.py", f'\n\nboojum, token = "{TOKEN}"\n')
+    result = run([PREK, "run", "secrets"], repository)
+    assert result.returncode == 1
+    # The place of the secret, but not the text around it.
+    assert "a.py:3: secret (github-pat)" in result.stdout
+    assert "boojum" not in result.stdout + result.stderr
 
 
 def test_line_break_of_markdown_stays(repository: Path) -> None:
@@ -161,7 +165,7 @@ def test_commit(repository: Path) -> None:
     stage(repository, "a.md", f"{HOME}/user\n")
     assert "hook id: message" in refused(repository, "commit", "-m", "No type")
     output = refused(repository, "commit", "-m", MESSAGE, "-m", "Generated-by: A B")
-    assert "message:3: not `<tool>" in output
+    assert "message: generated-by is not `<tool>" in output
     git(repository, "commit", "-m", MESSAGE)
     assert git(repository, "status", "--porcelain") == ""
 

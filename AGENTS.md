@@ -31,8 +31,8 @@ Trailers stand in the last paragraph of the commit message. An AI agent is named
 you do not know together with the parts after it; never guess. The hook for messages checks the form of
 the trailers, and asks an agent for `Generated-by` when it knows it by a variable of the environment.
 
-- `Generated-by: <agent>` stands in every commit that an AI agent creates. Commits that a person
-  writes carry none.
+- `Generated-by: <agent>` stands in every commit that an AI agent creates, also in a merge and in a
+  `fixup!`, where `-m` adds it. Commits that a person writes carry none.
 - `AI-reviewed-by: <agent>` stands in every commit that fixes findings of an AI review, one line for
   each reviewer whose findings the commit fixes.
   - It applies to every AI review: a review step of a development workflow as well as a separate

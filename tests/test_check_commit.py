@@ -10,12 +10,19 @@ from tests.samples import CYRILLIC, HOME, TOKEN
 SCRIPT = runpy.run_path(str(Path(__file__).parents[1] / "scripts/check_commit.py"))
 SCISSORS = SCRIPT["SCISSORS"]
 GOOD = "feat: add a command"
+# Written out, so that a wrong name in the script is noticed.
+AGENT_VARIABLES = (
+    "CLAUDECODE",
+    "CODEX_THREAD_ID",
+    "OPENCODE_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+)
 
 
 @pytest.fixture(autouse=True)
 def _a_person(monkeypatch: pytest.MonkeyPatch) -> None:
     """Run each test as a person would, also when an agent has started it."""
-    for name in SCRIPT["AGENT_VARIABLES"]:
+    for name in AGENT_VARIABLES:
         monkeypatch.delenv(name, raising=False)
 
 
@@ -105,19 +112,32 @@ def trailer_problems(message: str, *, by_agent: bool = False) -> list[str]:
     return list(SCRIPT["find_trailer_problems"](message, by_agent=by_agent))
 
 
+AGENT_NEEDS = (
+    "message: a commit by an AI agent needs `Generated-by: <tool>[:<model>[:<effort>]]`"
+)
+MISPLACED = "Git reads trailers only in a last paragraph of their own"
+
+
 @pytest.mark.parametrize(
     "trailers",
     [
         "",
         "Generated-by: claude-code:claude-opus-5-6:high",
+        "Generated-by: claude-code:claude-opus-5-6[1m]:high",
         "Generated-by: claude-code:claude-opus-5-6",
         "Generated-by: codex",
         "Generated-by: a:b\nAI-reviewed-by: codex:gpt-6.3-astra:high\nAI-reviewed-by: b",
         "generated-by: opencode:vendor/model-1.5",
         "Reviewed-by: Some Body <some.body@example.org>",
+        "Reviewed-by: Some Body <some.body@openai.com>",
         "Co-authored-by: Some Body <some.body@example.org>",
-        "Signed-off-by: Some Body <some.body@example.org>",
+        "Signed-off-by: Some Body <some.body@anthropic.com>",
         "Refs: #12",
+        f"Generated-by: codex\n(cherry picked from commit {'1' * 40})",
+        "A line of a patch does not end the message.\n---\n\nGenerated-by: codex",
+        # Ordinary text, also for Git.
+        "The API reads this header.\nSort-by: date\nNewer entries come first.",
+        "This paragraph explains that\nReviewed-by: is only for people.",
     ],
 )
 def test_trailers_are_accepted(trailers: str) -> None:
@@ -127,47 +147,98 @@ def test_trailers_are_accepted(trailers: str) -> None:
 @pytest.mark.parametrize(
     ("trailers", "problem"),
     [
-        ("AI-review-by: codex", "message:5: unknown trailer"),
-        ("Generated-by:", "message:5: not `<tool>[:<model>[:<effort>]]`"),
-        ("Generated-by: Claude Opus", "message:5: not `<tool>[:<model>[:<effort>]]`"),
-        ("AI-reviewed-by: a:b:c:d", "message:5: not `<tool>[:<model>[:<effort>]]`"),
-        ("AI-reviewed-by: a::high", "message:5: not `<tool>[:<model>[:<effort>]]`"),
-        ("Reviewed-by: codex:gpt", "message:5: not `<name> <email>`"),
         (
-            "Co-Authored-By: Claude <noreply@anthropic.com>",
-            "message:5: an AI agent stands in `Generated-by`",
+            "AI-review-by: boojum",
+            "message: unknown trailer; known are generated-by, ai-reviewed-by, "
+            "reviewed-by, co-authored-by, signed-off-by",
         ),
         (
-            "Generated-by: codex\n\nMore text.",
-            "message:5: a trailer stands in the last paragraph",
+            "Generated-by:",
+            "message: generated-by is not `<tool>[:<model>[:<effort>]]`",
         ),
+        (
+            "Generated-by: The Boojum",
+            "message: generated-by is not `<tool>[:<model>[:<effort>]]`",
+        ),
+        (
+            "Generated-by: codex\n  boojum",
+            "message: generated-by is not `<tool>[:<model>[:<effort>]]`",
+        ),
+        (
+            "AI-reviewed-by: a:b:c:boojum",
+            "message: ai-reviewed-by is not `<tool>[:<model>[:<effort>]]`",
+        ),
+        (
+            "AI-reviewed-by: a::boojum",
+            "message: ai-reviewed-by is not `<tool>[:<model>[:<effort>]]`",
+        ),
+        ("Reviewed-by: boojum", "message: reviewed-by is not `<name> <email>`"),
+        ("Reviewed-by : boojum", "message: reviewed-by is not `<name> <email>`"),
+        (
+            "Co-Authored-By: Boojum <noreply@anthropic.com>",
+            "message: an AI agent stands in `Generated-by`",
+        ),
+        (
+            "Co-Authored-By: Boojum <noreply@openai.com>",
+            "message: an AI agent stands in `Generated-by`",
+        ),
+        ("Generated-by: boojum\n\nMore text.", f"message:5: {MISPLACED}"),
+        ("Generated-by : boojum\n\nMore text.", f"message:5: {MISPLACED}"),
+        ("Generated-by: boojum\nMore text.", f"message:5: {MISPLACED}"),
+        ("AI-reviewed-by: boojum\n\nAI-reviewed-by: b", f"message:5: {MISPLACED}"),
+        ("AI-reviewed-by: boojum\n\nGenerated-by: boojum", f"message:5: {MISPLACED}"),
+        ("More text.\nGenerated-by: boojum", f"message:6: {MISPLACED}"),
     ],
 )
 def test_wrong_trailers_are_found(trailers: str, problem: str) -> None:
-    found = trailer_problems(f"{GOOD}\n\nWith a body.\n\n{trailers}")
-    assert len(found) == 1
-    assert found[0].startswith(problem)
-    assert "anthropic" not in found[0]
+    # The whole text of the problem: nothing of the message may stand in it.
+    assert trailer_problems(f"{GOOD}\n\nWith a body.\n\n{trailers}") == [problem]
 
 
-def test_an_agent_has_to_name_itself() -> None:
-    assert trailer_problems(GOOD, by_agent=True) == [
-        "message: a commit by an AI agent needs `Generated-by: <tool>[:<model>[:<effort>]]`"
+def test_a_trailer_below_the_subject_is_none() -> None:
+    assert trailer_problems(f"{GOOD}\nGenerated-by: codex", by_agent=True) == [
+        f"message:2: {MISPLACED}",
+        AGENT_NEEDS,
     ]
-    assert trailer_problems(f"{GOOD}\n\nGenerated-by: codex", by_agent=True) == []
-    # Git joins it to another commit, whose message stays.
-    assert trailer_problems(f"fixup! {GOOD}", by_agent=True) == []
 
 
-@pytest.mark.parametrize("variable", ["CLAUDECODE", "CODEX_THREAD_ID"])
+@pytest.mark.parametrize("variable", AGENT_VARIABLES)
 def test_an_agent_is_known_by_its_variable(
-    variable: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    variable: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     path = tmp_path / "message"
     path.write_text(f"{GOOD}\n", encoding="utf-8")
     assert SCRIPT["main"](["message", str(path)]) == 0
     monkeypatch.setenv(variable, "1")
+    capsys.readouterr()
     assert SCRIPT["main"](["message", str(path)]) == 1
+    assert capsys.readouterr().out == f"{AGENT_NEEDS}\n"
+    path.write_text(f"{GOOD}\n\nGenerated-by: codex\n", encoding="utf-8")
+    assert SCRIPT["main"](["message", str(path)]) == 0
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        f"{GOOD}\n\nAI-reviewed-by: codex",
+        f"fixup! {GOOD}",
+        f"squash! {GOOD}",
+        f"amend! {GOOD}\n\n{GOOD}",
+        "Merge branch 'docs/foundations'",
+    ],
+)
+def test_every_commit_of_an_agent_names_it(message: str) -> None:
+    assert trailer_problems(message) == []
+    assert trailer_problems(message, by_agent=True) == [AGENT_NEEDS]
+
+
+def test_spaces_after_the_trailers_do_not_count() -> None:
+    text = f"{GOOD}\n\nGenerated-by: codex\n\t \n# comment\n"
+    message = SCRIPT["clean_message"](text, edited=True)
+    assert trailer_problems(message, by_agent=True) == []
 
 
 def test_comments_of_an_editor_do_not_count() -> None:
@@ -189,3 +260,51 @@ def test_the_text_of_a_problem_is_not_printed(
     path.write_text(f"{HOME}/somebody\n", encoding="utf-8")
     assert SCRIPT["main"](["files", str(path)]) == 1
     assert "somebody" not in capsys.readouterr().out
+
+
+def test_the_text_around_a_secret_is_not_printed(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "message"
+    path.write_text(
+        f"{GOOD}\n\nReviewed-by: Boojum <boojum@example.org> {TOKEN}\n",
+        encoding="utf-8",
+    )
+    assert SCRIPT["main"](["message", str(path)]) == 1
+    # The whole output: nothing of the message may stand in it.
+    assert capfd.readouterr() == (
+        "message: reviewed-by is not `<name> <email>`\n"
+        "message:3: secret (github-pat)\n",
+        "",
+    )
+
+
+@pytest.mark.parametrize("status", [1, 126])
+def test_a_failure_of_betterleaks_is_a_problem(
+    status: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = tmp_path / "betterleaks"
+    program.write_text(f"#!/bin/sh\necho usage\nexit {status}\n", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setattr("sys.executable", str(tmp_path / "python"))
+    assert SCRIPT["find_secrets"]("message", b"text\n") == [
+        f"message: betterleaks failed with status {status}"
+    ]
+
+
+def test_the_caller_does_not_change_the_rules_for_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "no-rules.toml"
+    config.write_text('title = "no rules"\n', encoding="utf-8")
+    monkeypatch.setenv("BETTERLEAKS_CONFIG", str(config))
+    assert SCRIPT["find_secrets"]("message", TOKEN.encode()) == [
+        "message:1: secret (github-pat)"
+    ]
+
+
+def test_staged_changes_that_cannot_be_read_do_not_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "missing"))
+    assert SCRIPT["main"](["staged"]) == 1
