@@ -23,7 +23,7 @@ commands use it, and `CHANGELOG.md` names that release.
 | What | For | Without it |
 |---|---|---|
 | a preset for configuring in `CMakePresets.json` with the name of a build below, unless it is hidden or switched off on this computer | that build, with the settings of the preset, also when they differ from the table below, and in its folder, or in `build/<name>` when it names none. `check` takes only the settings | the tool sets the build up itself, with the settings below, in `build/<name>` |
-| versions in the group `dev` of `pyproject.toml`, fixed by `uv.lock` | CMake, clang-tidy and the other programs that the tool starts | the versions that the tool names ([adr-0006](decisions/0006-the-tool-names-the-versions-of-its-programs.md)) |
+| versions in the group `dev` of the `pyproject.toml` in the folder of the project, not of one above it, fixed by `uv.lock` | CMake, clang-tidy and the other programs that the tool starts | the versions that the tool names ([adr-0006](decisions/0006-the-tool-names-the-versions-of-its-programs.md)) |
 | the settings of a formatter or an analyzer, in any file that the program itself reads, such as `.clang-format`, `.clang-tidy`, `typos.toml` or `[tool.typos]` in `pyproject.toml` | the step of `check` and `format` that these settings belong to | the step is left out, and the output names it and the missing settings |
 | an installation component `qt` that copies Qt, made with the deploy script of Qt and marked with `EXCLUDE_FROM_ALL`. The program has to look for Qt beside itself, which `qt_standard_project_setup()` sees to | `install --with-qt` | `--with-qt` is refused. `install` does what the project says: when its deploy script is not marked with `EXCLUDE_FROM_ALL`, every installation copies Qt |
 | `.pre-commit-config.yaml` | `setup hooks` | the part shows an example and changes nothing |
@@ -109,7 +109,7 @@ but not one of these three or a folder in them: the command then ends with 2 and
 Outside of the project a folder can hold files of somebody else, or be shared by two projects by mistake. There the tool empties or removes a folder only when its
 `devflow4qt-info.txt` names this project. It does not use a build folder whose `CMakeCache.txt` names another project.
 
-Outside of the project the tool writes into its folder of data, the caches of uv and prek, temporary folders, and the folders
+Outside of the project the tool writes into its folder of data, which is `devflow4qt/` in `XDG_DATA_HOME` or else in `~/.local/share`, the caches of uv and prek, temporary folders, and the folders
 that a user gives to `install` and with `--qt-install-dir`. `setup system` installs packages of the system.
 
 ## Compatibility

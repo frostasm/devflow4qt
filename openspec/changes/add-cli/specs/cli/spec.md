@@ -8,10 +8,10 @@ Each command has requirements of its own, which only say what is special about i
 ## ADDED Requirements
 
 ### Requirement: Project of a command
-A project is a folder whose `CMakeLists.txt` calls `project()` itself. A command that works on a project SHALL look for it in the current
-folder and in those above, up to and including the first one that holds `.git`. When it finds several, it SHALL guess nothing, end with 2,
-and name each of them as a value for `--project`. When the project is not the current folder, the command SHALL name it on standard error
-before it does anything else.
+A command that works on a project SHALL look for a folder whose `CMakeLists.txt` calls `project()` itself: the current folder and those
+above, up to and including the first one that holds `.git`, or all of them when none does. When it finds several, it SHALL guess nothing,
+end with 2, and name each of them as a value for `--project`, the nearest first. When the project is not the current folder, the command
+SHALL name it on standard error before it does anything else.
 
 #### Scenario: Subfolder
 - **WHEN** `devflow4qt build` runs in the folder `src/` of a project
@@ -34,15 +34,15 @@ before it does anything else.
 - **THEN** the project is built, and the exit status is 0
 
 ### Requirement: Project named by the user
-Every command that works on a project, except `hook`, SHALL accept `--project FOLDER`, the folder of the project itself. Nothing is searched
-then. All other paths in the arguments SHALL still count from the current folder.
+Every command that works on a project SHALL accept `--project FOLDER`, the folder of the project itself, in which a `CMakeLists.txt` is
+enough. Nothing is searched then. All other paths in the arguments SHALL still count from the current folder.
 
 #### Scenario: One of several projects
 - **WHEN** `devflow4qt build --project .` runs in `examples/consumer/`, which is a project in another one
 - **THEN** only the example is built, in a build folder of its own
 
 #### Scenario: Folder without a project
-- **WHEN** the folder of `--project` does not exist, or its `CMakeLists.txt` does not call `project()`
+- **WHEN** the folder of `--project` does not exist or has no `CMakeLists.txt`
 - **THEN** the exit status is 2, and the output names the folder and what it lacks
 
 ### Requirement: Help and version
@@ -62,7 +62,7 @@ the version of the tool. All of them SHALL work outside of a project and without
 
 #### Scenario: Examples are true
 - **WHEN** an example from the help of a command that accepts `--dry-run` is started with this option added
-- **THEN** the exit status is 0 in a project that has the files, programs and tests that the example names
+- **THEN** the tool accepts it, and the exit status is 0 in a project that has the files and programs that the example names
 
 #### Scenario: Version
 - **WHEN** a user starts `devflow4qt --version`
@@ -71,8 +71,8 @@ the version of the tool. All of them SHALL work outside of a project and without
 ### Requirement: Printed commands
 Before the tool starts a program that changes something or whose output the user sees, it SHALL print the command to standard error, ahead
 of the output of this program, also in a pipe. Pasted into a POSIX shell in the folder of the project, the line SHALL do the same: it
-includes another folder, and the variables that the tool sets or removes, where these change the result. A command that keeps logs SHALL
-write the line into the log instead.
+includes another folder, and the variables that the tool sets or removes, where these change the result, and it needs no file that the tool
+has removed.
 
 #### Scenario: Copying a command
 - **WHEN** a user pastes the lines that `devflow4qt build --jobs 2` has printed into a shell in the folder of the project
@@ -82,11 +82,19 @@ write the line into the log instead.
 - **WHEN** an agent reads the output and the errors of `devflow4qt build` together through a pipe
 - **THEN** each command stands before the output of its program
 
+### Requirement: Standard output
+Standard output SHALL hold only what was asked for and the output of the programs. Notices and errors of the tool SHALL go to standard
+error.
+
+#### Scenario: Notice
+- **WHEN** a command prints a notice, such as that a version in the group `dev` does not count, and standard output leads into a file
+- **THEN** the notice is on the screen and not in the file
+
 ### Requirement: Dry run
-Every command that changes a file, except `hook`, SHALL accept `--dry-run`. It SHALL then print to standard output what it would do, and
-change neither the project nor the folder of data of the tool nor the system. The caches of uv and temporary folders do not count. It SHALL
-end with 0 even if something is missing that a real run needs, and with 2 when the arguments or the settings of the project are wrong. It
-SHALL say so when only a real run can find out whether an argument is right.
+Every command that changes a file, except `hook`, SHALL accept `--dry-run`. It SHALL then print the lines of a real run to standard output,
+name what only a real run can find out, and change neither the project nor the folder of data of the tool nor the system. Caches of uv and
+Python and temporary folders do not count. It SHALL end with 2 when it can see that the arguments or the settings of the project are wrong,
+otherwise with 0, even if something is missing that a real run needs.
 
 #### Scenario: Dry run on a new computer
 - **WHEN** `devflow4qt build --dry-run` runs in a fresh clone, without Qt, a compiler and the programs of the tool
@@ -94,9 +102,8 @@ SHALL say so when only a real run can find out whether an argument is right.
 - **AND** no file in the project was created or changed, not even one that git ignores
 
 ### Requirement: Exit status
-The tool SHALL end with the statuses of adr-0002 (`docs/decisions/`). When one step of a command
-ends with 1 and another one with 3, the command SHALL end with 1. An option SHALL be accepted only in full, so that a new one never changes
-the meaning of a command that somebody has written down.
+The tool SHALL end with the statuses of adr-0002 (`docs/decisions/`). An option SHALL be accepted only in full, so that a new one never
+changes the meaning of a command that somebody has written down.
 
 #### Scenario: Unknown command
 - **WHEN** a user starts `devflow4qt compile`
@@ -113,16 +120,16 @@ the meaning of a command that somebody has written down.
 ### Requirement: Errors name the next step
 When the tool ends with a status other than 0 for a reason that it knows, the last line on standard error SHALL begin with `devflow4qt:`,
 say what is wrong, and name the command or the change that helps. For a failure of a program that it has started, the line SHALL name
-this program, whose own message stands above. An expected failure SHALL NOT show a Python traceback.
+this program, whose own message stands above. An expected failure SHALL NOT show a Python traceback. A command that ends with the status
+of a program of the project, as `run` does, SHALL add no line of its own.
 
 #### Scenario: Failed program
 - **WHEN** a source file does not compile, and `devflow4qt build` runs
-- **THEN** the message of the compiler is shown, and the last line begins with `devflow4qt:` and names the step that failed
+- **THEN** the message of the compiler is shown, and the last line begins with `devflow4qt:` and says that the build with CMake failed
 
 ### Requirement: Programs of the tool
 The tool SHALL start CMake, Ninja, the formatters and the analyzers in the versions that adr-0006 (`docs/decisions/`) names. It SHALL
-install those that are missing without a question, print the command for it, and use them later without the network. Programs of the same
-name in `PATH`, an active Python environment and `PYTHONPATH` SHALL NOT change which ones are started.
+install those that are missing without a question, print the command for it, and use them later without the network.
 
 #### Scenario: First build on a computer
 - **WHEN** a computer has uv, a compiler and Qt but no CMake, and `devflow4qt build` runs
@@ -130,24 +137,33 @@ name in `PATH`, an active Python environment and `PYTHONPATH` SHALL NOT change w
   the project
 
 #### Scenario: Without the network
-- **WHEN** a project was built, the network is not reachable any more, and `devflow4qt build` runs in another project that names no versions
+- **WHEN** a project that names no versions was built, the cache of uv is emptied, the network is not reachable any more, and
+  `devflow4qt build` runs in another project that names none
 - **THEN** the other project is built with the same programs
 
+#### Scenario: Interrupted installation
+- **WHEN** the first `devflow4qt build` on a computer is stopped while it installs the programs, and is started again
+- **THEN** the programs are complete, and the project is built
+
+#### Scenario: Two installations at the same time
+- **WHEN** `devflow4qt build` runs in two projects at the same time, and the programs are not installed yet
+- **THEN** both projects are built
+
 #### Scenario: Version of the project
-- **WHEN** the group `dev` names `cmake==4.4.4`, `uv.lock` fixes it, and `devflow4qt build` runs
-- **THEN** the project is configured with CMake 4.4.4, and `pyproject.toml`, `uv.lock` and `.venv/` are unchanged
+- **WHEN** the group `dev` names `cmake==4.4.4` and a package that cannot be installed, `uv.lock` fixes both, and `devflow4qt build` runs
+- **THEN** the project is configured with the CMake 4.4.4 that `uv.lock` names, and `pyproject.toml`, `uv.lock` and `.venv/` are unchanged
 
 #### Scenario: Version without a lock file
 - **WHEN** the group `dev` names `cmake==4.4.4`, there is no `uv.lock`, and `devflow4qt build` runs
 - **THEN** the CMake of the tool is used, and the output says that the version of the project does not count without `uv.lock`
 
 #### Scenario: Lock file that does not fit
-- **WHEN** `pyproject.toml` was changed after `uv.lock` was made, and `devflow4qt build` runs
+- **WHEN** the group `dev` names `cmake==4.4.4`, `uv.lock` still fixes 4.4.3, and `devflow4qt build` runs
 - **THEN** the exit status is 2, nothing is built, and the last line names `uv lock`
 
-#### Scenario: Environment of another project
-- **WHEN** an environment with another CMake is active, `PYTHONPATH` leads to a package `cmake`, and `devflow4qt build` runs
-- **THEN** the CMake of the tool is used
+#### Scenario: Lock file that does not matter
+- **WHEN** the group `dev` names none of the programs, `uv.lock` does not fit `pyproject.toml`, and `devflow4qt build` runs
+- **THEN** the project is built
 
 #### Scenario: Programs cannot be downloaded
 - **WHEN** the programs are neither installed nor in the cache of uv, the network is not reachable, and `devflow4qt build` runs
@@ -157,14 +173,28 @@ name in `PATH`, an active Python environment and `PYTHONPATH` SHALL NOT change w
 - **WHEN** the tool was installed without uv, uv is not on the computer, and `devflow4qt build` runs
 - **THEN** the exit status is 3, and the last line says how to get uv
 
+### Requirement: Environment of the caller
+Programs of the same name in `PATH`, an active Python environment and `PYTHONPATH` SHALL NOT change which programs the tool starts.
+Compilers, generators and tests of the project SHALL still get these variables as the user has set them. A preset or a build folder that
+already names the path of another Ninja SHALL keep it.
+
+#### Scenario: Environment of another project
+- **WHEN** an environment with another CMake is active, `PYTHONPATH` leads to a package `cmake`, and `devflow4qt build` runs in a project
+  with a build step that prints `PYTHONPATH`
+- **THEN** the CMake of the tool is used, and the step prints the value of the user
+
+#### Scenario: Ninja of plain CMake
+- **WHEN** a developer has configured `build/dev` with plain CMake and the Ninja of the system, and `devflow4qt build` runs
+- **THEN** the project is built with this Ninja
+
 ### Requirement: Number of jobs
-Every command that builds, tests or analyses, except `hook`, SHALL accept `--jobs N` and `-j N` with N of 1 or more: how many compilers, tests
-and analyses run at the same time. It SHALL win over the environment variables of CMake and CTest. Without it these variables and the
-defaults of CMake and CTest SHALL apply unchanged.
+Every command that builds or tests, except `hook`, SHALL accept `--jobs N` and `-j N` with N of 1 or more: how many jobs Ninja and CTest
+start at the same time. It SHALL win over the environment variables of CMake and CTest. Without it these variables and the defaults of
+CMake and CTest SHALL apply unchanged.
 
 #### Scenario: Option and variable
 - **WHEN** `CMAKE_BUILD_PARALLEL_LEVEL=8` is set, and `devflow4qt build -j 2` runs
-- **THEN** no more than two compilers run at the same time
+- **THEN** Ninja builds with two jobs, and without `-j 2` with eight
 
 #### Scenario: Wrong number
 - **WHEN** `--jobs 0` is given
@@ -172,9 +202,9 @@ defaults of CMake and CTest SHALL apply unchanged.
 
 ### Requirement: Stopping a command
 After Ctrl-C, a request to terminate, or the closing of its terminal, the tool SHALL stop the program that it has started together with
-all that were started by this one, SHALL kill those that do not stop when they are asked to, and SHALL end with status 1 and without a
-traceback. Started with `nohup`, it SHALL go on after the terminal is closed. A command can have a rule of its own for a program that must
-not be killed.
+all that were started by this one, unless one has moved into a session of its own. It SHALL kill those that still run after half a minute,
+and SHALL end with status 1 and without a traceback. Started with `nohup`, it SHALL go on after the terminal is closed. For a program of the
+project, `run` has rules of its own.
 
 #### Scenario: Interrupted build
 - **WHEN** a user presses Ctrl-C during `devflow4qt build`, or an agent stops it with SIGTERM
@@ -182,16 +212,20 @@ not be killed.
 
 #### Scenario: Program that ignores the request
 - **WHEN** a command that Ninja has started during `devflow4qt build` ignores the requests to stop, and the tool is asked to terminate
-- **THEN** half a minute later neither this command nor Ninja is running
+- **THEN** when the tool has ended, at the latest after a minute, neither this command nor Ninja is running
 
 #### Scenario: Closed terminal
-- **WHEN** `nohup devflow4qt build &` was started, and the terminal is closed
+- **WHEN** the terminal in which `devflow4qt build` runs is closed
+- **THEN** at the latest after a minute neither Ninja nor a compiler of this build is running
+
+#### Scenario: Closed terminal with nohup
+- **WHEN** `nohup devflow4qt build &` was started, and closing the terminal sends SIGHUP to every process of this job
 - **THEN** the build goes on to its end
 
 ### Requirement: Systems that were not tested
-On a system other than Linux on x64 a command that builds, tests or checks SHALL say once on standard error that the tool was not tested
-there, and SHALL go on. A command can have a stricter rule.
+On a system other than Linux on x64 a command that builds, tests or checks SHALL say once in every run, on standard error, that the
+tool was not tested there, and SHALL go on. A command can have a stricter rule.
 
 #### Scenario: Linux on arm64
-- **WHEN** `devflow4qt build` runs on Linux on arm64 with a compiler and Qt
-- **THEN** the output says that the tool was not tested on this system, and the project is built
+- **WHEN** `devflow4qt build` runs on Linux on arm64
+- **THEN** the output says that the tool was not tested on this system, and the command goes on as it does on x64

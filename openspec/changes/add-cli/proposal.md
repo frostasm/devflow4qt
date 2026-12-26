@@ -3,8 +3,8 @@
 ## Why
 
 People, scripts and AI agents use the same commands. They can do so without reading the code only when every command finds the
-project, explains itself, prints what it starts and ends in the same way. This change lays down what all commands have in common. Each
-command follows in a change of its own and says only what is special about it.
+project, explains itself, prints what it starts and ends in the same way. This change lays down what all commands have in common. The
+commands follow in changes of their own, as `openspec/config.yaml` divides them, and say only what is special about them.
 
 ## What Changes
 
