@@ -1,7 +1,77 @@
-# Commit hooks for prek. They run the project's own ruff and typos through uv, so hook and check
-# versions match. Hooks run in this order; do not put them in one parallel priority group.
+# Commit hooks for prek. `uv run --locked prek install` installs all three kinds once per checkout.
+# Local hooks run the project's own tools through uv, so hook and check versions match. Hooks run
+# in this order; do not put them in one parallel priority group.
 minimum_prek_version: "0.5.7"
+default_install_hook_types: [pre-commit, commit-msg, pre-push]
+# Without it, file hooks would also check the file with the commit message.
+default_stages: [pre-commit]
 repos:
+  # The repository is public: nothing private gets into a commit.
+  - repo: local
+    hooks:
+      # Ignored by git, but `git add --force` still stages them.
+      - id: never-commit-working-files
+        name: never commit working files of agents
+        language: fail
+        entry: "keep these files out of git (see .gitignore)"
+        # Every kind of file, symlinks too.
+        types: []
+        files: ^(docs/superpowers|\.agents-workdir)(/|$)|(^|/)(\.superpowers(/|$)|CLAUDE\.local\.md$)
+      # In an example write /home/user/.
+      - id: no-local-paths
+        name: no paths of a home folder
+        language: pygrep
+        entry: '/(?:home|Users)/(?!user\b)[A-Za-z0-9._-]+'
+        types: [text]
+        stages: [pre-commit, commit-msg]
+      - id: betterleaks
+        name: betterleaks (secrets in staged changes)
+        language: system
+        # A variable and not a pipe alone, so that a failure of git refuses the commit too.
+        entry: >-
+          sh -c 'changes=$(git diff --cached --no-color --no-ext-diff --no-textconv
+          --src-prefix=a/ --dst-prefix=b/) && printf "%s\n" "$changes" |
+          uv run --locked betterleaks stdin --git-diff --redact --no-color --log-level=warn'
+        pass_filenames: false
+  - repo: builtin
+    hooks:
+      - id: detect-private-key
+  - repo: local
+    hooks:
+      # Everything in this repository is English, commit messages included. pygrep matches
+      # bytes: these are the UTF-8 sequences of the Cyrillic blocks.
+      - id: no-cyrillic
+        name: no Cyrillic text
+        language: pygrep
+        entry: '[\xd0-\xd3][\x80-\xbf]|\xd4[\x80-\xaf]|\xe1\xb2[\x80-\x8f]|\xe2\xb7[\xa0-\xbf]|\xea(?:\x99[\x80-\xbf]|\x9a[\x80-\x9f])|\xf0\x9e(?:\x80[\xb0-\xbf]|\x81[\x80-\xbf]|\x82[\x80-\x8f])'
+        types: [text]
+        stages: [pre-commit, commit-msg]
+      - id: no-cyrillic-names
+        name: no Cyrillic file names
+        language: fail
+        entry: "name files in English"
+        types: []
+        files: '\p{Cyrillic}'
+      # The subject line follows Conventional Commits; merges, reverts and fixups keep git's form.
+      # Leading blank lines are skipped, comment lines are not: git keeps them in messages given
+      # with -m.
+      - id: conventional-commit
+        name: conventional commit message
+        language: pygrep
+        entry: '\A\n*(?:(?:feat|fix|docs|test|refactor|perf|build|ci|chore|style|revert)(?:\([a-z0-9][a-z0-9.-]*\))?!?: [!-~]|Merge (?:branch|remote-tracking branch|tag|commit|pull request) |(?:Revert|Reapply) "[^"\n]+.*"|(?:fixup|squash|amend)! \S)'
+        args: [--multiline, --negate]
+        stages: [commit-msg]
+  - repo: builtin
+    hooks:
+      # Also outside a merge: patches and stashes bring conflict markers too.
+      - id: check-merge-conflict
+        args: [--assume-in-merge]
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: check-added-large-files
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
   - repo: local
     hooks:
       - id: ruff-check
@@ -20,3 +90,11 @@ repos:
         entry: uv run --locked typos --force-exclude
         language: system
         types: [text]
+      # Checks the files of the working tree, not the commits that are pushed.
+      - id: full-check
+        name: full check
+        entry: uv run --locked scripts/check.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
