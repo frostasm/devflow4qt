@@ -3,14 +3,23 @@
 import argparse
 import contextlib
 import difflib
+import itertools
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from importlib.metadata import metadata, version
 from pathlib import Path
 from typing import Any, Final, NoReturn, override
 
-from devflow4qt.output import COMMAND, Output, Status, Stopped, ToolError, flush
-from devflow4qt.process import stop_by_signals
+from devflow4qt.output import (
+    COMMAND,
+    Output,
+    Status,
+    Stopped,
+    ToolError,
+    open_streams,
+    write,
+)
+from devflow4qt.process import stop_by_signals, stop_if_asked
 from devflow4qt.project import find_project
 
 DISTRIBUTION: Final = "devflow4qt"
@@ -26,6 +35,7 @@ class Parser(argparse.ArgumentParser):
     def __init__(self, **options: Any) -> None:  # noqa: ANN401 - passed on as it is
         """Take the options of `argparse.ArgumentParser`."""
         super().__init__(allow_abbrev=False, **options)
+        self.commands: dict[str, Parser] = {}
 
     @override
     def error(self, message: str) -> NoReturn:
@@ -35,10 +45,23 @@ class Parser(argparse.ArgumentParser):
         self.exit(Status.WRONG)
 
     @override
-    def exit(self, status: int = 0, message: str | None = None) -> NoReturn:
-        """End the run, also after the help and the version."""
-        flush()  # argparse hides a write that fails
-        super().exit(status, message)
+    def _print_message(self, message: str, file: Any = None) -> None:
+        """Write the help, the version or the usage; argparse hides a failure of it."""
+        write(file or sys.stderr, message)
+
+    def refuse_early_option(self, arguments: Sequence[str]) -> None:
+        """End when an option of a command stands before the command."""
+        early = list(itertools.takewhile(lambda text: text.startswith("-"), arguments))
+        named = (self.commands[text] for text in arguments if text in self.commands)
+        command = next(named, None)
+        # The help and the version win over whatever follows them.
+        if command is None or any(self._knows(argument) for argument in early):
+            return
+        for argument in early:
+            if option := command._similar_option(argument):
+                value = command._option_string_actions[option].metavar or ""
+                example = f"{command.prog} {option} {value}".rstrip()
+                command.error(f"{argument} belongs after the command, as in {example}")
 
     def refuse(self, unknown: Sequence[str]) -> NoReturn:
         """End because of arguments that the parser does not know."""
@@ -46,11 +69,16 @@ class Parser(argparse.ArgumentParser):
         hint = f" (did you mean {similar}?)" if similar else ""
         self.error(f"unrecognized arguments: {' '.join(unknown)}{hint}")
 
+    def _knows(self, option: str) -> bool:
+        return option in self._option_string_actions
+
     def _similar_option(self, argument: str) -> str | None:
-        """Return the long option that an unknown one begins or resembles."""
+        """Return the option that an argument is, begins or resembles."""
         wanted = argument.partition("=")[0].lstrip("-")
         if not argument.startswith("-") or not wanted:
             return None
+        if self._knows(short := argument[:2]):  # as `-j`, also in `-j2`
+            return short
         # Without the dashes, which would make every two short options look alike.
         options = {
             option.removeprefix("--"): option
@@ -60,6 +88,12 @@ class Parser(argparse.ArgumentParser):
         names = [name for name in options if name.startswith(wanted)]
         names = names or difflib.get_close_matches(wanted, options, n=1)
         return options[names[0]] if names else None
+
+
+def _folder(text: str) -> Path:
+    if text:
+        return Path(text)
+    raise argparse.ArgumentTypeError("FOLDER must not be empty")
 
 
 def _job_count(text: str) -> int:
@@ -73,7 +107,7 @@ def add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--project",
         metavar="FOLDER",
-        type=Path,
+        type=_folder,
         help="folder of the project (default: searched from the current folder up)",
     )
     parser.add_argument(
@@ -115,6 +149,7 @@ def build_parser() -> Parser:
             chosen = commands.add_parser(name)
             add_common(chosen)
             chosen.set_defaults(parser=chosen)
+            parser.commands[name] = chosen
     return parser
 
 
@@ -127,36 +162,48 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns:
         The exit status. Wrong arguments, `--help` and `--version` raise `SystemExit`.
     """
+    open_streams()
     try:
         with stop_by_signals():
-            return _run(argv)
+            return _run(sys.argv[1:] if argv is None else argv)
     except Stopped as stopped:
-        with contextlib.suppress(Stopped):  # the terminal can be gone too
-            Output().last(f"stopped by {stopped.signal.name}")
-        return Status.FAILED
+        last = f"stopped by {stopped.signal.name}"
+    except ToolError as error:  # the output cannot be written
+        last = str(error)
+    with contextlib.suppress(Stopped, ToolError):  # it can be told nowhere
+        Output().last(last)
+    return Status.FAILED
 
 
-def _run(argv: Sequence[str] | None) -> Status:
+def _run(argv: Sequence[str]) -> Status:
     parser = build_parser()
+    parser.refuse_early_option(argv)
     arguments, unknown = parser.parse_known_args(argv)
     if unknown:
         arguments.parser.refuse(unknown)
     if arguments.command is None:
         parser.print_help()
-        flush()
         return Status.DONE
     output = Output(verbose=arguments.verbose, dry_run=arguments.dry_run)
     try:
-        output.last(_start(COMMANDS[arguments.command], arguments, output))
+        last = _start(COMMANDS[arguments.command], arguments, output)
+        status = Status.DONE
     except ToolError as error:
-        output.last(str(error))
-        return error.status
-    return Status.DONE
+        last, status = str(error), error.status
+    stop_if_asked()  # what the user has asked for wins over both
+    output.last(last)
+    return status
 
 
 def _start(command: Handler, arguments: argparse.Namespace, output: Output) -> str:
     """Find the project, name it when it is elsewhere, and run the command."""
-    here = Path.cwd()
+    try:
+        here = Path.cwd()
+    except FileNotFoundError as error:
+        raise ToolError(
+            "the current folder is gone; change into the folder of the project",
+            Status.WRONG,
+        ) from error
     project = find_project(here, arguments.project)
     if not project.samefile(here):
         output.notice(f"project: {project}")

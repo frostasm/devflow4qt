@@ -1,17 +1,21 @@
 """What the tool writes itself, and how a command ends early."""
 
+import codecs
 import errno
 import os
 import signal
 import sys
 from dataclasses import dataclass
 from enum import IntEnum
+from io import TextIOWrapper
 from pathlib import Path
 from signal import Signals
-from typing import Final, TextIO
+from typing import Any, Final, TextIO
 
 COMMAND: Final = "devflow4qt"
 _MARK: Final = f"{COMMAND}: "
+_LAST_STREAM: Final = 2  # the number of standard error
+_KEEP_BYTES: Final = f"{COMMAND}-keep-bytes"  # an error handler of codecs
 
 
 class Status(IntEnum):
@@ -65,7 +69,7 @@ class Output:
 
     def command(self, line: str) -> None:
         """Print a command line without a mark, so that it can be pasted."""
-        _write(sys.stdout if self.dry_run else sys.stderr, f"{line}\n")
+        write(sys.stdout if self.dry_run else sys.stderr, f"{line}\n")
 
     def failure(self, line: str, text: str) -> None:
         """Show a question to a program that has failed.
@@ -77,7 +81,7 @@ class Output:
             line: A command line that shows the same failure.
             text: The error output of the program.
         """
-        _write(sys.stderr, "\n".join(filter(None, (line, text.rstrip()))) + "\n")
+        write(sys.stderr, "\n".join(filter(None, (line, text.rstrip()))) + "\n")
 
     def notice(self, text: str) -> None:
         """Tell something that the user should know."""
@@ -94,7 +98,7 @@ class Output:
 
     def last(self, text: str) -> None:
         """Print a line of the tool to standard error, such as the last one of a run."""
-        _write(sys.stderr, f"{_MARK}{text}\n")
+        write(sys.stderr, f"{_MARK}{text}\n")
 
 
 def shown(path: Path | str) -> str:
@@ -111,26 +115,76 @@ def unreadable(error: OSError) -> ToolError:
     )
 
 
-def flush() -> None:
-    """Write out what the standard streams still hold; stop when nobody reads it."""
+def _keep_bytes(error: Any) -> tuple[str | bytes, int]:  # noqa: ANN401 - passed on
+    """Write the bytes of a path as they are, and escape a letter without an encoding."""
+    try:
+        return codecs.lookup_error("surrogateescape")(error)
+    except UnicodeError:
+        return codecs.lookup_error("backslashreplace")(error)
+
+
+codecs.register_error(_KEEP_BYTES, _keep_bytes)
+
+
+def open_streams() -> None:
+    """Prepare the standard streams, before anything else is opened.
+
+    Those that the caller has closed lead to nothing. Otherwise the next pipe or file gets
+    the number of one, and a program takes it for its output. All of them write the bytes
+    of a path as they are, also when these are no text.
+    """
+    while (null := os.open(os.devnull, os.O_RDWR)) <= _LAST_STREAM:
+        pass
+    # Python gives None for a closed one. A module can have got its number meanwhile: with
+    # OpenSSL it is often /dev/urandom.
+    for number, stream in enumerate((sys.stdin, sys.stdout, sys.stderr)):
+        if stream is None:
+            os.dup2(null, number)
+    os.close(null)
+    if sys.stdout is None:
+        sys.stdout = open(1, "w", encoding="utf-8", closefd=False)  # noqa: SIM115
+    if sys.stderr is None:
+        sys.stderr = open(2, "w", encoding="utf-8", closefd=False)  # noqa: SIM115
     for stream in (sys.stdout, sys.stderr):
-        _write(stream, "")
+        if isinstance(stream, TextIOWrapper):
+            stream.reconfigure(errors=_KEEP_BYTES)
 
 
-def _write(stream: TextIO, text: str) -> None:
+def flush() -> None:
+    """Write out what the standard streams still hold, as `write()` does."""
+    for stream in (sys.stdout, sys.stderr):
+        write(stream, "")
+
+
+def write(stream: TextIO, text: str) -> None:
+    """Write a text out at once.
+
+    Raises:
+        Stopped: Nobody reads the output any more.
+        ToolError: The stream cannot be written for another reason, such as a full disk.
+            From then on standard error leads to where it can still be told.
+    """
     try:
         stream.write(text)
         stream.flush()
     except OSError as error:
-        # A closed pipe, or a terminal that is gone: stop as after a signal.
-        if error.errno not in (errno.EPIPE, errno.EIO):
-            raise
-        _discard_output()
-        raise Stopped(signal.SIGPIPE) from None
+        if error.errno in (errno.EPIPE, errno.EIO):
+            # A closed pipe, or a terminal that is gone: stop as after a signal.
+            _discard(sys.stdout, sys.stderr)
+            raise Stopped(signal.SIGPIPE) from None
+        _discard(stream)
+        title = "standard output"
+        if stream is sys.stderr:
+            title = "standard error"
+            sys.stderr = sys.stdout
+        raise ToolError(
+            f"cannot write to {title}: {error.strerror}; "
+            "make room, or lead it to another place"
+        ) from error
 
 
-def _discard_output() -> None:
-    """Lead both streams to nothing, so that Python does not complain when it ends."""
+def _discard(*streams: TextIO) -> None:
+    """Lead streams to nothing, so that Python does not complain when it ends."""
     with Path(os.devnull).open("wb") as null:
-        for stream in (sys.stdout, sys.stderr):
+        for stream in streams:
             os.dup2(null.fileno(), stream.fileno())

@@ -33,20 +33,22 @@ def main(arguments: Sequence[str]) -> int:
     Returns:
         The status of the program as a shell says it, never 0 after a request to stop.
     """
-    pipe, grace, *program = arguments
+    pipe, grace, program = int(arguments[0]), float(arguments[1]), arguments[2:]
     signals = _note_signals()
     try:
         child = subprocess.Popen(program)
     except OSError as error:
         sys.stderr.write(f"{program[0]}: {error.strerror}\n")
         return NOT_STARTED
-    if ends_itself(child, int(pipe), signals):
-        status = shell_status(child.returncode)
-    else:
-        status = shell_status(-Signals.SIGTERM)
-    if status != 0:
+    status = shell_status(-Signals.SIGTERM)  # unless the program ends itself
+    try:
+        if ends_itself(child, pipe, signals):
+            status = shell_status(child.returncode)
+    finally:
         # Also after a failure: when a closed pipe kills Ninja, CMake ends, but no job.
-        end_session(os.getpid(), float(grace))
+        # And after a fault of the keeper, or nobody would hold the program any more.
+        if status != 0:
+            end_session(os.getpid(), grace)
     return status
 
 
@@ -59,6 +61,8 @@ def _note_signals() -> int:
     for number in (Signals.SIGCHLD, *heeded):
         # Not SIG_IGN, which the program would inherit.
         signal.signal(number, lambda *_: None)
+    # The caller can have blocked them, and a program inherits that too.
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {Signals.SIGCHLD, *REQUESTS})
     return signals
 
 
@@ -71,13 +75,22 @@ def ends_itself(child: subprocess.Popen[bytes], pipe: int, signals: int) -> bool
         signals: Gives the numbers of signals, with SIGCHLD when the program has ended.
 
     Returns:
-        False when it has to stop, by the pipe or by a signal.
+        False when it has to stop, by the pipe or by a signal, also when it has ended
+        meanwhile.
     """
-    while child.poll() is None:
-        ready, _, _ = select.select([pipe, signals], [], [])
-        if pipe in ready or not REQUESTS.isdisjoint(os.read(signals, 1024)):
+    events = select.poll()  # `select()` takes no number above 1023
+    events.register(pipe, select.POLLIN)
+    events.register(signals, select.POLLIN)
+    while True:
+        # First, since a request that is already there wins over the end.
+        has_ended = child.poll() is not None
+        ready = [number for number, _ in events.poll(0 if has_ended else None)]
+        if pipe in ready:
             return False
-    return True
+        if signals in ready and not REQUESTS.isdisjoint(os.read(signals, 1024)):
+            return False
+        if has_ended:
+            return True
 
 
 def shell_status(returncode: int) -> int:
@@ -95,7 +108,12 @@ def end_session(session: int, grace: float) -> None:
     deadline = time.monotonic() + grace
     asked: set[int] = set()
     foreign: set[int] = set()
-    while members := set(session_members(session)) - foreign:
+
+    def look() -> set[int]:
+        return set(session_members(session)) - foreign
+
+    # Twice, since a process can start another one and end while the list is read.
+    while members := look() or look():
         overdue = time.monotonic() >= deadline
         # Only one request for each, since another one could disturb its cleaning up.
         for member in members if overdue else members - asked:

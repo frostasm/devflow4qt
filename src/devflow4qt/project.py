@@ -66,7 +66,8 @@ def find_project(start: Path, named: Path | None) -> Path:
     except OSError as error:
         raise ToolError(
             f"cannot read {shown(error.filename)}: {error.strerror}; "
-            "allow reading it, or name another folder with --project"
+            "allow reading it, or name another folder with --project",
+            Status.WRONG,
         ) from error
 
 

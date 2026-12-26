@@ -5,13 +5,12 @@ import pty
 import signal
 import sys
 from collections.abc import Callable
-from contextlib import suppress
 from pathlib import Path
 from typing import TextIO
 
 import pytest
 
-from devflow4qt.output import Output, Stopped
+from devflow4qt.output import Output, Status, Stopped, ToolError
 
 
 def pipe() -> tuple[int, TextIO]:
@@ -107,10 +106,24 @@ def test_a_reader_that_is_gone_stops_the_tool(
         stream.close()
 
 
-def test_another_error_of_writing_stays(monkeypatch: pytest.MonkeyPatch) -> None:
-    stream = Path("/dev/full").open("w", encoding="utf-8")  # noqa: SIM115
-    monkeypatch.setattr(sys, "stderr", stream)
-    with pytest.raises(OSError, match="No space left"):
-        Output().notice("a")
-    with suppress(OSError):
-        stream.close()
+@pytest.mark.parametrize(
+    ("full", "title"), [("stdout", "standard output"), ("stderr", "standard error")]
+)
+def test_a_full_disk_is_told_on_the_other_stream(
+    full: str,
+    title: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # What could not be written stays in the stream; closing it must not raise again.
+    with Path("/dev/full").open("w", encoding="utf-8") as stream:
+        monkeypatch.setattr(sys, full, stream)
+        with pytest.raises(ToolError) as error:
+            Output(dry_run=full == "stdout").command("cmake --version")
+        assert error.value.status == Status.FAILED
+        Output().last(str(error.value))
+    told = (
+        f"devflow4qt: cannot write to {title}: No space left on device; "
+        "make room, or lead it to another place\n"
+    )
+    assert capsys.readouterr() == (("", told) if full == "stdout" else (told, ""))

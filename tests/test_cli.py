@@ -34,6 +34,22 @@ cli.COMMANDS = {"chatter": chatter}
 cli.find_project = lambda start, named: start
 raise SystemExit(cli.main(sys.argv[1:]))
 """
+# The tool with one command that prints one line, about a path that is no UTF-8.
+SPEAK = """
+import sys
+
+from devflow4qt import cli
+
+
+def speak(arguments, project, output):
+    output.command("cat a\\udcff")
+    return "done"
+
+
+cli.COMMANDS = {"speak": speak}
+cli.find_project = lambda start, named: start
+raise SystemExit(cli.main(sys.argv[1:]))
+"""
 
 
 def put_command(
@@ -133,6 +149,37 @@ def test_the_search_starts_in_the_current_folder(
     assert searches == [(tmp_path, named)]
 
 
+def test_the_current_folder_is_gone(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    put_command(monkeypatch, never)
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    assert main(["build"]) == 2
+    assert capsys.readouterr() == (
+        "",
+        "devflow4qt: the current folder is gone; "
+        "change into the folder of the project\n",
+    )
+
+
+def test_the_folder_of_the_project_needs_a_name(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    put_command(monkeypatch, never)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["build", "--project", ""])
+    assert exit_info.value.code == 2
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "devflow4qt: argument --project: "
+        "FOLDER must not be empty; see devflow4qt build --help"
+    )
+
+
 def test_a_project_in_another_folder_is_named_first(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -219,8 +266,8 @@ def test_an_unexpected_error_keeps_its_traceback(
         (["build", "--verbos"], "--verbos (did you mean --verbose?)", "build"),
         (["build", "--proj=x"], "--proj=x (did you mean --project?)", "build"),
         (["build", "--jbos", "2"], "--jbos 2 (did you mean --jobs?)", "build"),
-        (["--dry", "build"], "--dry (did you mean --dry-run?)", "build"),
         (["build", "--xyz"], "--xyz", "build"),
+        (["--xyz", "build"], "--xyz", "build"),
         (["build", "--ab"], "--ab", "build"),
         (["build", "dry"], "dry", "build"),
         (["build", "-"], "-", "build"),
@@ -245,6 +292,69 @@ def test_a_shortened_option_is_refused(
     assert err.splitlines()[-1] == (
         f"devflow4qt: unrecognized arguments: {problem}; see {pointer}"
     )
+
+
+@pytest.mark.parametrize(
+    ("argv", "early", "option"),
+    [
+        (["--verbose", "build"], "--verbose", "--verbose"),
+        (["--verbose", "build", "--jobs", "2"], "--verbose", "--verbose"),
+        (["--dry", "build"], "--dry", "--dry-run"),
+        (["--jbos=2", "build"], "--jbos=2", "--jobs N"),
+        (["--xyz", "--dry-run", "build"], "--dry-run", "--dry-run"),
+        # The parser would take the value for the command.
+        (["-j", "2", "build"], "-j", "-j N"),
+        (["-j2", "build"], "-j2", "-j N"),
+        (["--project", "src", "build"], "--project", "--project FOLDER"),
+    ],
+)
+def test_an_option_before_the_command_is_refused(
+    argv: list[str],
+    early: str,
+    option: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    put_command(monkeypatch, never)
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv)
+    assert exit_info.value.code == 2
+    out, err = capsys.readouterr()
+    assert (out, err.splitlines()[-1]) == (
+        "",
+        f"devflow4qt: {early} belongs after the command, "
+        f"as in devflow4qt build {option}; see devflow4qt build --help",
+    )
+
+
+@pytest.mark.parametrize(
+    ("argv", "start"),
+    [
+        (["--help", "build"], "usage: "),
+        (["--version", "--dry", "build"], "devflow4qt "),
+    ],
+)
+def test_help_and_version_win_over_what_follows(
+    argv: list[str],
+    start: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    put_command(monkeypatch, never)
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv)
+    assert exit_info.value.code == 0
+    assert capsys.readouterr().out.startswith(start)
+
+
+def test_an_unknown_command_after_an_option(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    put_command(monkeypatch, never)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--verbose", "compile"])
+    assert exit_info.value.code == 2
+    assert "invalid choice: 'compile'" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("number", ["0", "-1", "x", "1.5"])
@@ -303,7 +413,11 @@ def test_a_closed_pipe_is_no_traceback(
         (["--unknown"], "stderr"),
     ],
 )
-def test_help_into_a_closed_pipe_is_no_traceback(argv: list[str], closed: str) -> None:
+@pytest.mark.parametrize("unbuffered", ["", "1"], ids=["buffered", "unbuffered"])
+def test_help_into_a_closed_pipe_is_no_traceback(
+    argv: list[str], closed: str, unbuffered: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONUNBUFFERED", unbuffered)
     reader, writer = os.pipe()
     os.close(reader)
     streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, closed: writer}
@@ -317,3 +431,98 @@ def test_help_into_a_closed_pipe_is_no_traceback(argv: list[str], closed: str) -
     os.close(writer)
     captured = result.stderr if closed == "stdout" else result.stdout
     assert (result.returncode, captured) == (1, b"")
+
+
+def redirected(
+    argv: list[str], redirection: str = ""
+) -> subprocess.CompletedProcess[bytes]:
+    """Run the tool with the command `speak` as a process of its own."""
+    start = f'exec "$0" "$@" {redirection}'
+    return subprocess.run(
+        ["sh", "-c", start, sys.executable, "-c", SPEAK, *argv],
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+
+
+FULL_OUTPUT = (
+    b"devflow4qt: cannot write to standard output: No space left on device; "
+    b"make room, or lead it to another place\n"
+)
+FULL_ERROR = FULL_OUTPUT.replace(b"standard output", b"standard error")
+SPOKEN = b"cat a\xff\n"
+DONE = b"devflow4qt: done\n"
+
+
+@pytest.mark.parametrize("unbuffered", ["", "1"], ids=["buffered", "unbuffered"])
+@pytest.mark.parametrize(
+    ("argv", "redirection", "output"),
+    [
+        (["--help"], ">/dev/full", (b"", FULL_OUTPUT)),
+        (["--version"], ">/dev/full", (b"", FULL_OUTPUT)),
+        ([], ">/dev/full", (b"", FULL_OUTPUT)),
+        (["--unknown"], "2>/dev/full", (FULL_ERROR, b"")),
+        (["speak"], "2>/dev/full", (FULL_ERROR, b"")),
+        (["speak", "--dry-run"], ">/dev/full", (b"", FULL_OUTPUT)),
+        (["speak", "--dry-run"], "2>/dev/full", (SPOKEN + FULL_ERROR, b"")),
+        (["speak"], ">/dev/full 2>&1", (b"", b"")),
+    ],
+)
+def test_a_full_disk_is_a_failure(
+    argv: list[str],
+    redirection: str,
+    output: tuple[bytes, bytes],
+    unbuffered: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PYTHONUNBUFFERED", unbuffered)
+    result = redirected(argv, redirection)
+    assert (result.stdout, result.stderr) == output
+    assert result.returncode == 1
+
+
+@pytest.mark.parametrize(
+    ("argv", "output", "errors"),
+    [
+        (["--version"], f"{COMMAND} {version(DISTRIBUTION)}\n".encode(), b""),
+        (["speak"], b"", SPOKEN + DONE),
+        (["speak", "--dry-run"], SPOKEN, DONE),
+    ],
+)
+@pytest.mark.parametrize("closed", ["<&-", ">&-", "2>&-", "<&- >&-", "<&- >&- 2>&-"])
+def test_a_closed_stream_is_no_traceback(
+    argv: list[str], output: bytes, errors: bytes, closed: str
+) -> None:
+    result = redirected(argv, closed)
+    streams = closed.split()
+    assert result.stdout == (b"" if ">&-" in streams else output)
+    assert result.stderr == (b"" if "2>&-" in streams else errors)
+    assert result.returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("options", "output"),
+    [
+        ([], (b"", SPOKEN + DONE)),
+        (["--dry-run"], (SPOKEN, DONE)),
+    ],
+)
+def test_a_printed_command_keeps_the_bytes_of_a_path(
+    options: list[str],
+    output: tuple[bytes, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # As in a locale such as de_DE.UTF-8; in others Python is less strict.
+    monkeypatch.setenv("PYTHONIOENCODING", "utf-8:strict")
+    result = redirected(["speak", *options])
+    assert (result.stdout, result.stderr) == output
+
+
+def test_a_letter_that_the_encoding_lacks_is_escaped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
+    result = redirected(["\u00fc"])
+    assert result.returncode == 2
+    assert b"invalid choice: '\\xfc'" in result.stderr.splitlines()[-1]

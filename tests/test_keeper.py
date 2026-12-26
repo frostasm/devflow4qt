@@ -1,6 +1,9 @@
 """The program that holds another one and everything below it."""
 
+import fcntl
 import os
+import resource
+import shutil
 import signal
 import subprocess
 import sys
@@ -14,11 +17,33 @@ import pytest
 
 from devflow4qt import keeper
 from devflow4qt.keeper import end_session, ends_itself, session_members
-from tests.processes import LIMIT_S, marked, started, unique_mark, wait_until
+from tests.processes import (
+    LIMIT_S,
+    REQUESTS,
+    marked,
+    started,
+    unique_mark,
+    wait_until,
+)
 
 # Two jobs in process groups of their own, as Ninja starts them. The mark is `$0`.
 JOBS = 'set -m; sleep "$0" & sleep "$0" & echo > ready; wait'
 STUBBORN = 'trap "" TERM; echo > ready; sleep "$0"; sleep "$0"'
+# The keeper with a fault of its own, which comes up while a program is running.
+FAULT = """
+import sys
+
+from devflow4qt import keeper
+
+
+def fail(child, pipe, signals):
+    raise RuntimeError("a fault of the keeper")
+
+
+keeper.ends_itself = fail
+sys.exit(keeper.main(sys.argv[1:]))
+"""
+needs_ps = pytest.mark.skipif(shutil.which("ps") is None, reason="no ps in PATH")
 
 
 @pytest.fixture
@@ -70,7 +95,9 @@ def test_members_of_a_session(mark: str, tmp_path: Path) -> None:
         end_session(leader, 30)
 
 
-@pytest.mark.parametrize("proc", ["/proc", "/none"], ids=["proc", "ps"])
+@pytest.mark.parametrize(
+    "proc", ["/proc", pytest.param("/none", marks=needs_ps)], ids=["proc", "ps"]
+)
 def test_a_process_that_has_ended_is_no_member(
     proc: str, mark: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -118,6 +145,7 @@ def test_a_process_that_ends_while_the_list_is_read(
     assert session_members(5) == [7]
 
 
+@needs_ps
 def test_the_program_that_lists_processes_is_no_member(tmp_path: Path) -> None:
     script = """
 import os
@@ -168,12 +196,44 @@ def test_a_process_that_appears_later_is_asked_only_once_too(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # A list of processes made here, since a real one could be asked before it is ready.
-    looks = iter([[7], [7, 8], [7, 8], []])
+    looks = iter([[7], [7, 8], [7, 8], [], []])
     requests = []
     monkeypatch.setattr(keeper, "session_members", lambda session: next(looks))
     monkeypatch.setattr(os, "kill", lambda *request: requests.append(request))
     end_session(6, 30)
     assert requests == [(7, signal.SIGTERM), (8, signal.SIGTERM)]
+
+
+def test_a_member_that_hands_over_during_a_look_is_not_the_last(
+    mark: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Asked to stop, it starts another process and ends. Both happens in the second look,
+    # after the numbers of all processes were read, and before the state of this one is.
+    # So the look finds neither of them.
+    script = (
+        "(trap 'until [ -e go ]; do sleep 0.01; done; sleep \"$0\" & exit' TERM;"
+        " echo $BASHPID > member; mv member ready; while :; do sleep 0.01; done) & wait"
+    )
+    look = keeper.session_members
+    looks = 0
+
+    def slow_look(session: int) -> list[int]:
+        nonlocal looks
+        looks += 1
+        if looks != 2:
+            return look(session)
+        numbers = list(Path("/proc").iterdir())
+        (tmp_path / "go").touch()
+        wait_until(lambda: member not in look(session))
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "iterdir", lambda folder: iter(numbers))
+            return look(session)
+
+    with session(script, mark, tmp_path) as leader:
+        member = int((tmp_path / "ready").read_text("utf-8"))
+        monkeypatch.setattr(keeper, "session_members", slow_look)
+        end_session(leader, 30)
+        assert marked(mark) == [leader]
 
 
 def test_a_process_that_ignores_the_request_is_killed_after_the_grace(
@@ -220,6 +280,9 @@ def test_an_empty_session_needs_no_time(mark: str, tmp_path: Path) -> None:
         (signal.SIGTERM, True, "5", False),
         (signal.SIGCHLD, False, "5", False),
         (signal.SIGCHLD, True, "0", True),
+        # The request was there before anybody saw that the program has ended.
+        (signal.SIGTERM, True, "0", False),
+        (signal.SIGCHLD, False, "0", False),
     ],
 )
 def test_what_ends_the_wait(
@@ -232,9 +295,28 @@ def test_what_ends_the_wait(
     if not is_held:
         os.close(holder)
     with subprocess.Popen(["sleep", seconds]) as child:
+        if seconds == "0":
+            child.wait()
         assert ends_itself(child, pipe, signals) is expected
         child.kill()
     for end in (pipe, signals, *([holder] if is_held else [])):
+        os.close(end)
+
+
+def test_the_number_of_a_pipe_can_be_high() -> None:
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(4096, limits[1]), limits[1]))
+    pipe, holder = os.pipe()
+    signals, note = os.pipe()
+    try:
+        high = fcntl.fcntl(pipe, fcntl.F_DUPFD_CLOEXEC, 1024)
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+    os.close(holder)
+    with subprocess.Popen(["sleep", "5"]) as child:
+        assert ends_itself(child, high, signals) is False
+        child.kill()
+    for end in (pipe, high, signals, note):
         os.close(end)
 
 
@@ -248,9 +330,16 @@ def test_the_status_of_the_program(script: str, status: int, tmp_path: Path) -> 
         assert process.returncode == status
 
 
-def test_the_end_is_seen_when_the_caller_ignores_ended_programs(tmp_path: Path) -> None:
-    starter = ("env", "--ignore-signal=CHLD")
-    with held("sh", "-c", "exit 7", folder=tmp_path, starter=starter) as (process, _):
+@pytest.mark.parametrize("option", ["--ignore-signal=CHLD", "--block-signal=CHLD"])
+def test_the_end_is_seen_when_the_caller_hears_of_none(
+    option: str, tmp_path: Path
+) -> None:
+    # The program ends only after its start, when the keeper already waits.
+    script = "echo > ready; until [ -e go ]; do sleep 0.01; done; exit 7"
+    starter = ("env", option)
+    with held("sh", "-c", script, folder=tmp_path, starter=starter) as (process, _):
+        wait_until((tmp_path / "ready").exists)
+        (tmp_path / "go").touch()
         assert process.wait(LIMIT_S) == 7
 
 
@@ -278,17 +367,31 @@ def test_the_keeper_stops_when_nobody_holds_the_pipe(mark: str, tmp_path: Path) 
         assert marked(mark) == []
 
 
-@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize(
+    "starter", [(), ("env", "--block-signal")], ids=["plain", "blocked"]
+)
+@pytest.mark.parametrize("number", REQUESTS)
 def test_the_keeper_stops_after_a_signal(
-    number: signal.Signals, mark: str, tmp_path: Path
+    number: signal.Signals, starter: tuple[str, ...], mark: str, tmp_path: Path
 ) -> None:
     # The program ends with 0 when it is asked, which must not look like a success.
     script = "trap 'exit 0' TERM; echo > ready; sleep \"$0\" & wait"
-    with held("sh", "-c", script, mark, folder=tmp_path) as (process, _):
+    program = ("sh", "-c", script, mark)
+    with held(*program, folder=tmp_path, starter=starter) as (process, _):
         wait_until((tmp_path / "ready").exists)
         process.send_signal(number)
         assert process.wait(LIMIT_S) == 143
         assert marked(mark) == []
+
+
+def test_a_fault_of_the_keeper_leaves_no_jobs(mark: str, tmp_path: Path) -> None:
+    arguments = (sys.executable, "-c", FAULT, "0", "30", "bash", "-c", JOBS, mark)
+    with started(*arguments, cwd=tmp_path, own_session=True) as process:
+        # Not its output, which the jobs would keep open.
+        assert process.wait(LIMIT_S) == 1
+        assert marked(mark) == []
+        assert process.stderr is not None
+        assert "RuntimeError: a fault of the keeper" in process.stderr.read()
 
 
 def test_a_program_that_fails_leaves_no_jobs(mark: str, tmp_path: Path) -> None:

@@ -43,6 +43,7 @@ wrong and what helps. An unexpected exception keeps its traceback: that is a fau
 - `allow_abbrev=False` in every parser.
 - `error()` writes the usage and then a last line `devflow4qt: … See devflow4qt build --help`, because the line of argparse begins with `devflow4qt build:`.
 - Unknown arguments are collected with `parse_known_args()`, and the message names the option that they begin or resemble (`difflib`).
+  An option that stands before the command gets a message with the right order.
 
 `add_common()` adds what several commands share: `--project`, `--jobs`, `--dry-run`, `--verbose`. A test compares the help of every command with the arguments of its parser.
 

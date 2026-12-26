@@ -2,11 +2,12 @@
 
 import fcntl
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,15 @@ import pytest
 from devflow4qt import process
 from devflow4qt.output import Output, Status, Stopped, ToolError
 from devflow4qt.process import Command, Value, Variable, ask, run, stop_by_signals
-from tests.processes import LIMIT_S, marked, started, unique_mark, wait_until
+from tests.processes import (
+    LIMIT_S,
+    REQUESTS,
+    marked,
+    requests_heard,
+    started,
+    unique_mark,
+    wait_until,
+)
 
 UNUSUAL = (
     *("a b", "", "'", '"', 'it\'s "so"', "$X", "`id`", "a;b", "a\nb\n", "\\", "\u00fc"),
@@ -44,6 +53,8 @@ except Stopped as stopped:
 # Two jobs in process groups of their own, as Ninja starts them. The mark is `$0`.
 JOBS = 'set -m; sleep "$0" & sleep "$0" & echo > ready; wait'
 STUBBORN = 'trap "" TERM; echo > ready; sleep "$0"; sleep "$0"'
+# One text of an argument or a variable may have 32 pages, with its end (`man execve`).
+TOO_LONG = "x" * (32 * os.sysconf("SC_PAGE_SIZE"))
 
 
 @pytest.fixture
@@ -173,7 +184,9 @@ def test_untold_values(capfd: pytest.CaptureFixture[str], tmp_path: Path) -> Non
 # --- The start of a program
 
 
-def test_order_in_a_pipe(tmp_path: Path) -> None:
+def test_order_in_a_pipe(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # With it Python would write out "before" at once.
+    monkeypatch.delenv("PYTHONUNBUFFERED", raising=False)
     result = subprocess.run(
         [sys.executable, "-c", TOOL, "30", "sh", "-c", "echo out; echo err >&2"],
         cwd=tmp_path,
@@ -245,6 +258,45 @@ command = Command(("wc", "-c"), Path.cwd())
         os.close(end)
 
 
+def run_loudly(command: Command) -> int:
+    return run(command, Output())
+
+
+@pytest.mark.parametrize("start", [run_loudly, ask])
+@pytest.mark.parametrize(
+    ("arguments", "changes"),
+    [((TOO_LONG,), {}), ((), {"A": (TOO_LONG,)})],
+    ids=["argument", "variable"],
+)
+def test_a_text_that_is_too_long_for_the_system(
+    arguments: tuple[str, ...],
+    changes: Mapping[str, Value | None],
+    start: Callable[[Command], object],
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ToolError) as error:
+        start(Command(("true", *arguments), tmp_path, changes))
+    assert error.value.status == Status.FAILED
+    assert str(error.value) == (
+        "cannot start true: Argument list too long; "
+        "give shorter arguments, or unset long variables of the environment"
+    )
+
+
+@pytest.mark.parametrize("start", [run_loudly, ask])
+def test_the_folder_of_the_command_is_gone(
+    start: Callable[[Command], object], tmp_path: Path
+) -> None:
+    folder = tmp_path / "gone"
+    with pytest.raises(ToolError) as error:
+        start(Command(("true",), folder))
+    assert error.value.status == Status.FAILED
+    assert str(error.value) == (
+        f"cannot start true in {folder}: No such file or directory; "
+        "make sure that this folder is there and can be opened"
+    )
+
+
 def test_python_variables_reach_only_the_program(
     capfd: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
@@ -287,7 +339,7 @@ def test_the_grace_is_half_a_minute(
 # --- The end of a program
 
 
-@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+@pytest.mark.parametrize("number", REQUESTS)
 def test_stop(number: signal.Signals, mark: str, tmp_path: Path) -> None:
     with started(*tool(30, JOBS, mark), cwd=tmp_path) as process:
         wait_until((tmp_path / "ready").exists)
@@ -483,7 +535,13 @@ from devflow4qt.process import Command, run
 
 folder = os.open(".", os.O_RDONLY)
 fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-run(Command(tuple(sys.argv[1:]), Path.cwd()), Output(), lock=folder, grace=1)
+run(Command(tuple(sys.argv[1:]), Path.cwd()), Output(), lock=folder)
+"""
+    # The program says that it was asked to stop, and ends when the test allows it.
+    program = """
+trap 'echo > asked; until [ -e go ]; do sleep 0.01; done; exit' TERM
+echo > ready
+sleep "$0" & wait
 """
     folder = os.open(tmp_path, os.O_RDONLY)
 
@@ -494,12 +552,14 @@ run(Command(tuple(sys.argv[1:]), Path.cwd()), Output(), lock=folder, grace=1)
             return False
         return True
 
-    arguments = (sys.executable, "-c", script, "bash", "-c", STUBBORN, mark)
+    arguments = (sys.executable, "-c", script, "bash", "-c", program, mark)
     with started(*arguments, cwd=tmp_path) as process:
         wait_until((tmp_path / "ready").exists)
         process.kill()
         process.wait(LIMIT_S)
+        wait_until((tmp_path / "asked").exists)
         assert not is_free()
+        (tmp_path / "go").touch()
         wait_until(is_free)
         assert marked(mark) == []
     os.close(folder)
@@ -522,18 +582,31 @@ def test_a_question_without_an_answer(
 ) -> None:
     assert process.QUESTION_LIMIT == 60
     monkeypatch.setattr(process, "QUESTION_LIMIT", 0.2)
+    program = shutil.which("sleep")
+    assert program is not None
     with pytest.raises(ToolError) as error:
-        ask(Command(("/usr/bin/sleep", mark), tmp_path))
+        ask(Command((program, mark), tmp_path))
     assert str(error.value) == "sleep gave no answer within 0.2 seconds; try it again"
     assert error.value.status == Status.FAILED
     assert marked(mark) == []
 
 
-def test_a_question_that_cannot_start(tmp_path: Path) -> None:
-    program = str(tmp_path / "no-such-program")
+@pytest.mark.parametrize(
+    ("mode", "reason"),
+    [(None, "No such file or directory"), (0o644, "Permission denied")],
+)
+def test_a_question_that_cannot_start(
+    mode: int | None, reason: str, tmp_path: Path
+) -> None:
+    program = tmp_path / "program"
+    if mode is not None:
+        program.touch(mode)
     with pytest.raises(ToolError) as error:
-        ask(Command((program,), tmp_path))
-    assert str(error.value) == f"cannot start {program}: No such file or directory"
+        ask(Command((str(program),), tmp_path))
+    assert str(error.value) == (
+        f"cannot start {program}: {reason}; "
+        "make sure that this program is there and can be started"
+    )
     assert error.value.status == Status.FAILED
 
 
@@ -566,14 +639,14 @@ except Stopped as stopped:
 
 
 def test_the_handlers_are_put_back() -> None:
-    numbers = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-    before = [signal.getsignal(number) for number in numbers]
-    with stop_by_signals():
-        assert all(
-            signal.getsignal(number) != handler
-            for number, handler in zip(numbers, before, strict=True)
-        )
-    assert [signal.getsignal(number) for number in numbers] == before
+    with requests_heard():
+        before = [signal.getsignal(number) for number in REQUESTS]
+        with stop_by_signals():
+            assert all(
+                signal.getsignal(number) != handler
+                for number, handler in zip(REQUESTS, before, strict=True)
+            )
+        assert [signal.getsignal(number) for number in REQUESTS] == before
 
 
 COMMAND_LINE = """
@@ -591,6 +664,8 @@ def build(arguments, project, output):
 
 def interrupted(arguments, project, output):
     signal.raise_signal(signal.SIGINT)
+    if PROGRAM:
+        raise ToolError("failed")
     return "done"
 
 
@@ -632,10 +707,28 @@ def test_nobody_reads_the_output(mark: str, tmp_path: Path) -> None:
     assert errors[1:] == ["devflow4qt: ended with 1"]
 
 
-def test_a_signal_between_two_programs(tmp_path: Path) -> None:
-    arguments = (sys.executable, "-c", COMMAND_LINE, "interrupted")
+@pytest.mark.parametrize("program", [(), ("false",)], ids=["done", "failed"])
+def test_a_signal_after_the_last_program(
+    program: tuple[str, ...], tmp_path: Path
+) -> None:
+    # Neither the success nor the failure is told: the user has asked to stop.
+    arguments = (sys.executable, "-c", COMMAND_LINE, "interrupted", *program)
     with started(*arguments, cwd=tmp_path) as process:
-        out, err = process.communicate(timeout=LIMIT_S)
-    assert (process.returncode, out) == (1, "")
-    assert err.splitlines()[-1] == "devflow4qt: stopped by SIGINT"
-    assert "Traceback" not in err
+        assert process.communicate(timeout=LIMIT_S) == (
+            "",
+            "devflow4qt: stopped by SIGINT\n",
+        )
+    assert process.returncode == 1
+
+
+@pytest.mark.parametrize("closed", ["<&-", "<&- >&- 2>&-"], ids=["input", "all"])
+def test_closed_streams_do_not_disturb_a_program(closed: str, tmp_path: Path) -> None:
+    # Without an input the pipe of the keeper would get its number, and its fate.
+    starter = ("sh", "-c", f'exec "$0" "$@" {closed}')
+    script = "echo out && echo err >&2 && echo > written; exit 7"
+    tool = (sys.executable, "-c", COMMAND_LINE, "build", "sh", "-c", script)
+    with started(*starter, *tool, cwd=tmp_path) as process:
+        _, err = process.communicate(timeout=LIMIT_S)
+    assert process.returncode == 1
+    assert (tmp_path / "written").exists()
+    assert err.endswith("devflow4qt: ended with 7\n") is (closed == "<&-")

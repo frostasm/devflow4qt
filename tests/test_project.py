@@ -95,11 +95,17 @@ def test_the_search_ends_at_the_first_git(
     assert find_project(checkout / "src", None) == checkout
 
 
-def test_without_git_the_search_goes_up_to_the_root() -> None:
-    # A folder of the system: no project and no `.git` is above it.
-    assert failure(Path("/usr/share")) == (
+def test_without_git_the_search_goes_up_to_the_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Whatever is above the folder on this computer.
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "exists", lambda path: False)
+        patch.setattr(Path, "is_file", lambda path: False)
+        found = failure(tmp_path)
+    assert found == (
         Status.WRONG,
-        f"no CMakeLists.txt with project() in /usr/share or above it, up to /; {NAME_IT}",
+        f"no CMakeLists.txt with project() in {tmp_path} or above it, up to /; {NAME_IT}",
     )
 
 
@@ -187,7 +193,7 @@ def test_what_cannot_be_read(closed: str, named: Path | None, tmp_path: Path) ->
     finally:
         (project / closed).chmod(0o700)
     assert (status, message) == (
-        Status.FAILED,
+        Status.WRONG,
         f"cannot read {project / LISTS}: Permission denied; "
         "allow reading it, or name another folder with --project",
     )

@@ -1,5 +1,6 @@
 """Commands as data, their text for a shell, their start and their end."""
 
+import errno
 import os
 import shlex
 import signal
@@ -15,7 +16,7 @@ from types import FrameType
 from typing import Final
 
 from devflow4qt.keeper import REQUESTS, end_session, shell_status
-from devflow4qt.output import Output, Stopped, ToolError, flush
+from devflow4qt.output import Output, Stopped, ToolError, flush, shown
 
 GRACE: Final = 30.0  # seconds
 QUESTION_LIMIT: Final = 60.0  # seconds
@@ -135,6 +136,11 @@ def stop_by_signals() -> Generator[None]:
             raise Stopped(stopped_by)
 
 
+def stop_if_asked() -> None:
+    """Raise `Stopped` when a signal has asked for it inside of `stop_by_signals()`."""
+    _request.check()
+
+
 def run(
     command: Command,
     output: Output,
@@ -156,6 +162,8 @@ def run(
 
     Raises:
         Stopped: A signal has asked the tool to stop, and nothing is running any more.
+        ToolError: The system refuses the folder, the arguments or the variables. When it
+            refuses only the program, the keeper says why, and the status is 127.
     """
     _request.check()
     output.command(command.text())
@@ -167,17 +175,20 @@ def run(
     # The handler closes the pipe, so it has to know it before the keeper starts.
     with os.fdopen(reader), FileIO(writer, "w") as _request.pipe:
         _request.check()
-        keeper = subprocess.Popen(
-            [
-                *(sys.executable, "-I", "-S", _KEEPER, str(reader), str(grace)),
-                *command.args,
-            ],
-            cwd=command.folder,
-            env=command.environment(os.environ),
-            stdin=subprocess.DEVNULL,
-            pass_fds=[reader] if lock is None else [reader, lock],
-            start_new_session=True,
-        )
+        try:
+            keeper = subprocess.Popen(
+                [
+                    *(sys.executable, "-I", "-S", _KEEPER, str(reader), str(grace)),
+                    *command.args,
+                ],
+                cwd=command.folder,
+                env=command.environment(os.environ),
+                stdin=subprocess.DEVNULL,
+                pass_fds=[reader] if lock is None else [reader, lock],
+                start_new_session=True,
+            )
+        except OSError as error:
+            raise _cannot_start(command, error) from error
         keeper.wait()
     if keeper.returncode < 0:  # killed itself, so it could not end the others
         end_session(keeper.pid, grace)
@@ -195,7 +206,6 @@ def ask(command: Command) -> subprocess.CompletedProcess[str]:
         ToolError: The program cannot start or takes too long.
     """
     _request.check()
-    program = command.args[0]
     try:
         answer = subprocess.run(
             command.args,
@@ -209,11 +219,24 @@ def ask(command: Command) -> subprocess.CompletedProcess[str]:
             timeout=QUESTION_LIMIT,
         )
     except OSError as error:
-        raise ToolError(f"cannot start {program}: {error.strerror}") from error
+        raise _cannot_start(command, error) from error
     except subprocess.TimeoutExpired as error:
         raise ToolError(
-            f"{Path(program).name} gave no answer within {QUESTION_LIMIT:g} seconds; "
+            f"{Path(command.args[0]).name} gave no answer within {QUESTION_LIMIT:g} seconds; "
             "try it again"
         ) from error
     _request.check()
     return answer
+
+
+def _cannot_start(command: Command, error: OSError) -> ToolError:
+    """Return the end of a tool whose program the system has not started."""
+    what = shown(command.args[0])
+    if error.errno == errno.E2BIG:
+        helps = "give shorter arguments, or unset long variables of the environment"
+    elif error.filename == command.folder:
+        what += f" in {shown(command.folder)}"
+        helps = "make sure that this folder is there and can be opened"
+    else:
+        helps = "make sure that this program is there and can be started"
+    return ToolError(f"cannot start {what}: {error.strerror}; {helps}")

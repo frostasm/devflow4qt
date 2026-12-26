@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 LIMIT_S = 20.0
+REQUESTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
 @contextmanager
@@ -50,6 +51,23 @@ def wait_until(condition: Callable[[], bool], *, pause_s: float = 0.01) -> None:
 
 
 @contextmanager
+def requests_heard() -> Generator[None]:
+    """Let no request to stop be ignored, as the caller of the tests can have it.
+
+    So does `nohup` with SIGHUP, and a shell with SIGINT for a job in the background. A
+    program inherits it.
+    """
+    ignored = [n for n in REQUESTS if signal.getsignal(n) is signal.SIG_IGN]
+    for number in ignored:
+        signal.signal(number, signal.SIG_DFL)
+    try:
+        yield
+    finally:
+        for number in ignored:
+            signal.signal(number, signal.SIG_IGN)
+
+
+@contextmanager
 def started(
     *arguments: str,
     cwd: Path,
@@ -57,16 +75,18 @@ def started(
     pass_fds: Collection[int] = (),
 ) -> Generator[subprocess.Popen[str]]:
     """Start a program and wait for its end; a test that fails kills it."""
-    with subprocess.Popen(
-        arguments,
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        encoding="utf-8",
-        start_new_session=own_session,
-        pass_fds=pass_fds,
-    ) as process:
+    with requests_heard():
+        process = subprocess.Popen(
+            arguments,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            start_new_session=own_session,
+            pass_fds=pass_fds,
+        )
+    with process:
         try:
             yield process
         except BaseException:
