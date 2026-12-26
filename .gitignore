@@ -288,3 +288,6 @@ __marimo__/
 /.superpowers/
 /.claude/settings.local.json
 CLAUDE.local.md
+
+# A capability of the requirements can have the name of an ignored folder, such as build.
+!/openspec/**/build/
