@@ -72,11 +72,11 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 16. Stopping a build
 
-- [ ] 16.1 Tests on the command line
-- [ ] 16.2 Scenario: Interrupted build
-- [ ] 16.3 Scenario: Program that ignores the request
-- [ ] 16.4 Scenario: Closed terminal
-- [ ] 16.5 Scenario: Closed terminal with nohup
+- [x] 16.1 Tests on the command line
+- [x] 16.2 Scenario: Interrupted build
+- [x] 16.3 Scenario: Program that ignores the request
+- [x] 16.4 Scenario: Closed terminal
+- [x] 16.5 Scenario: Closed terminal with nohup
 
 ## 17. Dry run and details
 

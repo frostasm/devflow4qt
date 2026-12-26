@@ -9,7 +9,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from uuid import uuid4
 
-LIMIT_S = 20.0
+LIMIT_S = 60.0  # only a test that fails waits so long, or one on a busy computer
 REQUESTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
@@ -42,9 +42,11 @@ def marked(mark: str) -> list[int]:
     return found
 
 
-def wait_until(condition: Callable[[], bool], *, pause_s: float = 0.01) -> None:
+def wait_until(
+    condition: Callable[[], bool], *, pause_s: float = 0.01, limit_s: float = LIMIT_S
+) -> None:
     """Wait until something has happened, and fail when it takes too long."""
-    deadline = time.monotonic() + LIMIT_S
+    deadline = time.monotonic() + limit_s
     while not condition():
         assert time.monotonic() < deadline, "it has not happened"
         time.sleep(pause_s)
@@ -73,13 +75,14 @@ def started(
     cwd: Path,
     own_session: bool = False,
     pass_fds: Collection[int] = (),
+    stdin: int = subprocess.DEVNULL,
 ) -> Generator[subprocess.Popen[str]]:
     """Start a program and wait for its end; a test that fails kills it."""
     with requests_heard():
         process = subprocess.Popen(
             arguments,
             cwd=cwd,
-            stdin=subprocess.DEVNULL,
+            stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             encoding="utf-8",

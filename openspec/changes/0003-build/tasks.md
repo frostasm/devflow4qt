@@ -115,8 +115,8 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 16. Stopping a build
 
-- [ ] 16.1 Tests on the command line
-- [ ] 16.2 Scenario: After an abrupt end
+- [x] 16.1 Tests on the command line
+- [x] 16.2 Scenario: After an abrupt end
 
 ## 17. Dry run and details
 
