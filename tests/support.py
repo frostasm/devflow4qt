@@ -1,5 +1,6 @@
 """Projects, stand-ins for Qt and runs of CMake for the tests."""
 
+import json
 import os
 import re
 import subprocess
@@ -173,6 +174,24 @@ def write_project(
     for name, text in {"CMakeLists.txt": head + body, **files}.items():
         _write(folder / name, text)
     return folder
+
+
+def write_presets(
+    folder: Path,
+    *presets: Mapping[str, object],
+    file: str = "CMakePresets.json",
+    include: Sequence[str] = (),
+) -> None:
+    """Write configure presets into a file, which replaces an older one.
+
+    Args:
+        folder: The folder of the project.
+        presets: Each preset as it stands in the file.
+        file: The path of the file in the project.
+        include: The files that this one includes.
+    """
+    content = {"version": 6, "include": include, "configurePresets": presets}
+    _write(folder / file, json.dumps(content))
 
 
 def fake_qt(folder: Path, version: str, modules: Sequence[str] = ("Core",)) -> Path:

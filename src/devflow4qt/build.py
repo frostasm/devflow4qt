@@ -1,12 +1,13 @@
 """The command `build`: configure a project and build it."""
 
 import argparse
+import os
 import re
 import shlex
 import shutil
 from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 
@@ -14,14 +15,16 @@ from devflow4qt.cmake import CACHE, Model, read_cache, read_model, request_model
 from devflow4qt.folder import (
     Content,
     Record,
+    check_place,
     find_content,
     locked,
     read_record,
     write_record,
 )
 from devflow4qt.output import COMMAND, Output, Status, ToolError, shown
-from devflow4qt.process import Command, ask, run
-from devflow4qt.programs import find_programs
+from devflow4qt.presets import Preset, ask_preset, list_presets
+from devflow4qt.process import Command, Value, Variable, ask, run
+from devflow4qt.programs import Program, find_programs
 from devflow4qt.qt import Qt, qts_of_files
 
 SUMMARY: Final = "configure the project and build it"
@@ -38,11 +41,13 @@ DESCRIPTION: Final = """\
 Configure a Qt 6 project with CMake and build it with Ninja.
 
 It builds the project of the current folder, or of a folder above it, in the
-folder build/NAME of the project. It configures in every run and prints each
-command that it starts, so plain CMake can work in the same folder. A build
-folder that is already there keeps its settings, also one that plain CMake has
-made. The Qt is the one that CMake finds. The first run installs CMake and
-Ninja with uv into ~/.local/share/devflow4qt, or below XDG_DATA_HOME.
+folder build/NAME of the project, or in the one that the preset NAME of the
+project names. It configures in every run and prints each command that it
+starts, so plain CMake can work in the same folder. A build folder that is
+already there keeps its settings, also one that plain CMake has made; those of
+a preset count in every run. The Qt is the one that CMake finds. The first run
+installs CMake and Ninja with uv into ~/.local/share/devflow4qt, or below
+XDG_DATA_HOME.
 
 Into a pipe or a file, CMake and Ninja are asked to leave out progress and
 status messages; warnings, errors and the output of build steps stay. After a
@@ -65,6 +70,8 @@ _BUILD_PROGRAM: Final = "CMAKE_MAKE_PROGRAM"
 _BUILD_TYPE: Final = "CMAKE_BUILD_TYPE"
 _RUN_PATH: Final = "CMAKE_INSTALL_RPATH_USE_LINK_PATH"
 _NINJA_GENERATOR: Final = "Ninja"
+# The variable of the environment with more folders where CMake looks for programs.
+_PROGRAM_FOLDERS: Final = "CMAKE_PROGRAM_PATH"
 
 # What lets CMake and Ninja print less when nobody watches.
 _LOG_LEVEL: Final = "--log-level=NOTICE"
@@ -78,11 +85,16 @@ class _Build:
 
     Attributes:
         place: The build folder as CMake gets it, from the folder of the project.
-        build_type: The build type of a new folder.
+        build_type: The build type of a new folder; empty with a preset, which counts
+            as it is.
+        preset: The preset of the project; None for a build of the tool.
+        variables: The variables that configuring gets besides those of the caller.
     """
 
     place: Path
-    build_type: str
+    build_type: str = ""
+    preset: Preset | None = None
+    variables: Mapping[str, Value] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -121,7 +133,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--preset",
         metavar="NAME",
         default=_DEFAULT_BUILD,
-        help="the build to make: "
+        help="the build to make: a preset for configuring of the project, or else "
         + " or ".join(f"{name} (a {kind} build)" for name, kind in _BUILD_TYPES.items())
         + " (default: %(default)s)",
     )
@@ -155,8 +167,9 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
     """
     programs = find_programs((_CMAKE, _NINJA), project, output)
     cmake, ninja = (str(programs[name].path) for name in (_CMAKE, _NINJA))
-    chosen = _choose_build(arguments.preset)
+    chosen = _choose_build(arguments.preset, project, programs, output)
     folder = project / chosen.place
+    check_place(folder, project)
     with locked(folder, output) as lock:
         found = _look_into(folder)
         options = _configure_options(chosen, found, arguments.defines, ninja)
@@ -164,15 +177,20 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
             options.append(_LOG_LEVEL)
         with _kept_new(folder, found, project, arguments.defines):
             request_model(folder)
-            if run(Command((cmake, *options), project), output, lock=lock):
+            command = Command((cmake, *options), project, chosen.variables)
+            if run(command, output, lock=lock):
                 raise _failure("configuring", chosen)
         model = read_model(folder)
+        if model.several:
+            # The folder stays new, so another generator can still be chosen for it.
+            raise _several(chosen, model, cmake, project)
         qt = next(iter(qts_of_files(model.files)), None)
         write_record(folder, Record(project, accepted=True, qt=qt))
         options = _build_options(chosen, arguments.jobs)
         if output.short and _can_be_quiet(folder, model, project):
             options += _QUIET
-        if run(Command((cmake, *options), project), output, lock=lock):
+        command = _build_command((cmake, *options), project, chosen.preset)
+        if run(command, output, lock=lock):
             raise _failure("building", chosen)
     return _success(chosen, model, qt)
 
@@ -201,13 +219,53 @@ def suggest(arguments: argparse.Namespace, **changes: object) -> str:
     return shlex.join(words)
 
 
-def _choose_build(name: str) -> _Build:
+def _choose_build(
+    name: str, project: Path, programs: Mapping[str, Program], output: Output
+) -> _Build:
+    """Return the preset of the project with this name, or else the build of the tool."""
+    cmake = programs[_CMAKE].path
+    variables = _variables_for_presets(programs[_NINJA].path)
+    preset = ask_preset(cmake, project, name, variables, output)
+    if preset:
+        if preset.untold:
+            output.notice(
+                f"the printed command for building leaves out {', '.join(preset.untold)} "
+                f"of the preset {name!r}, because it is not certain which variables of "
+                "the caller are in the values; set them yourself when you paste it"
+            )
+        place = preset.folder
+        if place.is_relative_to(project):
+            place = place.relative_to(project)
+        return _Build(place, preset=preset, variables=variables)
+    lines = list_presets(cmake, project, variables, output)
+    presets = ", ".join(map(shown, lines))
     if name not in _BUILD_TYPES:
-        raise ToolError(
-            f"there is no build {name!r}; choose one of {', '.join(_BUILD_TYPES)}",
-            Status.WRONG,
+        choice = f"choose one of {', '.join(_BUILD_TYPES)}"
+        if presets:
+            choice += f", or a preset of the project: {presets}"
+        raise ToolError(f"there is no build {name!r}; {choice}", Status.WRONG)
+    if presets and name == _DEFAULT_BUILD:
+        output.notice(
+            f"the project has presets, but none is {name}, so this is the build of the "
+            f"tool; choose one with --preset: {presets}"
         )
     return _Build(Path("build", name), _BUILD_TYPES[name])
+
+
+def _variables_for_presets(ninja: Path) -> dict[str, Value]:
+    """Return the variables that give a preset without a generator the Ninja of the tool.
+
+    CMake gets the same ones in every run, because a preset can use them, such as for the
+    name of its folder. They change nothing for a preset with a generator.
+    """
+    variables: dict[str, Value] = {}
+    if not os.environ.get(_GENERATOR):
+        variables[_GENERATOR] = (_NINJA_GENERATOR,)
+    if os.environ.get(_PROGRAM_FOLDERS):
+        variables[_PROGRAM_FOLDERS] = (f"{ninja.parent}:", Variable(_PROGRAM_FOLDERS))
+    else:
+        variables[_PROGRAM_FOLDERS] = (str(ninja.parent),)
+    return variables
 
 
 def _look_into(folder: Path) -> _Found:
@@ -227,11 +285,15 @@ def _configure_options(
         ninja: The Ninja of the tool.
     """
     options, cache = ["-B", str(chosen.place)], found.cache
+    values: Mapping[str, str] = {}
+    if chosen.preset:
+        options = ["--preset", chosen.preset.name, *options]
+        values = chosen.preset.values
     if found.is_retry:
         # CMake forgets the cache, so it gets the options of the failed runs again.
         options, cache = ["--fresh", *options], {}
         defines = _last_ones([*found.defines, *defines])
-    there = {**cache, **dict(map(_parts, defines))}
+    there = {**cache, **values, **dict(map(_parts, defines))}
     options += _settings(chosen, found, there, ninja)
     return options + _define_options(defines)
 
@@ -252,14 +314,16 @@ def _settings(
     generator = there.get(_GENERATOR)
     if found.content not in (Content.ACCEPTED, Content.PLAIN):
         settings = {_BUILD_TYPE: chosen.build_type, _RUN_PATH: "ON"}
-        if not generator:
+        if not generator and chosen.preset is None:
             generator = _NINJA_GENERATOR
             options += ["-G", generator]
     program = there.get(_BUILD_PROGRAM, "")
     if generator == _NINJA_GENERATOR and not shutil.which(program):  # none, or gone
         options.append(f"-D{_BUILD_PROGRAM}={ninja}")
     return options + [
-        f"-D{name}={value}" for name, value in settings.items() if not there.get(name)
+        f"-D{name}={value}"
+        for name, value in settings.items()
+        if value and not there.get(name)
     ]
 
 
@@ -277,6 +341,15 @@ def _can_be_quiet(folder: Path, model: Model, project: Path) -> bool:
     # Its version begins with two numbers, and can go on with letters.
     numbers = re.findall(r"\d+", answer.stdout)[:2]
     return tuple(map(int, numbers)) >= _QUIET_NINJA
+
+
+def _build_command(
+    args: tuple[str, ...], project: Path, preset: Preset | None
+) -> Command:
+    """Return a command that builds; `cmake --build` does not know the preset itself."""
+    if preset is None:
+        return Command(args, project)
+    return Command(args, project, preset.changes, preset.untold)
 
 
 @contextmanager
@@ -347,6 +420,17 @@ def _failure(step: str, chosen: _Build) -> ToolError:
     return ToolError(
         f"{step} {shown(chosen.place)} with CMake failed; "
         "correct what is reported above and run the command again"
+    )
+
+
+def _several(chosen: _Build, model: Model, cmake: str, project: Path) -> ToolError:
+    args = (cmake, "--build", str(chosen.place), "--config", model.build_type)
+    command = _build_command(args, project, chosen.preset)
+    return ToolError(
+        f"{shown(chosen.place)} has several configurations, which this command does not "
+        "build; choose another preset, or build one of them with CMake: "
+        f"{command.text()}",
+        Status.WRONG,
     )
 
 

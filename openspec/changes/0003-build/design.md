@@ -13,7 +13,8 @@ The design asks CMake and reads its files. It repeats no logic of CMake, such as
 | Module in `src/devflow4qt/` | What it does |
 |---|---|
 | `build.py` | the flow of the command, the settings of `dev`, `release` and `asan`, the messages |
-| `cmake.py` | reads `CMakeCache.txt`, the file API and the log of CMake, and asks CMake for the presets |
+| `presets.py` | asks CMake for the presets of the project |
+| `cmake.py` | reads what CMake leaves in a folder: `CMakeCache.txt`, the file API and the log; it starts nothing |
 | `qt.py` | a Qt as a folder with a version, the comparison of two, the Qts in `~/Qt`, what names a Qt |
 | `folder.py` | whom a build folder belongs to, its record `devflow4qt-info.txt`, the lock |
 | `data/ask.cmake`, `data/answer.py` | the question for a preset |
@@ -31,7 +32,7 @@ The design asks CMake and reads its files. It repeats no logic of CMake, such as
 | 7 | configure | |
 | 8 | after every configuring, also a failed one: the Qt that CMake has taken; is it one, and the expected one? | 1 |
 | 9 | why configuring failed | 1 or 3 |
-| 10 | write the record; several configurations, build type, sanitizers | 2 for several configurations |
+| 10 | several configurations: the folder stays new, so that another generator can still be chosen; else write the record; build type, sanitizers | 2 for several configurations |
 | 11 | build | 1 |
 | 12 | last line | 0 |
 
@@ -41,7 +42,7 @@ A dry run goes through 1 to 6, without making or locking the folder, and prints 
 
 ### 1. CMake answers for a preset
 
-When the project has `CMakePresets.json` or `CMakeUserPresets.json`, `cmake --list-presets=configure` fails when CMake cannot read the files (status 2). Then the tool asks
+When the project has `CMakePresets.json` or `CMakeUserPresets.json`, the tool asks
 
 `cmake -S PROJECT --preset NAME -N -C ask.cmake`
 
@@ -53,7 +54,7 @@ from an empty temporary folder. `-N` loads the preset and runs nothing of the pr
 | with `-B` for a folder that does not exist | what the preset itself sets. Without this `-B` CMake would mix in the cache of an existing folder, and an old Qt would look like one that the preset names |
 | the same, with `<<NAME>>` as the value of every variable `NAME` of the caller | where the parts of the `environment` come from: `API_TOKEN` is `<<CI_TOKEN>>`, `PATH` is `/x:<<PATH>>` |
 
-When the first question fails, the list decides: with a line that begins with `"NAME"` the preset is wrong, and the message of CMake is shown with status 2; without one there is no such preset, and NAME is a build of the tool or unknown. The list serves for messages only. Its lines cannot be
+When the first question fails, `cmake --list-presets=configure` decides. When it fails too, CMake cannot read the files, and the status is 2. With a line that begins with `"NAME"` the preset is wrong, and the message of CMake is shown with status 2; without one there is no such preset, and NAME is a build of the tool or unknown. The list serves for messages only. Its lines cannot be
 taken apart safely, because a name can contain quotes.
 
 The third question is asked only when the preset changes a variable. When a condition of the preset makes its answer differ, so that the parts do not give the real value, the tool leaves this variable out of the printed command and says so in a notice.
@@ -61,7 +62,8 @@ The third question is asked only when the preset changes a variable. When a cond
 **One environment.** The list, the questions and configuring all have the same: that of the caller, with `CMAKE_GENERATOR=Ninja` when the caller has none, and the folder of Ninja in front of `CMAKE_PROGRAM_PATH`. It is the same for a new and an existing folder, where CMake keeps the generator of the cache
 (tried), so a preset that uses these variables always means the same folder. Only `Qt6_ROOT` and `QT_ROOT` are added for configuring; a preset that builds its folder from them is not supported.
 
-`ask.cmake` starts `answer.py` with `cmake -E env`, which adds the values of CMake to the environment, and `answer.py` writes all of it as JSON into a temporary file. So no character needs quoting. The options `-D` of this run are not part of
+`ask.cmake` adds the values of CMake to its environment and starts `answer.py`, which writes all of it as JSON into a temporary file. This file is the proof that CMake has answered: with `-N` its status is 0 also after an
+error in `ask.cmake` (tried). So no character needs quoting. The options `-D` of this run are not part of
 a question; they are names of their own. The variables that the preset changes count for the build too, because `cmake --build` alone does not know the preset.
 
 Rejected: reading the JSON files in Python, which would repeat inheritance, macros, conditions and versions of the format. In a dry run without CMake the tool only sees whether both files are valid JSON. When one of them has a preset NAME, it prints

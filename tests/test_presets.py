@@ -1,0 +1,505 @@
+"""The questions to CMake about the presets of a project."""
+
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Mapping
+from dataclasses import replace
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+from devflow4qt.output import Output, Status, ToolError
+from devflow4qt.presets import ASKED, Preset, ask_preset, list_presets
+from devflow4qt.process import Command, Value, Variable
+from devflow4qt.process import ask as ask_program
+from devflow4qt.programs import Program
+from tests.support import configure, write_presets, write_project
+
+pytestmark = pytest.mark.usefixtures("home")
+
+TOKEN: Final = "token-of-the-caller"
+GENERATOR: Final[Mapping[str, Value]] = {"CMAKE_GENERATOR": ("Ninja",)}
+CANNOT_READ: Final = (
+    "CMake cannot read the presets of the project; correct what it reports above"
+)
+
+
+@pytest.fixture
+def cmake(programs: dict[str, Program]) -> Path:
+    return programs["cmake"].path
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    return write_project(tmp_path / "demo")
+
+
+def ask(
+    cmake: Path, project: Path, name: str, changes: Mapping[str, Value] = GENERATOR
+) -> Preset:
+    """Ask for a preset that is there."""
+    preset = ask_preset(cmake, project, name, changes, Output())
+    assert preset is not None
+    return preset
+
+
+def files_of(folder: Path) -> list[Path]:
+    return sorted(folder.rglob("*"))
+
+
+def test_a_preset(cmake: Path, project: Path) -> None:
+    write_presets(
+        project,
+        {
+            "name": "mine",
+            "binaryDir": "${sourceDir}/out/${presetName}",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_PREFIX_PATH": '/a b;/c"d',
+                "CMAKE_INSTALL_RPATH_USE_LINK_PATH": {"type": "BOOL", "value": False},
+                "Qt6_DIR": "",
+                "OTHER": "1",
+            },
+            "environment": {"KIND": "x y", "Qt6_ROOT": "/qt"},
+        },
+    )
+    before = files_of(project)
+    assert ask(cmake, project, "mine") == Preset(
+        name="mine",
+        folder=project / "out/mine",
+        values={
+            "CMAKE_BUILD_TYPE": "Release",
+            "CMAKE_PREFIX_PATH": '/a b;/c"d',
+            "CMAKE_INSTALL_RPATH_USE_LINK_PATH": "FALSE",
+        },
+        environment={"KIND": "x y", "Qt6_ROOT": "/qt"},
+        changes={"KIND": ("x y",), "Qt6_ROOT": ("/qt",)},
+        untold=(),
+    )
+    assert files_of(project) == before
+
+
+def test_every_variable_is_asked_for(cmake: Path, project: Path) -> None:
+    values = {name: f"value of {name}" for name in ASKED}
+    write_presets(project, {"name": "mine", "cacheVariables": values})
+    assert ask(cmake, project, "mine").values == values
+    assert set(ASKED) == {
+        *("CMAKE_BUILD_TYPE", "CMAKE_CONFIGURATION_TYPES", "CMAKE_PREFIX_PATH"),
+        *("CMAKE_INSTALL_RPATH_USE_LINK_PATH", "Qt6_DIR", "QT_DIR"),
+        *("Qt6_ROOT", "QT_ROOT"),
+    }
+
+
+NAMES: Final = (
+    {"name": 'a"b'},
+    {"name": "a  b", "displayName": 'said "c"  - d'},
+    {"name": "a/b", "binaryDir": "${sourceDir}/out", "displayName": "two\nlines"},
+    {"name": "hidden", "hidden": True},
+    {"name": "off", "condition": False},
+    {"name": "windows", "generator": "Visual Studio 17 2022"},
+    {"name": "-x"},
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "folder"),
+    [('a"b', 'build/a"b'), ("a  b", "build/a  b"), ("a/b", "out")],
+)
+def test_which_name_is_a_preset(
+    name: str, folder: str, cmake: Path, project: Path
+) -> None:
+    write_presets(project, *NAMES)
+    preset = ask(cmake, project, name)
+    assert (preset.name, preset.folder) == (name, project / folder)
+
+
+@pytest.mark.parametrize(
+    "name", ["a", "a  b ", "c", "hidden", "off", "windows", "", "lines"]
+)
+def test_which_name_is_no_preset(
+    name: str, cmake: Path, project: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    write_presets(project, *NAMES)
+    assert ask_preset(cmake, project, name, GENERATOR, Output()) is None
+    assert capfd.readouterr() == ("", "")
+
+
+def test_the_list(cmake: Path, project: Path) -> None:
+    write_presets(project, *NAMES)
+    assert list_presets(cmake, project, GENERATOR, Output()) == [
+        '"a"b"',
+        '"a  b" - said "c"  - d',
+        '"a/b" - two',
+        '"-x"',
+    ]
+
+
+def test_a_project_without_presets(project: Path) -> None:
+    """CMake is not even started."""
+    nowhere = project / "no cmake"
+    assert ask_preset(nowhere, project, "dev", GENERATOR, Output()) is None
+    assert list_presets(nowhere, project, GENERATOR, Output()) == []
+
+
+def test_the_presets_of_a_user(cmake: Path, project: Path) -> None:
+    write_presets(project, {"name": "mine"}, file="CMakeUserPresets.json")
+    assert ask(cmake, project, "mine").folder == project / "build/mine"
+    assert list_presets(cmake, project, GENERATOR, Output()) == ['"mine"']
+
+
+@pytest.mark.parametrize("name", ["mine", "good", "none"])
+def test_a_preset_with_a_wrong_folder(
+    name: str, cmake: Path, project: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    write_presets(project, {"name": "mine", "binaryDir": "${nosuch}"}, {"name": "good"})
+    with pytest.raises(ToolError) as raised:
+        ask_preset(cmake, project, name, GENERATOR, Output())
+    assert (raised.value.status, str(raised.value)) == (Status.WRONG, CANNOT_READ)
+    out, err = capfd.readouterr()
+    lines = err.splitlines()
+    assert (out, lines[0], lines[-1]) == (
+        "",
+        f"env CMAKE_GENERATOR=Ninja {cmake} --list-presets=configure",
+        'Invalid macro expansion in "mine"',
+    )
+    with pytest.raises(ToolError, match=CANNOT_READ):
+        list_presets(cmake, project, GENERATOR, Output())
+
+
+def test_a_preset_that_cmake_offers_and_refuses(
+    cmake: Path, project: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """CMake takes this name for an option."""
+    write_presets(project, *NAMES)
+    with pytest.raises(ToolError) as raised:
+        ask_preset(cmake, project, "-x", GENERATOR, Output(dry_run=True))
+    assert (raised.value.status, str(raised.value)) == (
+        Status.WRONG,
+        "CMake does not take the preset '-x'; correct what it reports above",
+    )
+    out, err = capfd.readouterr()
+    assert (out, err.splitlines()[:2]) == (
+        "",
+        [
+            f"env CMAKE_GENERATOR=Ninja {cmake} --preset -x -N",
+            "CMake Error: No preset specified for --preset",
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("given", "folder"),
+    [
+        (None, "build/mine"),
+        ("${sourceDir}", ""),
+        ("out", "out"),
+        ("${sourceDir}/x/../out", "out"),
+        ("${sourceDir}/out/$penv{CMAKE_GENERATOR}", "out/Ninja"),
+        ("${sourceDir}/out/$env{KIND}", "out/x y"),
+    ],
+)
+def test_folder_of_a_preset(
+    given: str | None, folder: str, cmake: Path, project: Path
+) -> None:
+    preset: dict[str, object] = {"name": "mine", "environment": {"KIND": "x y"}}
+    if given:
+        preset["binaryDir"] = given
+    write_presets(project, preset)
+    assert ask(cmake, project, "mine").folder == project / folder
+
+
+def test_a_temporary_folder_behind_a_link(
+    cmake: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to("real")
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "link"))
+    write_presets(project, {"name": "mine"})
+    assert ask(cmake, project, "mine").folder == project / "build/mine"
+    assert files_of(tmp_path / "real") == []
+
+
+def test_no_place_for_a_temporary_folder(
+    cmake: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "none"))
+    write_presets(project, {"name": "mine"})
+    with pytest.raises(ToolError) as raised:
+        ask_preset(cmake, project, "mine", GENERATOR, Output())
+    assert (raised.value.status, str(raised.value)) == (
+        Status.FAILED,
+        "cannot make a temporary folder: No such file or directory; "
+        "make room, or name another place with TMPDIR",
+    )
+
+
+@pytest.mark.parametrize("name", ["../x", "a/b", ".", "..", "a/"])
+def test_names_that_are_no_folder(name: str, cmake: Path, project: Path) -> None:
+    write_presets(project, {"name": name})
+    before = files_of(project.parent)
+    with pytest.raises(ToolError) as raised:
+        ask_preset(cmake, project, name, GENERATOR, Output())
+    assert (raised.value.status, str(raised.value)) == (
+        Status.WRONG,
+        f"the preset {name!r} names no build folder, and build/{name} is no place "
+        "for one; give it a binaryDir",
+    )
+    assert files_of(project.parent) == before
+
+
+def test_the_cache_does_not_count(
+    cmake: Path, project: Path, programs: dict[str, Program]
+) -> None:
+    write_presets(
+        project,
+        {
+            "name": "mine",
+            "binaryDir": "${sourceDir}/build",
+            "cacheVariables": {"CMAKE_PREFIX_PATH": "/new"},
+        },
+    )
+    old = ("-DCMAKE_PREFIX_PATH=/old", "-DCMAKE_BUILD_TYPE=Debug")
+    assert configure(programs, project, "-G", "Ninja", *old).returncode == 0
+    preset = ask(cmake, project, "mine")
+    assert preset.folder == project / "build"
+    assert preset.values == {"CMAKE_PREFIX_PATH": "/new"}
+
+
+def test_a_folder_that_was_moved(
+    cmake: Path, project: Path, programs: dict[str, Program]
+) -> None:
+    """CMake complains about its cache, but answers all the same."""
+    write_presets(project, {"name": "mine", "binaryDir": "${sourceDir}/build"})
+    assert configure(programs, project, "-G", "Ninja").returncode == 0
+    moved = project.rename(project.with_name("moved"))
+    assert ask(cmake, moved, "mine").folder == moved / "build"
+
+
+def value_of(value: Value) -> str:
+    """Return the value of a variable, as a program gets it."""
+    command = Command((), Path(), {"X": value})
+    return command.environment(os.environ)["X"]
+
+
+def test_parts_of_a_value(
+    cmake: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CI_TOKEN", TOKEN)
+    monkeypatch.setenv("KIND", "k")
+    monkeypatch.setenv("EMPTY", "")
+    monkeypatch.setenv("SAME", "same")
+    monkeypatch.setenv("a.b", "dot")
+    monkeypatch.setenv("CMAKE_PROGRAM_PATH", "/opt")
+    changes: Mapping[str, Value] = {
+        "CMAKE_GENERATOR": ("Ninja",),
+        "CMAKE_PROGRAM_PATH": ("/ninja:", Variable("CMAKE_PROGRAM_PATH")),
+    }
+    write_presets(
+        project,
+        {
+            "name": "mine",
+            "environment": {
+                "API_TOKEN": "$penv{CI_TOKEN}",
+                "PATH": "/x:$penv{PATH}",
+                "FIXED": "abc",
+                "BOTH": "$env{FIXED}-$penv{KIND}-$penv{CI_TOKEN}$penv{KIND}",
+                "NOTHING": "$penv{EMPTY}$penv{NOT_THERE}",
+                "OF_THE_TOOL": "$penv{CMAKE_GENERATOR}",
+                "PROGRAMS": "$penv{CMAKE_PROGRAM_PATH}:/y",
+                "SAME": "$penv{SAME}",
+                "LOOKS_LIKE_A_MARK": "<<KIND>>",
+                "NO_NAME_FOR_A_SHELL": "$penv{a.b}",
+            },
+        },
+    )
+    preset = ask(cmake, project, "mine", changes)
+    kind, token = Variable("KIND"), Variable("CI_TOKEN")
+    assert preset.changes == {
+        "API_TOKEN": (token,),
+        "PATH": ("/x:", Variable("PATH")),
+        "FIXED": ("abc",),
+        "BOTH": ("abc-", kind, "-", token, kind),
+        "NOTHING": (Variable("EMPTY"),),
+        "OF_THE_TOOL": ("Ninja",),
+        "PROGRAMS": ("/ninja:", Variable("CMAKE_PROGRAM_PATH"), ":/y"),
+        "LOOKS_LIKE_A_MARK": ("<<KIND>>",),
+        "NO_NAME_FOR_A_SHELL": ("dot",),
+    }
+    assert set(preset.untold) == {"LOOKS_LIKE_A_MARK", "NO_NAME_FOR_A_SHELL"}
+    assert preset.environment == {
+        name: value_of(value) for name, value in preset.changes.items()
+    }
+    assert preset.environment["BOTH"] == f"abc-k-{TOKEN}k"
+
+
+def test_a_condition_makes_the_parts_uncertain(
+    cmake: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("CI_TOKEN", TOKEN)
+    write_presets(
+        project,
+        {
+            "name": "mine",
+            "condition": {"type": "equals", "lhs": "$penv{CI}", "rhs": "true"},
+            "environment": {"API_TOKEN": "$penv{CI_TOKEN}", "NOTHING": ""},
+        },
+    )
+    preset = ask(cmake, project, "mine")
+    assert preset.changes == {"API_TOKEN": (TOKEN,), "NOTHING": ()}
+    assert preset.untold == ("API_TOKEN",)
+
+
+def test_values_with_odd_characters(cmake: Path, project: Path) -> None:
+    value = "a;b\n'\"$X `ü` \\ \udcff"
+    write_presets(project, {"name": "mine", "environment": {"ODD": value[:-1]}})
+    os.environ["CALLER"] = value
+    try:
+        preset = ask(cmake, project, "mine")
+    finally:
+        del os.environ["CALLER"]
+    assert preset.environment == {"ODD": value[:-1]}
+
+
+@pytest.mark.parametrize("locale", ["C", "$penv{LANG}"])
+def test_python_itself_changes_nothing(
+    locale: str, cmake: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Python sets LC_CTYPE when it starts with the locale C."""
+    monkeypatch.setenv("LANG", "C.UTF-8")
+    monkeypatch.delenv("LC_ALL", raising=False)
+    monkeypatch.delenv("LC_CTYPE", raising=False)
+    write_presets(project, {"name": "mine", "environment": {"LANG": locale}})
+    expected = {"LANG": "C"} if locale == "C" else {}
+    assert ask(cmake, project, "mine").environment == expected
+    write_presets(project, {"name": "mine", "environment": {"LC_CTYPE": "C"}})
+    assert ask(cmake, project, "mine").environment == {"LC_CTYPE": "C"}
+
+
+def test_a_condition_with_the_generator(cmake: Path, project: Path) -> None:
+    condition = {"type": "equals", "lhs": "$penv{CMAKE_GENERATOR}", "rhs": "Ninja"}
+    write_presets(project, {"name": "mine", "condition": condition})
+    assert ask(cmake, project, "mine").folder == project / "build/mine"
+    assert list_presets(cmake, project, GENERATOR, Output()) == ['"mine"']
+    assert ask_preset(cmake, project, "mine", {}, Output()) is None
+    assert list_presets(cmake, project, {}, Output()) == []
+
+
+@pytest.mark.parametrize(
+    ("environment", "starts"), [({}, 2), ({"KIND": "x"}, 3), ({"SAME": "same"}, 2)]
+)
+def test_no_question_too_much(
+    environment: dict[str, str],
+    starts: int,
+    cmake: Path,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every start of CMake makes each build with a preset slower."""
+    monkeypatch.setenv("SAME", "same")
+    asked = []
+
+    def counted(command: Command) -> subprocess.CompletedProcess[str]:
+        asked.append(command.args)
+        return ask_program(command)
+
+    monkeypatch.setattr("devflow4qt.presets.ask", counted)
+    write_presets(project, {"name": "mine", "environment": environment})
+    assert ask(cmake, project, "mine").name == "mine"
+    assert len(asked) == starts
+
+
+@pytest.mark.parametrize("fails_at", [1, 2, 3])
+def test_an_answer_that_is_cut_off(
+    fails_at: int,
+    cmake: Path,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """CMake itself does not fail then; an answer of before must not be taken."""
+    broken = project / "python"
+    broken.write_text(
+        "#!/bin/sh\nprintf '{' > \"$DEVFLOW4QT_ASK_FILE\"\nexit 1\n", encoding="utf-8"
+    )
+    broken.chmod(0o755)
+    pythons = iter(
+        [str(broken) if n == fails_at else sys.executable for n in (1, 2, 3)]
+    )
+
+    def with_broken_python(command: Command) -> subprocess.CompletedProcess[str]:
+        if "-C" not in command.args:
+            return ask_program(command)
+        changes = {**command.changes, "DEVFLOW4QT_ASK_PYTHON": (next(pythons),)}
+        return ask_program(replace(command, changes=changes))
+
+    monkeypatch.setattr("devflow4qt.presets.ask", with_broken_python)
+    write_presets(project, {"name": "mine", "environment": {"KIND": "x"}})
+    if fails_at == 3:
+        assert ask(cmake, project, "mine").untold == ("KIND",)
+        return
+    with pytest.raises(ToolError, match="CMake does not take the preset 'mine'"):
+        ask_preset(cmake, project, "mine", GENERATOR, Output())
+    assert "execute_process" in capfd.readouterr().err
+
+
+def test_the_standard_output_of_a_question_is_not_shown(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """There an older CMake lists the variables of a preset, with their values."""
+    stand_in = project / "cmake"
+    stand_in.write_text(
+        """\
+#!/bin/sh
+printf 'Preset environment variables:\n\n  API_TOKEN="%s"\n\n' "$CI_TOKEN"
+case "$1" in
+--list-presets=configure) [ "$LISTS" ] && printf '  "mine" - Text\n' && exit 0 ;;
+esac
+echo "CMake Error: no" >&2
+exit 1
+""",
+        encoding="utf-8",
+    )
+    stand_in.chmod(0o755)
+    monkeypatch.setenv("CI_TOKEN", TOKEN)
+    write_presets(project, {"name": "mine"})
+    for lists, line in (
+        ("yes", "--preset mine -N"),
+        ("", "--list-presets=configure"),
+    ):
+        monkeypatch.setenv("LISTS", lists)
+        with pytest.raises(ToolError) as raised:
+            ask_preset(stand_in, project, "mine", {}, Output(verbose=True))
+        assert TOKEN not in str(raised.value)
+        assert capfd.readouterr() == ("", f"{stand_in} {line}\nCMake Error: no\n")
+
+
+def test_no_secret_in_the_output(
+    cmake: Path,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("CI_TOKEN", TOKEN)
+    environment = {"API_TOKEN": "$penv{CI_TOKEN}"}
+    write_presets(
+        project,
+        {"name": "-x", "environment": environment},
+        {"name": "a/b", "environment": environment},
+    )
+    messages = []
+    for name in ("-x", "a/b"):
+        with pytest.raises(ToolError) as raised:
+            ask_preset(cmake, project, name, GENERATOR, Output(verbose=True))
+        messages.append(str(raised.value))
+    broken = {"name": "c", "environment": {**environment, "A": "$env{A}"}}
+    write_presets(project, broken)
+    with pytest.raises(ToolError) as raised:
+        ask_preset(cmake, project, "c", GENERATOR, Output(verbose=True))
+    messages.append(str(raised.value))
+    text = json.dumps([*messages, *capfd.readouterr()])
+    assert "CMake Error" in text
+    assert TOKEN not in text

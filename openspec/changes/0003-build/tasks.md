@@ -39,17 +39,17 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 10. Presets
 
-- [ ] 10.1 The questions to CMake
-- [ ] 10.2 Scenario: Preset of the project
-- [ ] 10.3 Scenario: Variable of a preset
-- [ ] 10.4 Scenario: Secret in a preset
-- [ ] 10.5 Scenario: Preset with a name of the tool
-- [ ] 10.6 Scenario: Preset for another system
-- [ ] 10.7 Scenario: Presets without dev
-- [ ] 10.8 Scenario: Changed preset
-- [ ] 10.9 Scenario: Unknown name
-- [ ] 10.10 Scenario: Presets that CMake refuses
-- [ ] 10.11 Scenario: Several configurations
+- [x] 10.1 The questions to CMake
+- [x] 10.2 Scenario: Preset of the project
+- [x] 10.3 Scenario: Variable of a preset
+- [x] 10.4 Scenario: Secret in a preset
+- [x] 10.5 Scenario: Preset with a name of the tool
+- [x] 10.6 Scenario: Preset for another system
+- [x] 10.7 Scenario: Presets without dev
+- [x] 10.8 Scenario: Changed preset
+- [x] 10.9 Scenario: Unknown name
+- [x] 10.10 Scenario: Presets that CMake refuses
+- [x] 10.11 Scenario: Several configurations
 
 ## 11. Folders that are not used
 
