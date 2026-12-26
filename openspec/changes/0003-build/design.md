@@ -87,7 +87,7 @@ The tool writes the record before anything else into a new folder, so a first ru
 |---|---|---|
 | a record `accepted` and a cache | that of the record | as it is |
 | a record `accepted`, no cache | that of the record, which is handed over | with the settings of a new folder |
-| no cache, or the cache that a failed run of the tool has left | none, the folder is new | with the settings of a new folder and the options of the failed runs, and with `--fresh` |
+| no cache, or the cache that a failed run of the tool has left | none, the folder is new | with the settings of a new folder; after a failed run also with its options and with `--fresh` |
 | `CMakeFiles/TargetDirectories.txt`, which every generator writes at the end, also without rules for the installation (tried) | that of the cache: plain CMake has made it | as it is |
 | anything else: plain CMake has failed, or the tool was killed | none, the folder is new | with the settings of a new folder that the cache lacks |
 
@@ -99,6 +99,7 @@ failed run of plain CMake can hold variables that the tool does not know, so it 
 - Always: the project, and `state: tried` or `accepted`.
 - `accepted`: the folder of the Qt, resolved, with its version, or `none`, which binds nothing; and the path of `--qt-path` as it was written, when the Qt was named so.
 - `tried`: `--qt-path` and the `-D` of the failed runs, the later one for the same name, and the time of change of the `CMakeCache.txt` that the tool has left. When it differs, somebody else has configured since.
+  In a folder where plain CMake has failed the time is written only after a refusal (6). Otherwise the variables of plain CMake would get lost with the next `--fresh`; after a refusal they do, and the message says so, because the refused Qt must not count as one of plain CMake.
 
 When a Qt was refused (6), the options that name one are not written down. So a name that does not fit does not come back.
 

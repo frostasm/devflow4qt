@@ -1,16 +1,21 @@
-"""The HOME of a test and the programs of the tool."""
+"""The HOME of a test, the programs of the tool, and runs of the tool."""
 
 import fcntl
 import os
 import re
 import subprocess
+import sys
+from collections.abc import Callable, Generator, Mapping
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Final
+from typing import Final, cast
 
 import pytest
 
+from devflow4qt.cli import main
 from devflow4qt.output import Output
 from devflow4qt.programs import Program, find_programs
+from tests.support import Result
 
 PROGRAMS: Final = ("cmake", "ninja")
 # Variables that change what CMake, Qt, a compiler or uv do; a test sets its own.
@@ -68,3 +73,60 @@ def programs(programs_home: Path) -> dict[str, Program]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("XDG_DATA_HOME", str(programs_home))
         return find_programs(PROGRAMS, programs_home, Output())
+
+
+@pytest.fixture
+def tool(
+    home: Path,
+    programs_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> Callable[..., Result]:
+    """Run the tool in this process, as `tool("build", "-DX=1", cwd=project, env={})`.
+
+    It has its programs, an empty HOME and no terminal.
+    """
+
+    def run(*arguments: str, cwd: Path, env: Mapping[str, str] = {}) -> Result:
+        with monkeypatch.context() as patch:
+            patch.chdir(cwd)
+            for name, value in {"XDG_DATA_HOME": str(programs_home), **env}.items():
+                patch.setenv(name, value)
+            capfd.readouterr()  # what the test itself has printed
+            try:
+                status = main(arguments)
+            except SystemExit as end:
+                status = cast("int", end.code)
+        return Result(status, *capfd.readouterr())
+
+    return run
+
+
+@pytest.fixture
+def start(
+    home: Path, programs_home: Path
+) -> Generator[Callable[..., subprocess.Popen[bytes]]]:
+    """Start the tool as a process of its own; one that is left is killed at the end."""
+    with ExitStack() as stack:
+
+        def run(
+            *arguments: str,
+            cwd: Path,
+            env: Mapping[str, str] = {},
+            stdout: int | None = None,
+            stderr: int | None = None,
+        ) -> subprocess.Popen[bytes]:
+            process = stack.enter_context(
+                subprocess.Popen(
+                    [sys.executable, "-m", "devflow4qt", *arguments],
+                    cwd=cwd,
+                    env={**os.environ, "XDG_DATA_HOME": str(programs_home), **env},
+                    stdin=subprocess.DEVNULL,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+            )
+            stack.callback(process.kill)
+            return process
+
+        yield run

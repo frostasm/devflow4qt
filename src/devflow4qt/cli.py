@@ -8,8 +8,9 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from importlib.metadata import metadata, version
 from pathlib import Path
-from typing import Any, Final, NoReturn, override
+from typing import Any, Final, NamedTuple, NoReturn, override
 
+from devflow4qt import build
 from devflow4qt.output import (
     COMMAND,
     Output,
@@ -26,7 +27,17 @@ DISTRIBUTION: Final = "devflow4qt"
 
 # A command gets its arguments, its project and the output; it returns the last line.
 type Handler = Callable[[argparse.Namespace, Path, Output], str]
-COMMANDS: Mapping[str, Handler] = {}
+COMMANDS: Mapping[str, Handler] = {"build": build.build}
+
+
+class Own(NamedTuple):
+    """What the parser of a command has besides what all of them share."""
+
+    summary: str  # its line in the help of the tool
+    add_arguments: Callable[[argparse.ArgumentParser], None]
+
+
+OWN: Mapping[str, Own] = {"build": Own(build.SUMMARY, build.add_arguments)}
 
 
 class Parser(argparse.ArgumentParser):
@@ -143,13 +154,15 @@ def build_parser() -> Parser:
     )
     # `parser` is the one that has the help for what the user has typed.
     parser.set_defaults(command=None, parser=parser)
-    if COMMANDS:
-        commands = parser.add_subparsers(dest="command", metavar="COMMAND")
-        for name in COMMANDS:
-            chosen = commands.add_parser(name)
-            add_common(chosen)
-            chosen.set_defaults(parser=chosen)
-            parser.commands[name] = chosen
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    for name in COMMANDS:
+        own = OWN.get(name)
+        chosen = commands.add_parser(name, help=own.summary if own else None)
+        if own:
+            own.add_arguments(chosen)
+        add_common(chosen)
+        chosen.set_defaults(parser=chosen)
+        parser.commands[name] = chosen
     return parser
 
 

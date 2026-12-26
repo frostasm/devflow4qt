@@ -1,10 +1,11 @@
 """Projects, stand-ins for Qt and runs of CMake for the tests."""
 
 import os
+import re
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 import pytest
 
@@ -61,6 +62,26 @@ foreach(module ${Qt6_FIND_COMPONENTS})
     endif()
 endforeach()
 """
+# A printed command that starts CMake, with or without changed variables.
+_CMAKE_LINE: Final = re.compile(r"(?:env .* )?\S+/cmake .*")
+
+
+class Result(NamedTuple):
+    """How a run of the tool has ended and what it has printed."""
+
+    status: int
+    out: str
+    err: str
+
+    @property
+    def last(self) -> str:
+        """The last line on standard error."""
+        return self.err.splitlines()[-1]
+
+
+def cmake_lines(text: str) -> list[str]:
+    """Return the lines of an output with which the tool has started CMake."""
+    return [line for line in text.splitlines() if _CMAKE_LINE.fullmatch(line)]
 
 
 def write_project(

@@ -15,17 +15,17 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 7. A build without presets
 
-- [ ] 7.1 The flow of the design for `dev` and `release`
-- [ ] 7.2 Scenario: First build
-- [ ] 7.3 Scenario: Nothing has changed
-- [ ] 7.4 Scenario: Changing between both ways
-- [ ] 7.5 Scenario: Error in CMakeLists.txt
-- [ ] 7.6 Scenario: Build of the tool
-- [ ] 7.7 Scenario: Option of a project
-- [ ] 7.8 Scenario: Misspelled option
-- [ ] 7.9 Scenario: Not a variable
-- [ ] 7.10 Scenario: Built without Qt 6
-- [ ] 7.11 Scenario: Build type of the project
+- [x] 7.1 The flow of the design for `dev` and `release`
+- [x] 7.2 Scenario: First build
+- [x] 7.3 Scenario: Nothing has changed
+- [x] 7.4 Scenario: Changing between both ways
+- [x] 7.5 Scenario: Error in CMakeLists.txt
+- [x] 7.6 Scenario: Build of the tool
+- [x] 7.7 Scenario: Option of a project
+- [x] 7.8 Scenario: Misspelled option
+- [x] 7.9 Scenario: Not a variable
+- [x] 7.10 Scenario: Built without Qt 6
+- [x] 7.11 Scenario: Build type of the project
 
 ## 8. Output and help
 

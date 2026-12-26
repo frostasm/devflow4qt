@@ -26,14 +26,14 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 7. A build without presets
 
-- [ ] 7.1 Scenario: Unknown command
-- [ ] 7.2 Scenario: Shortened option
-- [ ] 7.3 Scenario: Error in the code
-- [ ] 7.4 Scenario: Failed program
-- [ ] 7.5 Scenario: Option and variable
-- [ ] 7.6 Scenario: Wrong number
-- [ ] 7.7 Scenario: Copying a command
-- [ ] 7.8 Scenario: Reading through a pipe
+- [x] 7.1 Scenario: Unknown command
+- [x] 7.2 Scenario: Shortened option
+- [x] 7.3 Scenario: Error in the code
+- [x] 7.4 Scenario: Failed program
+- [x] 7.5 Scenario: Option and variable
+- [x] 7.6 Scenario: Wrong number
+- [x] 7.7 Scenario: Copying a command
+- [x] 7.8 Scenario: Reading through a pipe
 
 ## 8. Output and help
 
