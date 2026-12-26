@@ -1,0 +1,171 @@
+[project]
+name = "devflow4qt"
+version = "0.1.0"
+# One-line summary shown by package indexes.
+description = "One command line to set up, build, test, check and install Qt 6 projects that use CMake."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "devflow4qt authors" },
+]
+requires-python = ">=3.12"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/frostasm/devflow4qt"
+Issues = "https://github.com/frostasm/devflow4qt/issues"
+
+[project.scripts]
+"devflow4qt" = "devflow4qt.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "devflow4qt"
+
+[dependency-groups]
+dev = [
+    "coverage==7.17.0",
+    "mypy==2.4.0",
+    "pytest==9.2.0",
+    "prek==0.5.7",
+    "pytest-cov==7.1.0",
+    "ruff==0.17.3",
+    "ty==0.0.92",
+    "typos==1.51.1",
+]
+
+[tool.ruff]
+line-length = 88
+src = ["src", "tests"]  # first-party import roots of the src layout
+
+[tool.ruff.lint]
+# Explicit selection protects against changed defaults (ruff 0.16 changed the
+# default rule set substantially); new rules inside a selected family can still
+# appear on upgrade, so pin the ruff version.
+select = [
+  "E", "W",   # pycodestyle (PEP 8)
+  "F",        # pyflakes
+  "ANN",      # annotations on every function (also checked by the type checker)
+  "I",        # isort — import order
+  "N",        # pep8-naming
+  "UP",       # pyupgrade — modern syntax for the target version
+  "B",        # flake8-bugbear — likely bugs
+  "A",        # shadowing builtins
+  "C4",       # comprehensions
+  "C90",      # mccabe complexity
+  "SIM",      # simplifications
+  "RET",      # return consistency
+  "PIE",      # misc anti-patterns
+  "PTH",      # pathlib instead of os.path
+  "PERF",     # performance anti-patterns
+  "FURB",     # refurb — idiomatic rewrites
+  "FBT",      # boolean positional arguments
+  "BLE",      # blind except
+  "TRY",      # exception handling
+  "PL",       # pylint subset
+  "PT",       # pytest style
+  "PYI",      # typing conventions (e.g. Self instead of a class-bound TypeVar)
+  "DTZ",      # timezone-aware datetime
+  "S",        # bandit — security
+  "T20",      # print statements
+  "TID",      # tidy imports (relative imports)
+  "LOG", "G", # logging usage and formatting
+  "ASYNC",    # blocking calls in async code
+  "D",        # pydocstyle (PEP 257)
+  "RUF",      # ruff-specific, incl. RUF100 unused noqa
+  # Preview rules, enabled one by one (see `preview` below):
+  "PLW1514",  # open()/read_text() without explicit encoding
+  "FURB101",  # open().read() instead of Path.read_text()
+  "PLR1702",  # too many nested blocks
+]
+ignore = [
+  "E501",     # the formatter wraps code; long strings/comments may still exceed it
+  "D100",     # module docstrings optional
+  "D104",     # package docstrings optional
+  "D105",     # magic-method docstrings optional
+  "D107",     # __init__ docstrings optional (document the class instead)
+  "PLR0913",  # many arguments are legitimate in hardware/infra APIs; use keyword-only
+  "TRY003",   # messages with context in raise are encouraged here
+  "S603",     # subprocess with an argument list is the recommended form
+  "S607",     # executables resolved from PATH are normal for system tools
+  "PERF203",  # try/except per item is required for retries and partial-failure handling
+]
+# Preview is on only for rules selected explicitly by code above.
+preview = true
+explicit-preview-rules = true
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/*.py" = ["T201"]  # scripts print their results
+"tests/**/*.py" = ["S101", "S105", "S106", "PLR2004", "D", "FBT"]
+"**/test_*.py" = ["S101", "S105", "S106", "PLR2004", "D", "FBT"]
+"**/cli.py" = ["T201"]  # CLI modules print their real output; diagnostics still use logging
+
+[tool.ruff.format]
+quote-style = "double"
+docstring-code-format = true
+
+# pytest 9's native table; `strict = true` turns on strict markers and
+# strict xfail and rejects unknown keys.
+[tool.pytest]
+testpaths = ["tests"]
+addopts = ["-ra"]
+strict = true
+filterwarnings = ["error"]
+
+[tool.mypy]
+files = ["src", "tests", "scripts"]
+enable_error_code = ["explicit-override"]
+
+[tool.ty.src]
+# ty skips these names by default; source and test packages may use them.
+exclude = [
+  "!src/**/__pypackages__/",
+  "!src/**/dist/",
+  "!src/**/venv/",
+  "!tests/**/__pypackages__/",
+  "!tests/**/dist/",
+  "!tests/**/venv/",
+]
+
+[tool.ty.analysis]
+respect-type-ignore-comments = false
+
+[tool.typos.files]
+extend-exclude = ["uv.lock", ".git/"]
+# The hooks pass staged hidden files, so the full check reads them too.
+ignore-hidden = false
+
+[tool.typos.default]
+# Short git SHAs (7f2ba1e): typos splits them at digit/letter borders and flags the pieces.
+extend-ignore-re = ['\b[0-9a-f]*[0-9][0-9a-f]*\b']
+
+# Correct words the checker flags, one per line as `word = "word"`, each with a comment saying
+# what it means.
+[tool.typos.default.extend-words]
+
+[tool.coverage.run]
+branch = true
+source_pkgs = ["devflow4qt"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true

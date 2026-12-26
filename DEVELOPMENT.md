@@ -1,0 +1,263 @@
+# Development
+
+## Prerequisites
+
+Linux x86_64, git and uv 0.11.16 or newer are required. uv installs Python 3.12 when missing.
+Every other development tool, including prek 0.5.7, comes from the pinned dev dependency group.
+
+## Toolset
+
+All tools are pinned in the `dev` dependency group of `pyproject.toml` and run through
+`uv run --locked <tool>`; nothing is installed globally except uv and git.
+
+| Tool | Purpose | Configuration |
+|------|---------|---------------|
+| uv | environment, `uv.lock`, builds (`uv build`, backend `uv_build`) | `pyproject.toml`, `.python-version` |
+| ruff | linting and formatting | `[tool.ruff]` |
+| typos | spelling in code, comments, docstrings and documentation | `[tool.typos]` |
+| ty | type checking | `[tool.ty]` |
+| mypy (`--strict`) | second, strict type checker | `[tool.mypy]` |
+| pytest, pytest-cov, coverage | tests and branch coverage (threshold 90%) | `[tool.pytest]`, `[tool.coverage.*]` |
+| prek | commit hooks (Ruff lint fixes and formatting, typos on staged files) | `.pre-commit-config.yaml` |
+| `scripts/check.py` | the one full check used by people, agents and CI | |
+| `scripts/check` | executable wrapper that runs `scripts/check.py` | |
+| `scripts/check_release_tag.py` | validates a release tag against the version | |
+
+## Typical workflow
+
+1. `uv sync --locked`, then `uv run --locked prek install` once per checkout (see
+   [Set up a fresh checkout](#set-up-a-fresh-checkout) for when to skip it).
+2. Change behavior together with its tests; a bug fix comes with a test that reproduces the
+   bug.
+3. Run `uv run --locked pytest -k <name>` while working.
+4. Stage the change and run `uv run --locked prek run`; review and stage what the hooks fixed.
+5. Run `uv run --locked scripts/check.py`; it must pass before a change is done.
+6. Commit (see [Commits](#commits)).
+7. To release, follow [Releasing](#releasing).
+
+## Project structure
+
+- `src/devflow4qt/`: the typed package, its `__version__` and `py.typed`.
+- `src/devflow4qt/cli.py` and `__main__.py`: argparse command `devflow4qt`.
+- `tests/`: version and CLI tests.
+- `scripts/check.py`: the full check, also run by the executable wrapper `scripts/check`;
+  `scripts/check_release_tag.py`: release-tag validation.
+- `pyproject.toml` and `uv.lock`: metadata, dependency pins and reproducible resolution.
+- `.pre-commit-config.yaml`: staged-file hooks.
+- `.github/workflows/ci.yml`: the CI job on GitHub Actions.
+- `AGENTS.md` and `CLAUDE.md`: short notes for coding agents that point to this guide.
+- `docs/known-issues.md`: known problems, including those found on unsupported platforms;
+  record each one there.
+
+## Set up a fresh checkout
+
+```sh
+git clone https://github.com/frostasm/devflow4qt devflow4qt
+cd devflow4qt
+uv sync --locked
+uv run --locked prek install
+```
+
+Skip `prek install` when the project is a subdirectory of another repository (use that
+repository's hooks) or when git has a global `core.hooksPath`, which prek refuses.
+The hook records the absolute path of `.venv/bin/prek`. After moving the project or deleting
+`.venv`, run `uv sync --locked` and `uv run --locked prek install` again.
+
+## Check everything
+
+```sh
+uv run --locked scripts/check.py
+```
+
+People, agents and CI use this command. `./scripts/check` is an equivalent wrapper for
+tools that expect an executable at that path; it runs the same command from the project root
+with the same arguments and exit code. The check runs locked sync, Ruff lint without fixes,
+Ruff format verification, typos, ty, strict mypy, tests with coverage collection, then coverage reporting.
+It changes neither source nor configuration nor `uv.lock`; ignored caches are allowed.
+Sync failure stops immediately; other independent checks continue and are summarized.
+Coverage reporting is skipped after failed tests.
+
+Each step prints `==> <label>: <command>` before it runs; the labels are `sync`, `lint`,
+`format`, `typos`, `ty`, `mypy`, `tests` and `coverage`. The last line is `All checks passed.`
+or `Failed steps: <labels>`, with the failed steps in run order. Exit codes are 0 for success,
+1 for failed checks and 2 for invalid command-line usage. uv may reject a stale lock before the
+script starts, using its own exit status. `--help` lists the accepted options. Ctrl-C stops
+the running step and every process of its process group before the check exits, within
+about 30 s; an interrupted check prints no summary line. Keep these lines, labels and exit
+codes stable: CI logs and tools that run `./scripts/check` rely on them.
+
+Ruff formats the Python code blocks of Markdown files too (```` ```python ```` fences), so the
+check reports an unformatted block in `README.md` or another document; the commit hooks format
+only `.py` and `.pyi` files and do not touch Markdown. `uv run --locked ruff format <file>` fixes
+a flagged document. To keep the project's Markdown as written, add `exclude = ["*.md"]` under
+`[tool.ruff.format]` (Ruff's linter does not read Markdown); whether to do so is decided per
+project.
+
+## Continuous integration
+
+GitHub Actions runs `.github/workflows/ci.yml` on every push and pull request, with read-only
+permissions and no secrets. The job runs on Ubuntu 24.04 with Python 3.12 and has two steps:
+
+```sh
+./scripts/check
+uv build
+```
+
+The check syncs the locked environment itself and fails on a stale `uv.lock`. The actions are
+pinned to full commit SHAs, each with its version in a comment: when updating one, change both.
+To test newer Python versions as well, add the commands of [Python versions](#python-versions).
+
+## Commits
+
+Commit messages follow Conventional Commits in English (`feat: …`, `fix: …`, `docs: …`);
+commit trailers are allowed. Update `CHANGELOG.md` for user-visible changes in the same
+commit.
+
+## Commit hooks
+
+Git hooks are managed by [prek](https://github.com/j178/prek), a pre-commit compatible hook
+runner, and configured in `.pre-commit-config.yaml`. `prek install` registers the hook in
+`.git/hooks`, so it runs on every `git commit`; `uv run --locked prek run` runs the same hooks
+on the staged files by hand. The hooks call the project's own pinned tools through uv, so they
+use the same tool versions as the full check. If this project is a subdirectory of another
+repository, skip `prek install` and rely on that repository's hooks. The hooks:
+
+- `ruff check --fix` and `ruff format` on staged Python and stub files (lint fixes before
+  formatting) rewrite the files they fix;
+- `typos` on staged text files only reports misspellings and never rewrites a file, so fix them
+  yourself or add the word to the exceptions described in [Spell checking](#spell-checking).
+
+1. Before committing, stage the intended files and run `uv run --locked prek run`.
+   Review fixes with `git diff`, stage them with `git add` (`git add -p` for part of a file),
+   check what will be committed with `git diff --cached`, then commit.
+2. If a commit fails because hooks changed files, review and stage the fixes, then commit again.
+3. If hooks report errors they cannot fix (including typos), fix the file yourself and stage it
+   before retrying; do not retry an unchanged commit.
+4. If autofixes conflict with unstaged changes in the same files, prek restores the original
+   index and working tree and rejects the commit. Reconcile this case manually: set the
+   unstaged changes aside with `git stash push --keep-index -- <files>`, run
+   `uv run --locked prek run`, review and stage fixes, commit, then `git stash pop` and resolve
+   conflicts. Review the resulting diff before continuing.
+
+Never bypass hooks with `--no-verify`.
+
+## Tests and coverage
+
+```sh
+uv run --locked pytest
+uv run --locked pytest -k version
+uv run --locked pytest --cov
+```
+
+Plain pytest runs no coverage measurement or threshold check. `pytest --cov` collects and
+reports coverage and fails below the configured threshold. The full check separates collection
+(`pytest --cov --cov-report= --cov-fail-under=0`) from `coverage report`.
+
+`[tool.coverage.run]` enables branch measurement and `source_pkgs = ["devflow4qt"]`.
+Only package code counts; tests and scripts do not. Modules that no test imports show as 0%.
+When renaming the package, update `source_pkgs`. `[tool.coverage.report] fail_under = 90`
+is the initial threshold: change it deliberately, record why, and obtain the owner's consent
+before lowering it.
+
+## Spell checking
+
+```sh
+uv run --locked typos
+```
+
+typos reports misspellings in identifiers, comments, docstrings and documentation, and is part of
+the full check. It only reports; do not run it with `--write-changes` unless you review the diff.
+It also runs as a commit hook on staged text files (see [Commit hooks](#commit-hooks)), with
+`--force-exclude`, so the exclusions below apply to staged files as well.
+
+Manage exceptions in `[tool.typos]` of `pyproject.toml`; the hook and the full check read the
+same configuration:
+
+- A correct word that is flagged (a name, a domain term, an abbreviation): add it under
+  `[tool.typos.default.extend-words]` as `word = "word"`, with a comment saying what it means.
+  This accepts the word everywhere in the project.
+- A pattern to skip (for example a token format or an identifier prefix): add a regular
+  expression to `extend-ignore-re` under `[tool.typos.default]`, with a comment saying what it
+  matches. The default entry there skips short git SHAs such as `7f2ba1e`.
+- A file or directory to skip: add it to `extend-exclude` under `[tool.typos.files]`; `uv.lock`
+  is excluded already.
+
+After changing an exception, run `uv run --locked typos` to confirm it takes effect. Prefer the
+narrowest exception: a single word or a specific pattern rather than a whole file.
+Never accept a misspelling to silence typos: fix the text. Add an exception in the same commit
+as the word that needs it.
+
+## Code style
+
+- Typed code that passes ty and `mypy --strict`; Google-style docstrings on public API.
+- Absolute imports; `pathlib` for paths; `logging` for diagnostics, `print` only for CLI output.
+- Suppress a checker finding only on one line, with the rule code and a reason (see
+  [Type checking](#type-checking)).
+
+## Type checking
+
+```sh
+uv run --locked ty check
+uv run --locked mypy --strict
+```
+
+Use `@override` when overriding a base method; mypy enables `explicit-override`.
+Each checker uses its own suppression syntax, with a rule code and a reason on the same line:
+`# ty: ignore[invalid-assignment]  # reason` or `# type: ignore[assignment]  # reason`.
+ty does not honor mypy's comments. Fix the code before suppressing a finding.
+
+## Dependencies and the lock file
+
+Use `uv add <dependency>` or `uv add --dev <tool>`. Commit `pyproject.toml` and `uv.lock`
+together. The check uses `--locked` and never repairs a stale lock; run `uv lock` intentionally
+when editing dependency configuration. To update a selected resolution, use
+`uv lock --upgrade-package <dependency>`.
+
+Quality tools have exact pins: `uv lock --upgrade` leaves those versions unchanged.
+Upgrade a tool with `uv add --dev <tool>==<version>`, then run the full check.
+
+## Building
+
+```sh
+uv build
+```
+
+Artifacts go in `dist/`. uv builds the sdist and then its wheel from that sdist, without
+relying on `.git` metadata. Wheels have no development-tool dependencies.
+Publishing to PyPI is outside this project's current scope.
+
+## Releasing
+
+For the first release, replace `Unreleased` in the sole `## [0.1.0] - Unreleased` changelog
+heading with the release date; keep version `0.1.0`. After that release, add a new
+`## [Unreleased]` section above it for subsequent changes.
+
+For later releases, run `uv version --bump patch` (or `minor` or `major`), which updates both
+`pyproject.toml` and `uv.lock`, and rename the open changelog section to `## [X.Y.Z] - date`.
+Then run the full check and commit the release changes. Tag that commit, validate the tag,
+build, and push the branch with that one tag:
+
+```sh
+tag=vX.Y.Z
+git tag -a "$tag" -m "Release $tag" &&
+  uv run --locked scripts/check_release_tag.py "$tag" &&
+  uv build &&
+  git push --no-follow-tags origin main "refs/tags/$tag"
+```
+
+Each command runs only if the previous one succeeded. Naming the tag with `--no-follow-tags`
+pushes no other tag, such as one left by an earlier failed attempt, even with `push.followTags`
+set. The push needs the remote `origin`; add it once with `git remote add origin <repository-url>`.
+
+Tag validation requires exactly one `v*` tag at HEAD when no argument is supplied; alternatively
+pass the explicit tag. The tag must be stable `vX.Y.Z`, point at HEAD and match the static
+version in committed `pyproject.toml`; both its index and working-tree copies must match HEAD.
+Exit codes are 0 for a match, 1 for a failed check and 2 for usage or unavailable git/repository.
+The script needs the project to be the root of its own git repository.
+Build from that same commit. Publishing remains a separate future workflow.
+
+## Python versions
+
+The package supports Python >=3.12; `.python-version` pins development to 3.12 so tests exercise
+the minimum version. Optional manual runs on newer versions can use
+`uv run --locked --isolated --python 3.13 pytest`, which leaves `.venv` on 3.12.

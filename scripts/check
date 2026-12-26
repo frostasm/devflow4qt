@@ -1,0 +1,4 @@
+#!/bin/sh
+# Executable entry point for tools that expect ./scripts/check; the check itself is scripts/check.py.
+cd "$(dirname "$0")/.." || exit
+exec uv run --locked scripts/check.py "$@"
