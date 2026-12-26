@@ -71,6 +71,7 @@ def run_checks(root: Path) -> int:
         ("format", [python, "-m", "ruff", "format", "--check", "."]),
         # typos is a native executable installed next to the interpreter.
         ("typos", [str(Path(python).parent / "typos")]),
+        ("scenarios", [python, "scripts/check_scenarios.py"]),
         ("ty", [python, "-m", "ty", "check"]),
         ("mypy", [python, "-m", "mypy", "--strict"]),
         (

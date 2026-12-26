@@ -49,7 +49,8 @@ question and the parts `tools` and `hooks`, and one for each of the parts `qt`, 
 3. Write `design.md` and have it reviewed in the same way. OpenSpec asks for a design before the tasks, so when there is nothing to
    decide, `design.md` says this in one sentence.
 4. Write `tasks.md`, with a task for every scenario, and have it reviewed too.
-5. Implement it. The tests for the scenarios come first, and each has to fail before its code is there.
+5. Implement it. The tests for the scenarios come first, each with the mark `scenario` that names it, and each has to fail before its code
+   is there. `scripts/check_scenarios.py --change <NNNN-name>` says which scenario has no test.
 6. Where several parameters act on each other, let PICT choose combinations, and keep the useful ones as tests.
 7. Break the new code on purpose and see whether a test notices: first by a program, Cosmic Ray, then by an agent that adds what no
    program changes, such as a wrong message. What no test notices gets a test.

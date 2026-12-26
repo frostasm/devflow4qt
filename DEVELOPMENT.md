@@ -24,6 +24,7 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 | `scripts/check` | executable wrapper that runs `scripts/check.py` | |
 | `scripts/check_commit.py` | texts, messages and secrets, for the commit hooks | |
 | `scripts/private_text.py` | text from private lists, for the commit hooks | [Private text](#private-text) |
+| `scripts/check_scenarios.py` | every scenario of the requirements has a test, a step of the full check | [Tests and coverage](#tests-and-coverage) |
 | `scripts/check_release_tag.py` | validates a release tag against the version | |
 
 ## Typical workflow
@@ -47,6 +48,7 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 - `scripts/check.py`: the full check, also run by the executable wrapper `scripts/check`;
   `scripts/check_commit.py`: the checks of the commit hooks for texts, messages and secrets;
   `scripts/private_text.py`: the check of the commit hooks for text from private lists;
+  `scripts/check_scenarios.py`: the comparison of the scenarios with the tests;
   `scripts/check_release_tag.py`: release-tag validation.
 - `pyproject.toml` and `uv.lock`: metadata, dependency pins and reproducible resolution.
 - `.pre-commit-config.yaml`: the hooks for commits and pushes.
@@ -84,7 +86,7 @@ uv run --locked scripts/check.py
 People, agents and CI use this command. `./scripts/check` is an equivalent wrapper for
 tools that expect an executable at that path; it runs the same command from the project root
 with the same arguments and exit code. The check runs locked sync, Ruff lint without fixes,
-Ruff format verification, typos, ty, strict mypy, tests with coverage collection, then coverage reporting.
+Ruff format verification, typos, the comparison of the scenarios with the tests, ty, strict mypy, tests with coverage collection, then coverage reporting.
 It changes neither source nor configuration nor `uv.lock`; ignored caches are allowed.
 Sync failure stops immediately; other independent checks continue and are summarized.
 Coverage reporting is skipped after failed tests.
@@ -247,6 +249,14 @@ Only package code counts; tests and scripts do not. Modules that no test imports
 When renaming the package, update `source_pkgs`. `[tool.coverage.report] fail_under = 95`
 is the threshold that the owner has chosen: change it deliberately, record why, and obtain the
 owner's consent before lowering it.
+
+A test that shows a scenario of the [requirements](openspec/README.md) names it. The full check fails when a scenario in
+force has no test, or when a mark names none:
+
+```python
+@pytest.mark.scenario("build", "First build")
+def test_first_build() -> None: ...
+```
 
 ## Spell checking
 

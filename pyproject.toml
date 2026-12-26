@@ -131,6 +131,9 @@ testpaths = ["tests"]
 addopts = ["-ra"]
 strict = true
 filterwarnings = ["error"]
+markers = [
+  "scenario(capability, name): the scenario of the requirements that this test shows",
+]
 
 [tool.mypy]
 files = ["src", "tests", "scripts"]
