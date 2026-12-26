@@ -13,6 +13,7 @@ commands use it, and `CHANGELOG.md` names that release.
 
 | What | From where | By hand |
 |---|---|---|
+| the folder of the project | the current folder or one above it, up to the one with `.git`, whose `CMakeLists.txt` calls `project()`. When there are several, the user has to name one | `--project` |
 | version and modules of Qt | what the project asks of CMake ([adr-0005](decisions/0005-cmake-tells-which-qt-a-project-needs.md)) | `--qt-version`, `--qt-modules`, `--qt-path` |
 | programs and libraries, and which of them have a rule for the installation | the file API of CMake. An older CMake, which a project can name, does not list libraries that consist only of headers: 3.28.3 does not, 4.4.5 does | the name of the program for `run` |
 | tests and their labels | CTest: the tests that are registered in the build folder. Some, such as those of `gtest_discover_tests()`, are known only after the build | names and labels for `test` |
@@ -123,7 +124,6 @@ those of [adr-0002](decisions/0002-four-exit-statuses.md).
 
 These points are decided with the requirements of the commands:
 
-- How the tool finds the root of a project from a subfolder, also when an example in it is a project of its own.
 - Where `check` reads the C++ standard of a library, and how it tries the library from another project.
 - What the tool does with a preset whose generator has several configurations in one folder.
 - What the output and the exit status are when a test is named that CTest knows only after the build, or not at all.
