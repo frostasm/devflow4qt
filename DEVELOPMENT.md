@@ -125,6 +125,20 @@ The check syncs the locked environment itself and fails on a stale `uv.lock`. Th
 pinned to full commit SHAs, each with its version in a comment: when updating one, change both.
 To test newer Python versions as well, add the commands of [Python versions](#python-versions).
 
+## Branches
+
+`main` is the only branch that stays, and the full check passes on each of its merges. Its history is never rewritten.
+
+1. A task gets a branch from `main`, named after its type and its [change](openspec/README.md): `feat/0001-add-cli`. A small correction has no
+   number: `fix/<name>`. A branch starts from another one only when the task cannot do without it.
+2. Before the merge, rebase the branch onto `main`, run the full check, and have it reviewed. A branch that was pushed already is
+   replaced with `git push --force-with-lease`.
+3. Merge with `git merge --no-ff` and without squashing: the commits say who wrote and who reviewed a change. Then remove the branch with
+   `git branch -d`.
+4. A release is a tag on `main` (see [Releasing](#releasing)). There are no branches for releases.
+
+The maintainers need no pull request for this. Everybody else is welcome to open one.
+
 ## Commits
 
 Commit messages follow Conventional Commits in English (`feat: …`, `fix: …`, `docs: …`);
