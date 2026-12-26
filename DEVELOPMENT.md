@@ -147,7 +147,8 @@ repository, skip `prek install` and rely on that repository's hooks. The hooks:
   that it has found, and a comment such as `gitleaks:allow` does not switch it off;
 - text from your own [private lists](#private-text) is refused in files, file names and messages;
 - English only: Cyrillic letters in files, file names and messages are refused;
-- the message of a commit follows Conventional Commits (see [Commits](#commits));
+- the message of a commit follows Conventional Commits, and its trailers have the form that
+  [AGENTS.md](AGENTS.md#commit-trailers) describes (see [Commits](#commits));
 - the syntax of YAML, TOML and JSON, conflict markers and files above 500 KiB are reported,
   spaces at the end of lines and the end of files are corrected. Two spaces at the end of a line
   of Markdown stay, because they are a line break;

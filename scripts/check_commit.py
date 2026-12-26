@@ -36,6 +36,31 @@ SUBJECT: Final = re.compile(
     r'|(?:Revert|Reapply) "'
     r"|(?:fixup|squash|amend)! \S"
 )
+# Git joins such a commit to another one, whose message stays.
+JOINED: Final = re.compile(r"(?:fixup|squash|amend)! ")
+# The trailers of AGENTS.md, and two that Git itself knows, all in small letters.
+TRAILER: Final = re.compile(r"(?P<key>[a-z][a-z-]*-by):(?P<value>.*)", re.IGNORECASE)
+AGENT_FORM: Final = "<tool>[:<model>[:<effort>]]"
+AGENT: Final = re.compile(r"[\w.-]+(?::[\w./@-]+(?::[\w-]+)?)?")
+PERSON_FORM: Final = "<name> <email>"
+PERSON: Final = re.compile(r"[^<>]*[^<>\s] <[^<>@\s]+@[^<>@\s]+>")
+GENERATED_BY: Final = "generated-by"
+TRAILERS: Final = {
+    GENERATED_BY: (AGENT, AGENT_FORM),
+    "ai-reviewed-by": (AGENT, AGENT_FORM),
+    "reviewed-by": (PERSON, PERSON_FORM),
+    "co-authored-by": (PERSON, PERSON_FORM),
+    "signed-off-by": (PERSON, PERSON_FORM),
+}
+# The addresses that coding agents write for themselves as a person.
+AGENT_ADDRESS: Final = re.compile(r"@(?:anthropic|openai)\.com>", re.IGNORECASE)
+# Coding agents set one of these for the commands that they start.
+AGENT_VARIABLES: Final = (
+    "CLAUDECODE",
+    "CODEX_THREAD_ID",
+    "OPENCODE_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+)
 # `git commit --verbose` puts the changes below this line.
 SCISSORS: Final = "# ------------------------ >8 ------------------------"
 # Git sets this editor for its hooks when it opens none.
@@ -64,6 +89,36 @@ def clean_message(text: str, *, edited: bool) -> str:
             lines = lines[: lines.index(SCISSORS)]
         lines = [line for line in lines if not line.startswith("#")]
     return "\n".join(lines).strip("\n")
+
+
+def find_trailer_problems(message: str, *, by_agent: bool) -> Iterator[str]:
+    """Yield what is wrong with the trailers of a message.
+
+    Args:
+        message: The message as Git is going to store it.
+        by_agent: Whether an AI agent makes the commit, which has to name itself then.
+    """
+    lines = message.splitlines()
+    last_paragraph = max(
+        (n for n, x in enumerate(lines, 1) if not x.strip()), default=0
+    )
+    keys: set[str] = set()
+    for number, line in enumerate(lines, start=1):
+        match = TRAILER.fullmatch(line)
+        if not match:
+            continue
+        key, value = match["key"].lower(), match["value"].strip()
+        keys.add(key)
+        if key not in TRAILERS:
+            yield f"message:{number}: unknown trailer; known are {', '.join(TRAILERS)}"
+        elif AGENT_ADDRESS.search(value):
+            yield f"message:{number}: an AI agent stands in `Generated-by`"
+        elif not TRAILERS[key][0].fullmatch(value):
+            yield f"message:{number}: not `{TRAILERS[key][1]}`"
+        elif number < last_paragraph:
+            yield f"message:{number}: a trailer stands in the last paragraph"
+    if by_agent and GENERATED_BY not in keys and not JOINED.match(message):
+        yield f"message: a commit by an AI agent needs `Generated-by: {AGENT_FORM}`"
 
 
 def has_secrets(content: bytes, *options: str) -> bool:
@@ -106,6 +161,8 @@ def check_message(path: Path) -> bool:
         problems.append(
             "message:1: not a subject such as `fix: ...` or `feat(cli): ...`"
         )
+    by_agent = any(name in os.environ for name in AGENT_VARIABLES)
+    problems += find_trailer_problems(message, by_agent=by_agent)
     print("\n".join(problems))
     return not has_secrets(message.encode()) and not problems
 

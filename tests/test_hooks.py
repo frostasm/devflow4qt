@@ -28,7 +28,11 @@ MESSAGE = "chore: try the hooks"
 FULL_CHECK = "scripts/check.py"
 # Variables of the caller that change what git or a hook does. Git sets some for its hooks, and
 # the tests also run in one.
-FOREIGN = ("GIT_", "PREK_", "BETTERLEAKS_", "SKIP", "XDG_CONFIG_HOME")
+FOREIGN = (
+    *("GIT_", "PREK_", "BETTERLEAKS_", "SKIP", "XDG_CONFIG_HOME"),
+    # Coding agents set these, and then the hook asks for their trailer.
+    *("CLAUDECODE", "CODEX_", "OPENCODE_", "ANTIGRAVITY_"),
+)
 
 
 def run(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -156,6 +160,8 @@ def test_commit(repository: Path) -> None:
     assert "hook id: text" in refused(repository, "commit", "-m", MESSAGE)
     stage(repository, "a.md", f"{HOME}/user\n")
     assert "hook id: message" in refused(repository, "commit", "-m", "No type")
+    output = refused(repository, "commit", "-m", MESSAGE, "-m", "Generated-by: A B")
+    assert "message:3: not `<tool>" in output
     git(repository, "commit", "-m", MESSAGE)
     assert git(repository, "status", "--porcelain") == ""
 

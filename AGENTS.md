@@ -28,7 +28,8 @@ Notes for coding agents working on `devflow4qt`. `CLAUDE.md` imports this file.
 
 Trailers stand in the last paragraph of the commit message. An AI agent is named as
 `<tool>[:<model>[:<effort>]]`, for example `claude-code:claude-opus-5-6:high`. Leave out a part that
-you do not know together with the parts after it; never guess.
+you do not know together with the parts after it; never guess. The hook for messages checks the form of
+the trailers, and asks an agent for `Generated-by` when it knows it by a variable of the environment.
 
 - `Generated-by: <agent>` stands in every commit that an AI agent creates. Commits that a person
   writes carry none.
