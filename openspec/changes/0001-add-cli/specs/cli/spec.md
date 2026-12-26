@@ -99,18 +99,28 @@ error.
 - **THEN** the notice is on the screen and not in the file
 
 ### Requirement: Details of a run
-Every command SHALL accept `--verbose`. It SHALL add to standard error what the tool has found out and why it decided so: the project, the
-preset, the Qt, the version and the path of each program, the variables that the tool sets or removes for it, and its exit status and
-duration. Other variables of the environment SHALL NOT be shown, because they can be secrets.
+Every command SHALL accept `--verbose`. It SHALL add to standard error, as far as the command uses and knows them, the project, the preset,
+the Qt, and the path and version of each program, and say where each choice comes from. When a program that the tool has started itself
+ends, its status and duration SHALL follow. The details SHALL NOT show variables of the environment, which can be secrets; the printed
+commands name those that the tool changes.
 
-#### Scenario: Reason for a choice
-- **WHEN** `devflow4qt build --verbose` runs in a project
-- **THEN** standard error names the folder of the project, the Qt, the path and the version of CMake and Ninja, and how long each program ran
-- **AND** standard output and the exit status are the same as without `--verbose`
+#### Scenario: Origin of a choice
+- **WHEN** `devflow4qt build --verbose` runs in a project whose `uv.lock` fixes `cmake==4.4.4` for the group `dev`, and in one that names no version
+- **THEN** standard error says that CMake 4.4.4 comes from `uv.lock` in the first run, and that CMake comes from the tool in the second
+- **AND** it names the folder of the project, the Qt, and the preset or that there is none
+
+#### Scenario: Status and duration
+- **WHEN** a build step waits two seconds and then fails, and `devflow4qt build --verbose` runs
+- **THEN** standard error says that the build with CMake ended with a status other than 0 after two seconds or more
+- **AND** the last line still begins with `devflow4qt:`, no detail is on standard output, and the exit status is 1
+
+#### Scenario: Details of a dry run
+- **WHEN** `devflow4qt build --dry-run --verbose` runs on a computer without Qt and without the programs of the tool
+- **THEN** standard error says which details only a real run can find out, and invents no path, status or duration
 
 #### Scenario: Secret in the environment
-- **WHEN** a variable that the tool does not touch holds a token, and `devflow4qt build --verbose --log-file build.log` runs
-- **THEN** neither the screen nor the file holds this token
+- **WHEN** a variable of the caller holds a token that no program of the build prints, and `devflow4qt build --verbose` runs
+- **THEN** the details are shown, and neither standard output nor standard error holds the token
 
 ### Requirement: Log file
 Every command SHALL accept `--log-file FILE`. It SHALL add to the end of FILE the time, the version of the tool, the arguments, the details of
@@ -167,7 +177,7 @@ changes the meaning of a command that somebody has written down.
 When the tool ends with a status other than 0 for a reason that it knows, the last line on standard error SHALL begin with `devflow4qt:`,
 say what is wrong, and name the command or the change that helps. For a failure of a program that it has started, the line SHALL name
 this program, whose own message, if it has one, stands above. An expected failure SHALL NOT show a Python traceback. A command that ends with the status
-of a program of the project, as `run` does, SHALL add no line of its own.
+of a program of the project, as `run` does, SHALL add no such line.
 
 #### Scenario: Failed program
 - **WHEN** a source file does not compile, and `devflow4qt build` runs
