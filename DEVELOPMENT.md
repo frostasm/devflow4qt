@@ -18,6 +18,8 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 | ty | type checking | `[tool.ty]` |
 | mypy (`--strict`) | second, strict type checker | `[tool.mypy]` |
 | pytest, pytest-cov, coverage | tests and branch coverage (threshold 95%) | `[tool.pytest]`, `[tool.coverage.*]` |
+| pytest-xdist | tests at the same time: `uv run --locked pytest -n 4` | |
+| Hypothesis | the search for mutations that no test notices expects it; no test uses it yet | |
 | prek | hooks for commits, their messages and pushes | `.pre-commit-config.yaml` |
 | betterleaks | scan for secrets, as a commit hook and in CI | |
 | `scripts/check.py` | the one full check used by people, agents and CI | |
