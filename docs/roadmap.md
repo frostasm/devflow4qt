@@ -12,8 +12,8 @@
 
 The order of the work. A change gets its number when it begins, because smaller ones can come in between:
 
-- 0.1.0: `add-cli`, `build`, then the CI on GitHub, `test`, `run`, `format`, and `check` with `hook`. The CI builds sample projects on Linux and
-  runs independent groups of checks and tests at the same time, so that a result comes sooner.
+- 0.1.0: `add-cli`, `build`, `test`, `run`, `format`, and `check` with `hook`. The CI builds sample projects on Linux from `build` on, in groups that run
+  at the same time.
 - 0.2.0: `doctor`, then `setup` with the parts `tools` and `hooks`.
 - 0.3.0 to 0.5.0: `setup qt`, `setup system`, `install`, `setup vscode`.
 
