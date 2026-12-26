@@ -29,13 +29,13 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 8. Output and help
 
-- [ ] 8.1 Short and full output, the help with its examples
-- [ ] 8.2 Scenario: Short in a pipe
-- [ ] 8.3 Scenario: Output of a build step
-- [ ] 8.4 Scenario: Error in a pipe
-- [ ] 8.5 Scenario: Everything in a pipe
-- [ ] 8.6 Scenario: Progress in a terminal
-- [ ] 8.7 Scenario: Another build program
+- [x] 8.1 Short and full output, the help with its examples
+- [x] 8.2 Scenario: Short in a pipe
+- [x] 8.3 Scenario: Output of a build step
+- [x] 8.4 Scenario: Error in a pipe
+- [x] 8.5 Scenario: Everything in a pipe
+- [x] 8.6 Scenario: Progress in a terminal
+- [x] 8.7 Scenario: Another build program
 
 ## 10. Presets
 

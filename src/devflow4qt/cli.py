@@ -4,7 +4,9 @@ import argparse
 import contextlib
 import difflib
 import itertools
+import platform
 import sys
+import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from importlib.metadata import metadata, version
 from pathlib import Path
@@ -24,6 +26,29 @@ from devflow4qt.process import stop_by_signals, stop_if_asked
 from devflow4qt.project import find_project
 
 DISTRIBUTION: Final = "devflow4qt"
+# The system that the tool was tested on, as `platform` names it.
+_TESTED_SYSTEM: Final = ("Linux", "x86_64")
+
+# The statuses mean the same in every command (adr-0002).
+_STATUSES: Final = """\
+exit status:
+  0  done
+  1  it failed, or it was stopped
+  2  wrong arguments or settings
+  3  something is missing, such as uv; the output says how to get it
+"""
+_ABOUT: Final = """\
+It starts CMake and Ninja, which it installs with uv into
+~/.local/share/devflow4qt, or below XDG_DATA_HOME, and prints each command that
+it starts. It builds in the folder build/ of a project and removes no build
+folder."""
+_EXAMPLES: Final = f"""\
+examples, in the folder of a project or below it:
+  {COMMAND} build
+      configure the project and build it, as a Debug build in build/dev
+  {COMMAND} build --help
+      every option of build
+"""
 
 # A command gets its arguments, its project and the output; it returns the last line.
 type Handler = Callable[[argparse.Namespace, Path, Output], str]
@@ -35,9 +60,13 @@ class Own(NamedTuple):
 
     summary: str  # its line in the help of the tool
     add_arguments: Callable[[argparse.ArgumentParser], None]
+    description: str
+    examples: str
 
 
-OWN: Mapping[str, Own] = {"build": Own(build.SUMMARY, build.add_arguments)}
+OWN: Mapping[str, Own] = {
+    "build": Own(build.SUMMARY, build.add_arguments, build.DESCRIPTION, build.EXAMPLES)
+}
 
 
 class Parser(argparse.ArgumentParser):
@@ -45,7 +74,11 @@ class Parser(argparse.ArgumentParser):
 
     def __init__(self, **options: Any) -> None:  # noqa: ANN401 - passed on as it is
         """Take the options of `argparse.ArgumentParser`."""
-        super().__init__(allow_abbrev=False, **options)
+        super().__init__(
+            allow_abbrev=False,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+            **options,
+        )
         self.commands: dict[str, Parser] = {}
 
     @override
@@ -137,27 +170,39 @@ def add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--verbose",
         action="store_true",
-        help="print details and where each choice comes from (default: off)",
+        help="show all that the programs print, also into a pipe or a file "
+        "(default: off)",
     )
 
 
 def build_parser() -> Parser:
     """Return the argument parser of the tool, with one for each command.
 
-    The description is the project summary from `description` in `pyproject.toml`.
+    The description begins with the project summary from `description` in
+    `pyproject.toml`.
     """
+    summary = textwrap.fill(metadata(DISTRIBUTION).get("Summary", ""), width=79)
     parser = Parser(
-        prog=COMMAND, description=metadata(DISTRIBUTION).get("Summary") or None
+        prog=COMMAND,
+        description=f"{summary}\n\n{_ABOUT}",
+        epilog=f"{_STATUSES}\n{_EXAMPLES}",
     )
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {version(DISTRIBUTION)}"
     )
     # `parser` is the one that has the help for what the user has typed.
     parser.set_defaults(command=None, parser=parser)
-    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    commands = parser.add_subparsers(
+        dest="command", metavar="COMMAND", help="what to do (default: print this help)"
+    )
     for name in COMMANDS:
         own = OWN.get(name)
-        chosen = commands.add_parser(name, help=own.summary if own else None)
+        chosen = commands.add_parser(
+            name,
+            help=own.summary if own else None,
+            description=own.description if own else None,
+            epilog=f"{_STATUSES}\n{own.examples}" if own else None,
+        )
         if own:
             own.add_arguments(chosen)
         add_common(chosen)
@@ -220,4 +265,14 @@ def _start(command: Handler, arguments: argparse.Namespace, output: Output) -> s
     project = find_project(here, arguments.project)
     if not project.samefile(here):
         output.notice(f"project: {project}")
+    _name_untested_system(output)
     return command(arguments, project, output)
+
+
+def _name_untested_system(output: Output) -> None:
+    system, machine = platform.system(), platform.machine()
+    if (system, machine) != _TESTED_SYSTEM:
+        output.notice(
+            f"the tool was not tested on {system} on {machine}, "
+            f"only on {' on '.join(_TESTED_SYSTEM)}"
+        )

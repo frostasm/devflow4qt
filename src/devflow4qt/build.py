@@ -1,6 +1,7 @@
 """The command `build`: configure a project and build it."""
 
 import argparse
+import re
 import shlex
 import shutil
 from collections.abc import Generator, Iterable, Mapping, Sequence
@@ -19,7 +20,7 @@ from devflow4qt.folder import (
     write_record,
 )
 from devflow4qt.output import COMMAND, Output, Status, ToolError, shown
-from devflow4qt.process import Command, run
+from devflow4qt.process import Command, ask, run
 from devflow4qt.programs import find_programs
 from devflow4qt.qt import Qt, qts_of_files
 
@@ -32,12 +33,43 @@ _DEFAULT_BUILD: Final = "dev"
 _BUILD_TYPES: Final = {_DEFAULT_BUILD: "Debug", "release": "Release"}
 _DEFINE_FORM: Final = "NAME=VALUE"
 
+# The help of the command, beside its options.
+DESCRIPTION: Final = """\
+Configure a Qt 6 project with CMake and build it with Ninja.
+
+It builds the project of the current folder, or of a folder above it, in the
+folder build/NAME of the project. It configures in every run and prints each
+command that it starts, so plain CMake can work in the same folder. A build
+folder that is already there keeps its settings, also one that plain CMake has
+made. The Qt is the one that CMake finds. The first run installs CMake and
+Ninja with uv into ~/.local/share/devflow4qt, or below XDG_DATA_HOME.
+
+Into a pipe or a file, CMake and Ninja are asked to leave out progress and
+status messages; warnings, errors and the output of build steps stay. After a
+build, the last line on standard error names the folder, build type and Qt."""
+EXAMPLES: Final = f"""\
+examples, in the folder of a project or below it:
+  {COMMAND} build
+      a Debug build in build/dev
+  {COMMAND} build --preset release -j 4
+      a Release build in build/release, with at most 4 jobs at the same time
+  {COMMAND} build -DBUILD_TESTING=OFF
+      set a variable of CMake; it stays in build/dev
+  {COMMAND} build --verbose >build.log 2>&1
+      save a complete run, with all that CMake and Ninja print, in build.log
+"""
+
 # The variables of CMake for the settings of a new folder.
 _GENERATOR: Final = "CMAKE_GENERATOR"
 _BUILD_PROGRAM: Final = "CMAKE_MAKE_PROGRAM"
 _BUILD_TYPE: Final = "CMAKE_BUILD_TYPE"
 _RUN_PATH: Final = "CMAKE_INSTALL_RPATH_USE_LINK_PATH"
 _NINJA_GENERATOR: Final = "Ninja"
+
+# What lets CMake and Ninja print less when nobody watches.
+_LOG_LEVEL: Final = "--log-level=NOTICE"
+_QUIET: Final = ("--", "--quiet")
+_QUIET_NINJA: Final = (1, 11)  # the first version that has --quiet
 
 
 @dataclass(frozen=True)
@@ -89,8 +121,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "--preset",
         metavar="NAME",
         default=_DEFAULT_BUILD,
-        help=f"the build to make, one of {', '.join(_BUILD_TYPES)} "
-        "(default: %(default)s)",
+        help="the build to make: "
+        + " or ".join(f"{name} (a {kind} build)" for name, kind in _BUILD_TYPES.items())
+        + " (default: %(default)s)",
     )
     parser.add_argument(
         "-D",
@@ -127,6 +160,8 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
     with locked(folder, output) as lock:
         found = _look_into(folder)
         options = _configure_options(chosen, found, arguments.defines, ninja)
+        if output.short:
+            options.append(_LOG_LEVEL)
         with _kept_new(folder, found, project, arguments.defines):
             request_model(folder)
             if run(Command((cmake, *options), project), output, lock=lock):
@@ -135,6 +170,8 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
         qt = next(iter(qts_of_files(model.files)), None)
         write_record(folder, Record(project, accepted=True, qt=qt))
         options = _build_options(chosen, arguments.jobs)
+        if output.short and _can_be_quiet(folder, model, project):
+            options += _QUIET
         if run(Command((cmake, *options), project), output, lock=lock):
             raise _failure("building", chosen)
     return _success(chosen, model, qt)
@@ -229,6 +266,17 @@ def _settings(
 def _build_options(chosen: _Build, jobs: int | None) -> list[str]:
     options = ["--build", str(chosen.place)]
     return options if jobs is None else [*options, "-j", str(jobs)]
+
+
+def _can_be_quiet(folder: Path, model: Model, project: Path) -> bool:
+    """Whether the build program of a folder is a Ninja that has `--quiet`."""
+    program = read_cache(folder).get(_BUILD_PROGRAM)
+    if model.generator != _NINJA_GENERATOR or program is None:
+        return False
+    answer = ask(Command((program, "--version"), project))
+    # Its version begins with two numbers, and can go on with letters.
+    numbers = re.findall(r"\d+", answer.stdout)[:2]
+    return tuple(map(int, numbers)) >= _QUIET_NINJA
 
 
 @contextmanager

@@ -188,7 +188,8 @@ After a failure this comes before the question why, because the message of CMake
   warn about C flags in a project without C, as it would for `-DCMAKE_C_FLAGS`. It also gets `CC=gcc CXX=g++` when both are on the computer and the caller has set neither.
 - A finding of the sanitizer for undefined behavior does not end the program. That stays the default, because the requirements ask for a report; `test` decides how a finding fails a test.
 
-The build is `cmake --build FOLDER [-j N]`, with the variables of the preset. Under the same condition as `--log-level`, `-- --quiet` is added when the generator is Ninja and `ninja --version` says 1.11 or newer. A dry run cannot know the generator of a preset in a new folder; it leaves `-- --quiet` out and
+The build is `cmake --build FOLDER [-j N]`, with the variables of the preset. Under the same condition as `--log-level`, `-- --quiet` is added when the generator is Ninja and `ninja --version` says 1.11 or newer. The Ninja that is asked is the one
+that the cache of the folder names, which can be older than that of the tool. A dry run cannot know the generator of a preset in a new folder; it leaves `-- --quiet` out and
 says so.
 
 ### 8. Why configuring failed

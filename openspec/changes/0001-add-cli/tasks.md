@@ -37,11 +37,11 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 8. Output and help
 
-- [ ] 8.1 Short and full output, the help with its examples
-- [ ] 8.2 Scenario: Overview
-- [ ] 8.3 Scenario: Nothing is left out
-- [ ] 8.4 Scenario: Notice
-- [ ] 8.5 Scenario: Linux on arm64
+- [x] 8.1 Short and full output, the help with its examples
+- [x] 8.2 Scenario: Overview
+- [x] 8.3 Scenario: Nothing is left out
+- [x] 8.4 Scenario: Notice
+- [x] 8.5 Scenario: Linux on arm64
 
 ## 9. Projects, programs and the environment
 
