@@ -34,9 +34,20 @@ repos:
         language: system
         types: []
         pass_filenames: false
+      # The lists are on the computer of the developer; without them both hooks pass.
+      - id: private-text
+        name: no text from the private lists
+        entry: uv run --locked scripts/private_text.py
+        language: system
+        types: []
       - id: message
         name: message of the commit
         entry: uv run --locked scripts/check_commit.py message
+        language: system
+        stages: [commit-msg]
+      - id: private-text-message
+        name: no text from the private lists in the message
+        entry: uv run --locked scripts/private_text.py --message
         language: system
         stages: [commit-msg]
   - repo: builtin

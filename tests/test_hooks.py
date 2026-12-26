@@ -19,6 +19,7 @@ PROJECT_FILES = (
     "README.md",
     "pyproject.toml",
     "scripts/check_commit.py",
+    "scripts/private_text.py",
     "uv.lock",
 )
 PREK = str(Path(sys.executable).parent / "prek")
@@ -142,6 +143,29 @@ def test_commit(repository: Path) -> None:
     assert "hook id: message" in refused(repository, "commit", "-m", "No type")
     git(repository, "commit", "-m", MESSAGE)
     assert git(repository, "status", "--porcelain") == ""
+
+
+def test_private_text(repository: Path) -> None:
+    private_list = repository / ".git/info/private-denylist"
+    private_list.write_text("boojum\n", encoding="utf-8")
+    try:
+        stage(repository, "a.md", "The Boojum.\n")
+        output = refused(repository, "commit", "-m", MESSAGE)
+        assert "hook id: private-text\n" in output
+        assert "a.md:1: private text (repository list, line 1)" in output
+        stage(repository, "a.md", "x\n")
+        output = refused(repository, "commit", "-m", f"{MESSAGE} of a boojum")
+        assert "hook id: private-text-message\n" in output
+        git(repository, "commit", "-m", MESSAGE)
+
+        worktree = repository.parent / "worktree"
+        git(repository, "worktree", "add", "--quiet", "--detach", str(worktree))
+        stage(worktree, "boojum.md", "x\n")
+        output = refused(worktree, "commit", "-m", MESSAGE)
+        assert "boojum.md: private text in the name" in output
+        git(repository, "worktree", "remove", "--force", str(worktree))
+    finally:
+        private_list.unlink()
 
 
 def test_commit_with_an_editor_in_another_language(repository: Path) -> None:

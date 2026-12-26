@@ -23,6 +23,7 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 | `scripts/check.py` | the one full check used by people, agents and CI | |
 | `scripts/check` | executable wrapper that runs `scripts/check.py` | |
 | `scripts/check_commit.py` | texts, messages and secrets, for the commit hooks | |
+| `scripts/private_text.py` | text from private lists, for the commit hooks | [Private text](#private-text) |
 | `scripts/check_release_tag.py` | validates a release tag against the version | |
 
 ## Typical workflow
@@ -45,6 +46,7 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 - `tests/`: tests of the version, the CLI and the commit hooks.
 - `scripts/check.py`: the full check, also run by the executable wrapper `scripts/check`;
   `scripts/check_commit.py`: the checks of the commit hooks for texts, messages and secrets;
+  `scripts/private_text.py`: the check of the commit hooks for text from private lists;
   `scripts/check_release_tag.py`: release-tag validation.
 - `pyproject.toml` and `uv.lock`: metadata, dependency pins and reproducible resolution.
 - `.pre-commit-config.yaml`: the hooks for commits and pushes.
@@ -143,6 +145,7 @@ repository, skip `prek install` and rely on that repository's hooks. The hooks:
 - nothing private in files and messages: working files of agents, paths of a home folder, private
   keys and secrets are refused. In an example write `/home/user/`. betterleaks hides the value
   that it has found, and a comment such as `gitleaks:allow` does not switch it off;
+- text from your own [private lists](#private-text) is refused in files, file names and messages;
 - English only: Cyrillic letters in files, file names and messages are refused;
 - the message of a commit follows Conventional Commits (see [Commits](#commits));
 - the syntax of YAML, TOML and JSON, conflict markers and files above 500 KiB are reported,
@@ -170,6 +173,36 @@ A secret that was committed or pushed counts as known to others: replace it firs
    conflicts. Review the resulting diff before continuing.
 
 Never bypass hooks with `--no-verify`.
+
+### Private text
+
+The repository is public. Names that must not get into it, such as those of customers or of internal
+hosts, stand in lists that stay on your computer. Both lists are optional, and without them the hooks
+pass:
+
+| List | File |
+|------|------|
+| yours, for all repositories | `~/.config/block-private-text/denylist.txt` (`$XDG_CONFIG_HOME` instead of `~/.config` when it is set) |
+| for this repository and its worktrees | `.git/info/private-denylist` of the main worktree |
+
+```text
+# customers
+acme
+Big Customer
+
+# internal hosts
+re:\w+\.corp\.example\.com
+```
+
+- A line is a word or a phrase, and only whole words match: `acme` finds `Acme-API`, but not `acmes`.
+- `re:` begins a [regular expression of Python](https://docs.python.org/3/library/re.html#regular-expression-syntax),
+  which looks at one line of a file at a time.
+- `!acme` in the list of the repository switches the line `acme` of your own list off there.
+- `#` begins a comment. Case never matters.
+
+The hooks name the place and the line of the list, and not the text:
+`notes.md:12: private text (user list, line 2)`. To check all files after a change of a list, run
+`uv run --locked prek run private-text --all-files`.
 
 ## Tests and coverage
 
