@@ -50,6 +50,8 @@ dev = [
 [tool.ruff]
 line-length = 88
 src = ["src", "tests"]  # first-party import roots of the src layout
+# Reports of reviews stay as they were written; ruff also formats the code blocks of Markdown.
+extend-exclude = ["openspec/**/reviews"]
 
 [tool.ruff.lint]
 # Explicit selection protects against changed defaults (ruff 0.16 changed the
