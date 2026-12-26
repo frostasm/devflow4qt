@@ -6,7 +6,7 @@ finds out the rest by itself, uses what is there, and does without what is not.
 What the tool finds out, a user can also set by hand when calling a command, and the option wins. Only `--qt-modules` adds to
 what was found.
 
-This page is the target for version 1.0.0. The tool reads nothing of it yet. A part is binding from the release whose
+This page is the target for version 0.5.0. The tool reads nothing of it yet. A part is binding from the release whose
 commands use it, and `CHANGELOG.md` names that release.
 
 ## What the tool finds out

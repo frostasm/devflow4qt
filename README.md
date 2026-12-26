@@ -7,7 +7,8 @@ One command line to set up, build, test, check and install Qt® 6 projects that 
 One command for the daily work on a Qt project, the whole way from a fresh clone to a checked and
 installed program or library. People, CI and AI agents use the same commands. A project needs nothing
 for it but a `CMakeLists.txt` that asks for Qt 6; what else the tool uses when it is there is in
-[docs/project-interface.md](docs/project-interface.md). Planned for 1.0.0:
+[docs/project-interface.md](docs/project-interface.md). The planned commands, with their releases in
+[docs/roadmap.md](docs/roadmap.md):
 
 | Command | What it is for |
 |---|---|
