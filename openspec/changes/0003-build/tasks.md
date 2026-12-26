@@ -5,13 +5,13 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 5. Reading CMake and Qt
 
-- [ ] 5.1 Cache, log and file API
-- [ ] 5.2 A Qt, the comparison of two, `~/Qt`, what names a Qt
+- [x] 5.1 Cache, log and file API
+- [x] 5.2 A Qt, the comparison of two, `~/Qt`, what names a Qt
 
 ## 6. The build folder
 
-- [ ] 6.1 Whom it belongs to, its record, reserved places
-- [ ] 6.2 The lock
+- [x] 6.1 Whom it belongs to, its record, reserved places
+- [x] 6.2 The lock
 
 ## 7. A build without presets
 

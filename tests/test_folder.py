@@ -1,0 +1,886 @@
+"""Whom a build folder belongs to, what is in it, its record, and its lock."""
+
+import errno
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+
+from devflow4qt.cmake import read_cache
+from devflow4qt.folder import (
+    RECORD,
+    Content,
+    Owner,
+    Record,
+    check_place,
+    find_content,
+    find_owner,
+    is_disposable,
+    locked,
+    read_record,
+    write_record,
+)
+from devflow4qt.output import Output, Status, Stopped, ToolError
+from devflow4qt.qt import Qt
+
+CACHE = "CMakeCache.txt"
+GENERATED = "CMakeFiles/TargetDirectories.txt"
+IN_USE = (
+    "wait for that run to end, which can need up to half a minute after a build "
+    "was stopped"
+)
+
+# A piece of the files of a test, made below the folder of the test.
+Step = Callable[[Path], None]
+
+
+def a_folder(name: str) -> Step:
+    return lambda root: (root / name).mkdir(parents=True, exist_ok=True)
+
+
+def a_file(name: str) -> Step:
+    def step(root: Path) -> None:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("", encoding="utf-8")
+
+    return step
+
+
+def a_link(name: str, target: str) -> Step:
+    def step(root: Path) -> None:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).symlink_to(root / target)
+
+    return step
+
+
+def a_cache(folder: str, home: str, made: str = "") -> Step:
+    """Return the step that writes the cache of a project `home` into `folder`.
+
+    `made` is the place of the build folder that the cache names, else `folder`.
+    """
+
+    def step(root: Path) -> None:
+        (root / folder).mkdir(parents=True, exist_ok=True)
+        (root / folder / CACHE).write_text(
+            f"CMAKE_CACHEFILE_DIR:INTERNAL={root / (made or folder)}\n"
+            f"CMAKE_HOME_DIRECTORY:INTERNAL={root / home}\n",
+            encoding="utf-8",
+        )
+
+    return step
+
+
+def a_cache_without_a_project(folder: str) -> Step:
+    def step(root: Path) -> None:
+        (root / folder).mkdir(parents=True, exist_ok=True)
+        (root / folder / CACHE).write_text("X:STRING=1\n", encoding="utf-8")
+
+    return step
+
+
+def a_record(folder: str, project: str) -> Step:
+    def step(root: Path) -> None:
+        (root / folder).mkdir(parents=True, exist_ok=True)
+        write_record(root / folder, Record(root / project, accepted=False))
+
+    return step
+
+
+def made(root: Path, *steps: Step) -> Path:
+    """Make the files of a test and return the folder of its project."""
+    (root / "project").mkdir(exist_ok=True)
+    for step in steps:
+        step(root)
+    return root / "project"
+
+
+def failure(call: Callable[[], object]) -> tuple[Status, str]:
+    """Return the status and the message of a call that ends the command."""
+    with pytest.raises(ToolError) as error:
+        call()
+    return error.value.status, str(error.value)
+
+
+@contextmanager
+def without_permission(path: Path, mode: int) -> Generator[None]:
+    before = path.stat().st_mode
+    path.chmod(mode)
+    try:
+        yield
+    finally:
+        path.chmod(before)
+
+
+def names(folder: Path) -> list[str]:
+    return [entry.name for entry in folder.iterdir()]
+
+
+# The record.
+
+QT = Qt(Path("/opt/qt/lib/cmake/Qt6"), "6.8.3")
+PROJECT = Path("/home/user/a project")
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param(Record(PROJECT, accepted=True, qt=QT), id="accepted"),
+        pytest.param(
+            Record(PROJECT, accepted=True, qt=QT, qt_path="../my Qt"), id="qt-path"
+        ),
+        pytest.param(Record(PROJECT, accepted=True), id="without Qt"),
+        pytest.param(Record(PROJECT, accepted=False), id="tried"),
+        pytest.param(
+            Record(
+                PROJECT,
+                accepted=False,
+                qt_path="/opt/q t ",
+                defines=(
+                    "A=b=c",
+                    "SPACE= a b ",
+                    "LINES=one\ntwo\r\nthree",
+                    r"BACKSLASH=a\n\\b\\",
+                    "EMPTY=",
+                    "PAIR: x",
+                    "UMLAUT=\u00fc\u2028\x0c",
+                ),
+                cache_time=1_790_000_000_123_456_789,
+            ),
+            id="tried with everything",
+        ),
+        pytest.param(
+            Record(Path(os.fsdecode(b"/p/\xff\nq")), accepted=False), id="any bytes"
+        ),
+    ],
+)
+def test_a_record_is_read_as_it_was_written(record: Record, tmp_path: Path) -> None:
+    write_record(tmp_path, record)
+    assert read_record(tmp_path) == record
+    assert names(tmp_path) == [RECORD]
+
+
+def test_the_lines_of_a_record(tmp_path: Path) -> None:
+    write_record(tmp_path, Record(PROJECT, accepted=True, qt=QT, qt_path="qt"))
+    assert (tmp_path / RECORD).read_text(encoding="utf-8") == (
+        "project: /home/user/a project\n"
+        "state: accepted\n"
+        "qt: /opt/qt/lib/cmake/Qt6\n"
+        "qt-version: 6.8.3\n"
+        "qt-path: qt\n"
+    )
+
+
+def test_a_record_of_a_failed_run_names_no_qt(tmp_path: Path) -> None:
+    write_record(
+        tmp_path, Record(PROJECT, accepted=False, defines=("A=1", "B=2"), cache_time=7)
+    )
+    assert (tmp_path / RECORD).read_text(encoding="utf-8") == (
+        "project: /home/user/a project\n"
+        "state: tried\n"
+        "define: A=1\n"
+        "define: B=2\n"
+        "cache-time: 7\n"
+    )
+
+
+def test_a_record_has_the_qt_with_links_resolved(tmp_path: Path) -> None:
+    (tmp_path / "real/lib/cmake/Qt6").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    qt = Qt(tmp_path / "link/lib/cmake/Qt6", "6.8.3")
+    write_record(tmp_path, Record(PROJECT, accepted=True, qt=qt))
+    record = read_record(tmp_path)
+    assert record is not None
+    assert record.qt == Qt(tmp_path / "real/lib/cmake/Qt6", "6.8.3")
+
+
+@pytest.mark.parametrize(
+    ("text", "record"),
+    [
+        pytest.param(
+            "project: /p\nstate: accepted\ncolor: red\n\nno separator\n",
+            Record(Path("/p"), accepted=True),
+            id="unknown lines",
+        ),
+        pytest.param(
+            "state: tried\nproject: /p\n",
+            Record(Path("/p"), accepted=False),
+            id="only what is always there",
+        ),
+        pytest.param(
+            "project: /p\nstate: accepted\nqt: /q/Qt6\n",
+            Record(Path("/p"), accepted=True, qt=Qt(Path("/q/Qt6"), "")),
+            id="no version",
+        ),
+        pytest.param(
+            "project: /p\nstate: tried\ncache-time: soon\n",
+            Record(Path("/p"), accepted=False),
+            id="a time that is no number",
+        ),
+        pytest.param("", None, id="empty"),
+        pytest.param("\0\0\0", None, id="zeros"),
+        pytest.param("state: tried\n", None, id="no project"),
+        pytest.param("project: \nstate: tried\n", None, id="empty project"),
+        pytest.param("project: /p\n", None, id="no state"),
+        pytest.param("project: /p\nstate: done\n", None, id="unknown state"),
+    ],
+)
+def test_what_a_record_leaves_open(
+    text: str, record: Record | None, tmp_path: Path
+) -> None:
+    (tmp_path / RECORD).write_text(text, encoding="utf-8")
+    assert read_record(tmp_path) == record
+
+
+@pytest.mark.parametrize("folder", [".", "missing", "file"])
+def test_no_record(folder: str, tmp_path: Path) -> None:
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    assert read_record(tmp_path / folder) is None
+
+
+def test_a_record_that_cannot_be_read(tmp_path: Path) -> None:
+    write_record(tmp_path, Record(PROJECT, accepted=False))
+    with without_permission(tmp_path / RECORD, 0o000):
+        status, message = failure(lambda: read_record(tmp_path))
+    assert (status, message) == (
+        Status.WRONG,
+        f"cannot read {tmp_path / RECORD}: Permission denied; allow reading it",
+    )
+
+
+def test_the_old_record_stays_when_writing_fails(tmp_path: Path) -> None:
+    old = Record(PROJECT, accepted=True, qt=QT)
+    write_record(tmp_path, old)
+    with without_permission(tmp_path, 0o500):
+        status, message = failure(
+            lambda: write_record(tmp_path, Record(PROJECT, accepted=False))
+        )
+    assert (status, message) == (
+        Status.FAILED,
+        f"cannot write {tmp_path / RECORD}: Permission denied; "
+        "allow writing into its folder and keep space free on its disk",
+    )
+    assert read_record(tmp_path) == old
+    assert names(tmp_path) == [RECORD]
+
+
+def test_a_stop_while_writing_leaves_the_old_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = Record(PROJECT, accepted=True)
+    write_record(tmp_path, old)
+
+    def stop(*_: object) -> None:
+        raise Stopped(signal.SIGTERM)
+
+    monkeypatch.setattr(Path, "replace", stop)
+    with pytest.raises(Stopped):
+        write_record(tmp_path, Record(PROJECT, accepted=False))
+    assert read_record(tmp_path) == old
+    assert names(tmp_path) == [RECORD]
+
+
+# Whom does it belong to?
+
+OTHER_HOME = a_cache("build/dev", "other")
+
+
+@pytest.mark.parametrize(
+    ("folder", "steps", "owner"),
+    [
+        pytest.param("project/build/dev", [], Owner.UNUSED, id="not there"),
+        pytest.param(
+            "project/build/dev",
+            [a_folder("project/build/dev")],
+            Owner.UNUSED,
+            id="empty",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [a_record("project/build/dev", "project")],
+            Owner.OURS,
+            id="only our record",
+        ),
+        pytest.param(
+            "outside",
+            [a_cache("outside", "project")],
+            Owner.OURS,
+            id="cache of this project",
+        ),
+        pytest.param(
+            "outside",
+            [a_link("also", "project"), a_cache("outside", "also")],
+            Owner.OURS,
+            id="cache of this project through a link",
+        ),
+        pytest.param(
+            "outside",
+            [a_cache("outside", "other")],
+            Owner.OTHER_PROJECT,
+            id="cache of another project",
+        ),
+        pytest.param(
+            "outside",
+            [
+                a_folder("outside"),
+                a_link("way", "outside"),
+                a_cache("outside", "other", "way"),
+            ],
+            Owner.OTHER_PROJECT,
+            id="another project that names the folder through a link",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [a_cache("project/build/dev", "old", "old/build/dev")],
+            Owner.MOVED,
+            id="cache of another place",
+        ),
+        pytest.param(
+            "project/build/copy",
+            [a_cache("project/build/copy", "project", "project/build/dev")],
+            Owner.MOVED,
+            id="copy of a build of this project",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_record("project/build/dev", "other"),
+                a_cache("project/build/dev", "project"),
+            ],
+            Owner.OURS,
+            id="record of another project, cache of this one",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_record("project/build/dev", "project"),
+                a_cache("project/build/dev", "other"),
+            ],
+            Owner.OTHER_PROJECT,
+            id="record of this project, cache of another one",
+        ),
+        pytest.param(
+            "outside",
+            [a_record("outside", "other")],
+            Owner.OTHER_PROJECT,
+            id="record of another project",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [a_folder("project/build/dev/CMakeFiles")],
+            Owner.NOBODY,
+            id="CMakeFiles alone",
+        ),
+        pytest.param(
+            "outside", [a_file("outside/notes.txt")], Owner.NOBODY, id="a file"
+        ),
+        pytest.param(
+            "outside",
+            [a_file("outside/notes.txt"), a_file(f"outside/{CACHE}")],
+            Owner.NOBODY,
+            id="an empty cache beside a file",
+        ),
+        pytest.param(
+            "outside",
+            [a_record("outside", "project"), a_file("outside/notes.txt")],
+            Owner.OURS,
+            id="our record beside a file",
+        ),
+        pytest.param(
+            "outside",
+            [a_record("outside", "project"), a_file(f"outside/{CACHE}")],
+            Owner.OURS,
+            id="our record beside an empty cache",
+        ),
+        pytest.param(
+            "outside",
+            [a_record("outside", "project"), a_cache_without_a_project("outside")],
+            Owner.NOBODY,
+            id="a cache that names no project answers before our record",
+        ),
+        pytest.param(
+            "outside", [a_file("outside")], Owner.NOBODY, id="a file in its place"
+        ),
+        pytest.param(
+            "outside",
+            [a_file(f"outside/{RECORD}.new")],
+            Owner.UNUSED,
+            id="only what a killed write of the record has left",
+        ),
+        pytest.param(
+            "project/build",
+            [
+                a_cache("project/build/dev", "project"),
+                a_record("project/build/asan", "project"),
+                a_folder("project/build/check"),
+                a_folder("project/build/install"),
+                a_folder("project/build/pre-push"),
+            ],
+            Owner.UNUSED,
+            id="build/ with builds of ours and reserved folders",
+        ),
+        pytest.param(
+            "also/build",
+            [a_link("also", "project"), a_cache("project/build/dev", "project")],
+            Owner.UNUSED,
+            id="build/ through a link",
+        ),
+        pytest.param(
+            "project/build",
+            [
+                a_cache("project/build/dev", "project"),
+                a_cache("project/build/x", "other"),
+            ],
+            Owner.NOBODY,
+            id="build/ with a folder of another project",
+        ),
+        pytest.param(
+            "project/build",
+            [a_cache("project/build/dev", "project"), a_file("project/build/notes")],
+            Owner.NOBODY,
+            id="build/ with a file",
+        ),
+        pytest.param(
+            "project/build",
+            [a_file("project/build/check")],
+            Owner.NOBODY,
+            id="build/ with a file in a reserved place",
+        ),
+        pytest.param(
+            "project/build",
+            [
+                a_cache("project/build/linux/debug", "project"),
+                a_folder("project/build/linux/empty"),
+            ],
+            Owner.UNUSED,
+            id="build/ with builds of ours further below",
+        ),
+        pytest.param(
+            "project/build",
+            [
+                a_cache("project/build/linux/debug", "project"),
+                a_file("project/build/linux/notes"),
+            ],
+            Owner.NOBODY,
+            id="build/ with a file further below",
+        ),
+        pytest.param(
+            "project/out",
+            [a_cache("project/out/dev", "project")],
+            Owner.NOBODY,
+            id="our builds below another folder than build/",
+        ),
+    ],
+)
+def test_owner(folder: str, steps: list[Step], owner: Owner, tmp_path: Path) -> None:
+    project = made(tmp_path, *steps)
+    path = tmp_path / folder
+    found = find_owner(path, project, read_cache(path), read_record(path))
+    assert found is owner
+
+
+@pytest.mark.parametrize("closed", ["outside", "project/build/dev"])
+def test_a_folder_that_cannot_be_read(closed: str, tmp_path: Path) -> None:
+    project = made(
+        tmp_path, a_file("outside/x"), a_cache("project/build/dev", "project")
+    )
+    folder = tmp_path / ("outside" if closed == "outside" else "project/build")
+    with without_permission(tmp_path / closed, 0o000):
+        status, message = failure(lambda: find_owner(folder, project, {}, None))
+    assert status == Status.WRONG
+    assert message.startswith(f"cannot read {tmp_path / closed}")
+    assert message.endswith(": Permission denied; allow reading it")
+
+
+# What is in it?
+
+TIME = 1_790_000_000_000_000_000
+OURS = Record(PROJECT, accepted=True, qt=QT)
+TRIED = Record(PROJECT, accepted=False, cache_time=TIME)
+CHANGED = Record(PROJECT, accepted=False, cache_time=TIME - 1)
+KILLED = Record(PROJECT, accepted=False)
+
+
+@pytest.mark.parametrize(
+    ("record", "cache", "generated", "content"),
+    [
+        # Each row of the table, and below it what a later row would also fit.
+        pytest.param(OURS, True, False, Content.ACCEPTED, id="accepted"),
+        pytest.param(OURS, True, True, Content.ACCEPTED, id="accepted, generated"),
+        pytest.param(OURS, False, False, Content.ACCEPTED_WITHOUT_CACHE, id="no cache"),
+        pytest.param(
+            OURS, False, True, Content.ACCEPTED_WITHOUT_CACHE, id="no cache, generated"
+        ),
+        pytest.param(None, False, False, Content.NEW, id="nothing"),
+        pytest.param(None, False, True, Content.NEW, id="nothing, generated"),
+        pytest.param(TRIED, False, False, Content.NEW, id="tried, no cache"),
+        pytest.param(TRIED, True, False, Content.TRIED, id="tried"),
+        pytest.param(TRIED, True, True, Content.TRIED, id="tried, generated"),
+        pytest.param(None, True, True, Content.PLAIN, id="plain CMake"),
+        pytest.param(CHANGED, True, True, Content.PLAIN, id="changed after a try"),
+        pytest.param(KILLED, True, True, Content.PLAIN, id="no time, generated"),
+        pytest.param(None, True, False, Content.PLAIN_FAILED, id="plain CMake failed"),
+        pytest.param(
+            CHANGED, True, False, Content.PLAIN_FAILED, id="failed after a try"
+        ),
+        pytest.param(KILLED, True, False, Content.PLAIN_FAILED, id="tool was killed"),
+    ],
+)
+def test_content(
+    record: Record | None,
+    cache: bool,
+    generated: bool,
+    content: Content,
+    tmp_path: Path,
+) -> None:
+    if cache:
+        a_cache("dev", "project")(tmp_path)
+        os.utime(tmp_path / "dev" / CACHE, ns=(TIME, TIME))
+    if generated:
+        a_file(f"dev/{GENERATED}")(tmp_path)
+    folder = tmp_path / "dev"
+    assert find_content(folder, read_cache(folder), record) is content
+
+
+# Reserved places.
+
+LINKED = [a_folder("project/build/check"), a_link("outside", "project/build/check")]
+RESERVED = "choose another build folder"
+
+
+@pytest.mark.parametrize(
+    ("folder", "steps", "reserved"),
+    [
+        pytest.param("project/build/check", [], "build/check", id="check"),
+        pytest.param("project/build/check/a/b", [], "build/check", id="below check"),
+        pytest.param("project/build/install", [], "build/install", id="install"),
+        pytest.param("project/build/pre-push", [], "build/pre-push", id="pre-push"),
+        pytest.param("project/build/x/../check", [], "build/check", id="dots"),
+        pytest.param("outside", LINKED, "build/check", id="a link to check"),
+        pytest.param(
+            "project/build/check",
+            [a_folder("outside"), a_link("project/build", "outside")],
+            "build/check",
+            id="build/ is a link",
+        ),
+        pytest.param(
+            "outside/x",
+            [a_folder("outside"), a_link("project/build/check", "outside")],
+            "build/check",
+            id="below the target of a reserved link",
+        ),
+    ],
+)
+def test_a_reserved_place(
+    folder: str, steps: list[Step], reserved: str, tmp_path: Path
+) -> None:
+    project = made(tmp_path, *steps)
+    path = tmp_path / folder
+    assert failure(lambda: check_place(path, project)) == (
+        Status.WRONG,
+        f"the build folder {path} is in {reserved} of the project, which the tool "
+        f"keeps for itself; {RESERVED}",
+    )
+
+
+@pytest.mark.parametrize(
+    ("folder", "steps"),
+    [
+        pytest.param("project", [], id="the project"),
+        pytest.param("project/build/..", [], id="the project through dots"),
+        pytest.param(".", [], id="above the project"),
+        pytest.param("way", [a_link("way", "project")], id="a link to the project"),
+    ],
+)
+def test_a_folder_that_holds_the_project(
+    folder: str, steps: list[Step], tmp_path: Path
+) -> None:
+    project = made(tmp_path, *steps)
+    path = tmp_path / folder
+    assert failure(lambda: check_place(path, project)) == (
+        Status.WRONG,
+        f"the build folder {path} is or holds the folder of the project; "
+        "choose another build folder, such as one below build/",
+    )
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        "project/build",
+        "project/build/dev",
+        "project/build/checks",
+        "project/build/dev/check",
+        "project/check",
+        "outside/build/check",
+    ],
+)
+def test_a_place_that_is_free(folder: str, tmp_path: Path) -> None:
+    check_place(tmp_path / folder, made(tmp_path))
+
+
+# The lock.
+
+
+def test_one_run_at_a_time(tmp_path: Path) -> None:
+    folder = tmp_path / "build"
+    (tmp_path / "way").symlink_to(folder)
+    with locked(folder, Output()):
+
+        def second() -> None:
+            with locked(tmp_path / "way", Output()):
+                pytest.fail("the folder was locked twice")
+
+        assert failure(second) == (
+            Status.FAILED,
+            f"the folder {tmp_path / 'way'} is in use by another run; {IN_USE}",
+        )
+    with locked(tmp_path / "way", Output()) as lock:
+        assert lock is not None
+
+
+def test_the_folder_is_made(tmp_path: Path) -> None:
+    folder = tmp_path / "build/dev"
+    with locked(folder, Output()) as lock:
+        assert lock is not None
+        assert os.path.samestat(os.fstat(lock), folder.stat())
+    assert names(folder) == []
+
+
+def is_free(folder: Path) -> bool:
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(descriptor)
+    return True
+
+
+@pytest.mark.parametrize("passed", [True, False])
+def test_the_lock_goes_only_to_a_program_that_gets_it(
+    passed: bool, tmp_path: Path
+) -> None:
+    with locked(tmp_path, Output()) as lock:
+        assert lock is not None
+        assert not os.get_inheritable(lock)
+        child = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", "input()"],
+            stdin=subprocess.PIPE,
+            close_fds=passed,
+            pass_fds=[lock] if passed else [],
+        )
+    with child:
+        # The tool has closed its end; only a child that has one keeps the lock.
+        assert is_free(tmp_path) is not passed
+        child.communicate(b"\n")
+    assert is_free(tmp_path)
+
+
+def test_closing_releases_the_lock_and_nothing_else(tmp_path: Path) -> None:
+    with locked(tmp_path, Output()) as lock:
+        assert lock is not None
+        copy = os.dup(lock)
+    try:
+        assert not is_free(tmp_path)
+    finally:
+        os.close(copy)
+    assert is_free(tmp_path)
+
+
+def test_a_failure_while_locked_stays_as_it_is(tmp_path: Path) -> None:
+    with pytest.raises(PermissionError), locked(tmp_path, Output()):
+        raise PermissionError
+    assert is_free(tmp_path)
+
+
+def test_a_file_system_without_locks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse(*_: object) -> None:
+        raise OSError(errno.EBADF, os.strerror(errno.EBADF))
+
+    monkeypatch.setattr(fcntl, "flock", refuse)
+    with locked(tmp_path, Output()) as lock:
+        assert lock is None
+    assert capsys.readouterr().err == (
+        f"devflow4qt: notice: no lock on {tmp_path}: Bad file descriptor; "
+        "do not start a second build in this folder\n"
+    )
+
+
+# A folder that cannot be used.
+
+
+@pytest.mark.parametrize(
+    ("folder", "steps", "reason"),
+    [
+        pytest.param("build", [a_file("build")], "File exists", id="a file"),
+        pytest.param("build/dev", [a_file("build")], "Not a directory", id="above"),
+        pytest.param(
+            "build", [a_link("build", "build")], "File exists", id="a link to itself"
+        ),
+    ],
+)
+def test_something_in_the_way(
+    folder: str, steps: list[Step], reason: str, tmp_path: Path
+) -> None:
+    made(tmp_path, *steps)
+    path = tmp_path / folder
+
+    def use() -> None:
+        check_place(path, tmp_path / "project")
+        with locked(path, Output()):
+            pytest.fail("the folder was locked")
+
+    assert failure(use) == (
+        Status.WRONG,
+        f"cannot use {path} as the build folder: {reason}; "
+        "remove what is in its way, or allow reading and writing there",
+    )
+
+
+@pytest.mark.parametrize(
+    ("folder", "mode"),
+    [
+        pytest.param("closed/dev", 0o500, id="no permission to make it"),
+        pytest.param("closed", 0o300, id="no permission to open it"),
+    ],
+)
+def test_a_folder_without_permission(folder: str, mode: int, tmp_path: Path) -> None:
+    (tmp_path / "closed").mkdir()
+    with without_permission(tmp_path / "closed", mode):
+
+        def use() -> None:
+            with locked(tmp_path / folder, Output()):
+                pytest.fail("the folder was locked")
+
+        status, message = failure(use)
+    assert status == Status.WRONG
+    assert message.startswith(
+        f"cannot use {tmp_path / folder} as the build folder: Permission denied; "
+    )
+
+
+def test_a_folder_without_write_permission(tmp_path: Path) -> None:
+    with without_permission(tmp_path, 0o500), locked(tmp_path, Output()):
+        status, message = failure(
+            lambda: write_record(tmp_path, Record(PROJECT, accepted=False))
+        )
+    assert status == Status.FAILED
+    assert message.startswith(f"cannot write {tmp_path / RECORD}: Permission denied; ")
+
+
+def test_a_message_stays_one_line(tmp_path: Path) -> None:
+    project = made(tmp_path)
+    folder = project / "build/check/a\nb"
+    _, message = failure(lambda: check_place(folder, project))
+    assert message.startswith(f"the build folder {str(folder)!r} is in build/check ")
+    assert "\n" not in message
+
+
+# A folder that a command may remove.
+
+SUB_BUILD = "_deps/a-subbuild"
+
+
+@pytest.mark.parametrize(
+    ("folder", "steps", "disposable"),
+    [
+        pytest.param(
+            "project/build/dev",
+            [a_folder("project/build/dev")],
+            True,
+            id="an empty folder",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_cache("project/build/dev", "project"),
+                a_record("project/build/dev", "project"),
+                a_file("project/build/dev/CMakeFiles/a.txt"),
+            ],
+            True,
+            id="a build",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_cache("project/build/dev", "project"),
+                a_cache(
+                    f"project/build/dev/{SUB_BUILD}",
+                    f"project/build/dev/{SUB_BUILD}",
+                ),
+            ],
+            True,
+            id="with a build of its own below",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_cache("project/build/dev", "old", "old/build/dev"),
+                a_cache(
+                    f"project/build/dev/{SUB_BUILD}",
+                    f"old/build/dev/{SUB_BUILD}",
+                    f"old/build/dev/{SUB_BUILD}",
+                ),
+            ],
+            True,
+            id="moved with a build of its own below",
+        ),
+        pytest.param(
+            "project/build",
+            [
+                a_cache("project/build", "project"),
+                a_cache("project/build/dev", "project"),
+            ],
+            False,
+            id="build/ with another build",
+        ),
+        pytest.param(
+            "project/build",
+            [a_record("project/build/check", "project")],
+            False,
+            id="another build with only a record",
+        ),
+        pytest.param(
+            "project/build",
+            [a_cache("project/build/linux/debug", "project")],
+            False,
+            id="another build further down",
+        ),
+        pytest.param(
+            "project/build",
+            [a_file(f"project/build/dev/{CACHE}")],
+            False,
+            id="another cache that names no project",
+        ),
+        pytest.param("outside", [a_cache("outside", "project")], False, id="outside"),
+        pytest.param("project", [], False, id="the project"),
+        pytest.param(".", [], False, id="above the project"),
+        pytest.param(
+            "project/build",
+            [a_folder("outside"), a_link("project/build", "outside")],
+            False,
+            id="a link that leads outside",
+        ),
+    ],
+)
+def test_disposable(
+    folder: str, steps: list[Step], disposable: bool, tmp_path: Path
+) -> None:
+    project = made(tmp_path, *steps)
+    assert is_disposable(tmp_path / folder, project) is disposable
+
+
+def test_a_folder_that_cannot_be_looked_through_is_kept(tmp_path: Path) -> None:
+    project = made(tmp_path, a_folder("project/build/dev/closed"))
+    with without_permission(project / "build/dev/closed", 0o000):
+        assert not is_disposable(project / "build/dev", project)

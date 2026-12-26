@@ -5,19 +5,19 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 1. Output, errors and arguments
 
-- [ ] 1.1 `ToolError`, notices, details and printed commands
-- [ ] 1.2 A parser without shortened options that names a similar one
-- [ ] 1.3 Scenario: Version
+- [x] 1.1 `ToolError`, notices, details and printed commands
+- [x] 1.2 A parser without shortened options that names a similar one
+- [x] 1.3 Scenario: Version
 
 ## 2. The project
 
-- [ ] 2.1 A lexer for the names of commands in `CMakeLists.txt`
-- [ ] 2.2 The search up to `.git`, and `--project`
+- [x] 2.1 A lexer for the names of commands in `CMakeLists.txt`
+- [x] 2.2 The search up to `.git`, and `--project`
 
 ## 3. Starting and stopping programs
 
-- [ ] 3.1 A command as data and its text for a shell
-- [ ] 3.2 The keeper, its session and its end
+- [x] 3.1 A command as data and its text for a shell
+- [x] 3.2 The keeper, its session and its end
 
 ## 4. Programs of the tool
 
