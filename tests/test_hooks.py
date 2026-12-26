@@ -19,6 +19,7 @@ PROJECT_FILES = (
     "README.md",
     "pyproject.toml",
     "scripts/check_commit.py",
+    "scripts/private_text.py",
     "uv.lock",
 )
 PREK = str(Path(sys.executable).parent / "prek")
@@ -124,6 +125,21 @@ def test_hook_refuses(repository: Path, hook_id: str, name: str, text: str) -> N
     assert TOKEN not in result.stdout + result.stderr
 
 
+def test_name_like_an_option(repository: Path) -> None:
+    private_list = repository / ".git/info/private-denylist"
+    private_list.write_text("boojum\n", encoding="utf-8")
+    stage(repository, "a.md", f"boojum {CYRILLIC}\n")
+    (repository / "-h").write_text("x\n", encoding="utf-8")
+    git(repository, "add", "--", "-h")
+    try:
+        for hook_id in ("text", "private-text"):
+            result = run([PREK, "run", hook_id], repository)
+            assert result.returncode == 1, result.stdout + result.stderr
+            assert "a.md:1: " in result.stdout
+    finally:
+        private_list.unlink()
+
+
 def test_attributes_do_not_hide_a_secret(repository: Path) -> None:
     stage(repository, ".gitattributes", "a.py -diff\n")
     stage(repository, "a.py", f'token = "{TOKEN}"\n')
@@ -142,6 +158,37 @@ def test_commit(repository: Path) -> None:
     assert "hook id: message" in refused(repository, "commit", "-m", "No type")
     git(repository, "commit", "-m", MESSAGE)
     assert git(repository, "status", "--porcelain") == ""
+
+
+def test_private_text(repository: Path) -> None:
+    private_list = repository / ".git/info/private-denylist"
+    private_list.write_text("boojum\n", encoding="utf-8")
+    try:
+        stage(repository, "a.md", "The Boojum.\n")
+        output = refused(repository, "commit", "-m", MESSAGE)
+        assert "hook id: private-text\n" in output
+        assert "a.md:1: private text (repository list, line 1)" in output
+        stage(repository, "a.md", "x\n")
+        output = refused(repository, "commit", "-m", f"{MESSAGE} of a boojum")
+        assert "hook id: private-text-message\n" in output
+        assert "message:1: private text" in output
+        # The editor shows the changes and the names of files.
+        editor = f"sed -i '1s/^/{MESSAGE}/'"
+        stage(repository, "a.md", "x\n")
+        git(repository, "commit", "--no-verify", "-m", MESSAGE)
+        stage(repository, "boojum.md", "boojum\n")
+        git(repository, "commit", "--no-verify", "-m", MESSAGE)
+        git(repository, "rm", "--quiet", "boojum.md")
+        git(repository, "-c", f"core.editor={editor}", "commit", "--verbose")
+
+        worktree = repository.parent / "worktree"
+        git(repository, "worktree", "add", "--quiet", "--detach", str(worktree))
+        stage(worktree, "boojum.md", "x\n")
+        output = refused(worktree, "commit", "-m", MESSAGE)
+        assert "***.md: private text in the name" in output
+        git(repository, "worktree", "remove", "--force", str(worktree))
+    finally:
+        private_list.unlink()
 
 
 def test_commit_with_an_editor_in_another_language(repository: Path) -> None:
