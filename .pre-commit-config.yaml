@@ -25,7 +25,8 @@ repos:
         files: '\p{Cyrillic}'
       - id: text
         name: English text without paths of a home folder
-        entry: uv run --locked scripts/check_commit.py files
+        # The names of files follow; one can begin with a dash.
+        entry: uv run --locked scripts/check_commit.py files --
         language: system
         types_or: [text, symlink]
       - id: secrets
@@ -37,7 +38,7 @@ repos:
       # The lists are on the computer of the developer; without them both hooks pass.
       - id: private-text
         name: no text from the private lists
-        entry: uv run --locked scripts/private_text.py
+        entry: uv run --locked scripts/private_text.py --
         language: system
         types: []
       - id: message

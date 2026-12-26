@@ -195,14 +195,23 @@ re:\w+\.corp\.example\.com
 ```
 
 - A line is a word or a phrase, and only whole words match: `acme` finds `Acme-API`, but not `acmes`.
-- `re:` begins a [regular expression of Python](https://docs.python.org/3/library/re.html#regular-expression-syntax),
-  which looks at one line of a file at a time.
-- `!acme` in the list of the repository switches the line `acme` of your own list off there.
-- `#` begins a comment. Case never matters.
+- `re:` begins a [regular expression of Python](https://docs.python.org/3/library/re.html#regular-expression-syntax).
+- Upper and lower case are the same. When the case matters, write `re:\b(?-i:Acme)\b`.
+- `!acme` in the list of the repository switches the line `acme` of your own list off there. It
+  repeats that line exactly.
+- A line that begins with `#` is a comment.
 
 The hooks name the place and the line of the list, and not the text:
-`notes.md:12: private text (user list, line 2)`. To check all files after a change of a list, run
-`uv run --locked prek run private-text --all-files`.
+`notes.md:12: private text (user list, line 2)`. They read one line at a time, so they miss a phrase that
+is wrapped: prefer one distinctive word. Of a binary or UTF-16 file they check only the name. In
+messages they expect Git's usual comments, which begin with `#`.
+
+Not every commit starts the hooks: a rebase and a cherry-pick do not, and a merge with conflicts
+checks only the files that you resolved. So check all files before a push, and after a change of a list:
+
+```sh
+uv run --locked prek run private-text --all-files
+```
 
 ## Tests and coverage
 

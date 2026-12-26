@@ -10,7 +10,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -21,6 +21,8 @@ REPOSITORY_LIST: Final = "info/private-denylist"
 COMMENT: Final = "#"
 EXPRESSION: Final = "re:"
 EXCEPTION: Final = "!"
+# Stands for private text in the name of a file.
+HIDDEN: Final = "***"
 # A letter or a digit; other characters separate words, also `_` and `-`.
 WORD_CHARACTER: Final = r"[^\W_]"
 # `git commit --verbose` puts the changes below this line.
@@ -41,9 +43,13 @@ def read_list(name: str, path: Path) -> dict[str, str]:
     try:
         text = path.read_text(encoding="utf-8-sig")
     except (FileNotFoundError, NotADirectoryError):
+        if path.is_symlink():
+            raise ListError(f"{name}: a link that leads nowhere") from None
         return {}
     except (OSError, UnicodeDecodeError):
         raise ListError(f"{name}: cannot be read as UTF-8 text") from None
+    if "\0" in text:  # UTF-16
+        raise ListError(f"{name}: cannot be read as UTF-8 text")
     lines = enumerate(map(str.strip, text.splitlines()), start=1)
     return {
         line: f"{name}, line {number}"
@@ -54,12 +60,16 @@ def read_list(name: str, path: Path) -> dict[str, str]:
 
 def compile_line(line: str, place: str) -> re.Pattern[str]:
     """Return the pattern for a line of a list."""
+    if line.startswith(EXCEPTION):
+        raise ListError(f"{place}: only the repository list can have exceptions")
     if not line.startswith(EXPRESSION):
+        if f" {COMMENT}" in line:
+            raise ListError(f"{place}: a comment needs a line of its own")
         source = f"(?<!{WORD_CHARACTER}){re.escape(line)}(?!{WORD_CHARACTER})"
         return re.compile(source, re.IGNORECASE)
     try:
         pattern = re.compile(line.removeprefix(EXPRESSION).strip(), re.IGNORECASE)
-    except re.error:
+    except (re.error, ValueError, OverflowError, RecursionError):
         raise ListError(f"{place}: not a valid regular expression") from None
     if pattern.search(""):
         raise ListError(f"{place}: this expression also matches an empty text")
@@ -67,20 +77,18 @@ def compile_line(line: str, place: str) -> re.Pattern[str]:
 
 
 def read_patterns() -> list[Pattern]:
-    """Return what both lists look for, without the exceptions."""
+    """Return what both lists look for; the repository can except lines of the user."""
     config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
     command = ["git", "rev-parse", "--git-path", REPOSITORY_LIST]
     git = subprocess.run(command, stdout=subprocess.PIPE, text=True, check=True)
-    lines = read_list("user list", Path(config, USER_LIST))
-    lines |= read_list("repository list", Path(git.stdout.rstrip("\n")))
-    return [
-        (place, compile_line(line, place))
-        for line, place in lines.items()
-        if not line.startswith(EXCEPTION) and EXCEPTION + line not in lines
-    ]
+    user = read_list("user list", Path(config, USER_LIST))
+    repository = read_list("repository list", Path(git.stdout.rstrip("\n")))
+    lines = {k: v for k, v in user.items() if EXCEPTION + k not in repository}
+    lines |= {k: v for k, v in repository.items() if not k.startswith(EXCEPTION)}
+    return [(place, compile_line(line, place)) for line, place in lines.items()]
 
 
-def find_in_text(name: str, text: str, patterns: Iterable[Pattern]) -> Iterator[str]:
+def find_in_text(name: str, text: str, patterns: Sequence[Pattern]) -> Iterator[str]:
     """Yield the place of every line with private text."""
     for number, line in enumerate(text.splitlines(), start=1):
         for place, pattern in patterns:
@@ -88,19 +96,22 @@ def find_in_text(name: str, text: str, patterns: Iterable[Pattern]) -> Iterator[
                 yield f"{name}:{number}: private text ({place})"
 
 
-def find_in_file(name: str, patterns: Iterable[Pattern]) -> Iterator[str]:
+def find_in_file(name: str, patterns: Sequence[Pattern]) -> Iterator[str]:
     """Yield the private text in the name and in the content of a file."""
+    shown = name
+    for _, pattern in patterns:
+        shown = pattern.sub(HIDDEN, shown)
     for place, pattern in patterns:
         if pattern.search(name):
-            yield f"{name}: private text in the name ({place})"
+            yield f"{shown}: private text in the name ({place})"
     path = Path(name)
     if path.is_symlink():
-        yield from find_in_text(name, str(path.readlink()), patterns)
+        yield from find_in_text(shown, str(path.readlink()), patterns)
     elif path.is_file():
         content = path.read_bytes()
         if b"\0" not in content:  # a binary file
             text = content.decode("utf-8", errors="replace")
-            yield from find_in_text(name, text, patterns)
+            yield from find_in_text(shown, text, patterns)
 
 
 def read_message(path: Path) -> str:

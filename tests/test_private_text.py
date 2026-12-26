@@ -17,6 +17,9 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in os.environ:
         if name.startswith("GIT_"):
             monkeypatch.delenv(name)
+    # The settings of the developer could leave out `.git/info`.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     path = tmp_path / "project"
     subprocess.run(["git", "init", "--quiet", str(path)], check=True)
     monkeypatch.chdir(path)
@@ -44,7 +47,9 @@ def check(*args: str) -> int:
 
 def finds(text: str) -> bool:
     Path(FILE).write_text(text, encoding="utf-8")
-    return check(FILE) == 1
+    code = check(FILE)
+    assert code in {0, 1}
+    return code == 1
 
 
 def test_without_lists_everything_passes(capsys: pytest.CaptureFixture[str]) -> None:
@@ -73,7 +78,10 @@ def test_both_lists_and_the_output(capsys: pytest.CaptureFixture[str]) -> None:
         ("Big Customer", "for a big customer", True),
         ("# boojum", "# boojum", False),
         (r"re:\w+\.corp\.example\.com", "see DB.corp.example.com/x", True),
-        (r"re: \w+\.corp\.example\.com", "see corp.example.com", False),
+        (r"re:\w+\.corp\.example\.com", "see corp.example.com", False),
+        ("re: boojum", "boojum", True),
+        (r"re:\b(?-i:Boojum)\b", "a boojum", False),
+        (r"re:\b(?-i:Boojum)\b", "a Boojum", True),
         ("re:boojum", "boojums", True),
         ("\ufeffboojum", "boojum", True),
         ("  boojum \r", "boojum", True),
@@ -90,12 +98,23 @@ def test_exception_of_the_repository() -> None:
     assert not finds("boojum snark")
     write_repository_list("!boojum\n")
     assert finds("snark")
+    write_repository_list("boojum\n!boojum\n")
+    assert finds("boojum")
 
 
-@pytest.mark.parametrize("line", ["re:boojum(", "re:(boojum)*", "re:"])
-def test_expression_with_an_error(
-    line: str, capsys: pytest.CaptureFixture[str]
-) -> None:
+@pytest.mark.parametrize(
+    "line",
+    [
+        "re:boojum(",
+        "re:(boojum)*",
+        "re:",
+        "re:boojum{99999999999}",
+        "re:(?a)(?u)boojum",
+        "boojum  # a comment",
+        "!boojum",
+    ],
+)
+def test_line_with_an_error(line: str, capsys: pytest.CaptureFixture[str]) -> None:
     write_user_list(f"snark\n{line}\n")
     assert check() == 2
     output = capsys.readouterr()
@@ -108,19 +127,28 @@ def test_list_that_cannot_be_read(capsys: pytest.CaptureFixture[str]) -> None:
     write_repository_list("").write_bytes(b"boojum \xff\n")
     assert check() == 2
     assert capsys.readouterr().err.startswith("repository list: cannot be read")
-    write_repository_list("").unlink()
-    Path(".git", SCRIPT["REPOSITORY_LIST"]).mkdir()
+    path = write_repository_list("")
+    path.write_text("boojum\n", encoding="utf-16-le")
+    assert check() == 2
+    path.unlink()
+    path.mkdir()
+    assert check() == 2
+    path.rmdir()
+    path.symlink_to("nowhere")
     assert check() == 2
 
 
 def test_name_link_and_binary_file(capsys: pytest.CaptureFixture[str]) -> None:
     write_user_list("boojum\n")
     Path("boojum.bin").write_bytes(b"\0 boojum")
+    Path("Boojum-1.md").write_text("boojum\n", encoding="utf-8")
     Path("link").symlink_to("../boojum/file")
     Path("folder").mkdir()
-    assert check("boojum.bin", "link", "folder") == 1
+    assert check("boojum.bin", "Boojum-1.md", "link", "folder") == 1
     assert capsys.readouterr().out.splitlines() == [
-        "boojum.bin: private text in the name (user list, line 1)",
+        "***.bin: private text in the name (user list, line 1)",
+        "***-1.md: private text in the name (user list, line 1)",
+        "***-1.md:1: private text (user list, line 1)",
         "link:1: private text (user list, line 1)",
     ]
 
@@ -139,4 +167,6 @@ def test_message(
     # Without an editor Git keeps the lines that look like comments.
     monkeypatch.setenv("GIT_EDITOR", SCRIPT["NO_EDITOR"])
     message.write_text("fix: a problem\n\n# Boojum\n", encoding="utf-8")
+    assert check("--message", str(message)) == 1
+    message.write_text(f"fix: x\n\n{SCRIPT['SCISSORS']}\nboojum\n", encoding="utf-8")
     assert check("--message", str(message)) == 1
