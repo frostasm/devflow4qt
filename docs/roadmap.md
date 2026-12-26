@@ -10,5 +10,5 @@
 | 0.X.Y after it | no new command is planned | corrections and improvements from this use |
 | 1.0.0 | the same commands | a stable interface, once the tool has proved itself in real projects |
 
-The requirements of a release are written, reviewed and approved before its code, as [openspec](../openspec/README.md) says. Ideas without a
+The requirements of a command are written, reviewed and approved before its code, as [openspec](../openspec/README.md) says. Ideas without a
 version are in [todo.md](todo.md).

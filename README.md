@@ -72,7 +72,7 @@ platform are recorded in [docs/known-issues.md](docs/known-issues.md).
 
 This project is developed AI-first: a person writes the requirements with the help of AI, and the
 implementation is done by AI agents alone. The requirements are in [openspec/](openspec/README.md);
-the trailers of each commit name the agents.
+every commit of an agent names it in its trailers.
 
 Use uv for the environment, checks and commit hooks. Quality tools: ruff (lint and format), typos
 (spelling), ty and `mypy --strict` (types), pytest with branch coverage, and prek (commit hooks).

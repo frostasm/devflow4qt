@@ -35,11 +35,13 @@ These programs go into the folder of data too, and not into the `.venv/` of the 
 programs stop working when the folder of the project is renamed, and a plain `uv sync` removes them when `dev` is not one of the
 default groups (tried with uv 0.11.16).
 
-Two programs are left out of this rule: aqtinstall ([adr-0003](0003-aqtinstall-downloads-qt.md)), and the CMake that asks for the needs of
-Qt ([adr-0005](0005-cmake-tells-which-qt-a-project-needs.md)).
+A project cannot name the version of two programs: the CMake that asks for the needs of Qt
+([adr-0005](0005-cmake-tells-which-qt-a-project-needs.md)), and aqtinstall ([adr-0003](0003-aqtinstall-downloads-qt.md)). aqtinstall is also the
+only one that uv keeps in its cache, because nothing needs it after a download.
 
 ### Consequences
 
 - A new version of the tool can bring a new clang-tidy with new findings. A project that does not want this names its own version.
-- CMake 4 refuses `cmake_minimum_required` with a version below 3.5, which old code of others in a project can still have. Such a
-  project names an older CMake, or sets `CMAKE_POLICY_VERSION_MINIMUM` to 3.5.
+- CMake 4 refuses `cmake_minimum_required` with a version below 3.5, which old code of others in a project can still have. A range that
+  ends higher, such as `3.4...3.20`, is accepted (tried with 4.4.5). A project that is refused names an older CMake, or sets
+  `CMAKE_POLICY_VERSION_MINIMUM` to 3.5.
