@@ -15,10 +15,10 @@ What every command shares: the command line, finding the project, the programs o
 |---|---|---|
 | `cli.py` | the arguments, the help, the choice of the command, the last line and the exit status | CMake, Qt |
 | `output.py` | notices, details, printed commands, `ToolError` | commands |
-| `project.py` | the folder of the project, and what its `pyproject.toml` says about programs | uv, CMake |
-| `programs.py` | path and version of each program, and its installation with uv | what the program is for |
+| `project.py` | the folder of the project | uv, CMake |
+| `programs.py` | path and version of each program, what `pyproject.toml` and `uv.lock` say about it, and its installation with uv | what the program is for |
 | `process.py` | a command as data, its text for a shell, its start, its end | what the command does |
-| `keeper.py` | a small program of its own that holds a started program and everything below it | everything else |
+| `keeper.py` | a small program of its own that holds a started program and everything below it | everything else; it cannot even import the package |
 | `data/programs.json` | the versions of the programs | |
 
 `build.py` and the modules of `0003-build` stand on top. No module imports `cli.py`, and none but `output.py` writes to the standard streams.
@@ -102,11 +102,13 @@ devflow4qt ── keeper.py (python -I -S, a session of its own) ── cmake �
 ```
 
 The keeper starts the program with `/dev/null` as its input, waits for its end and passes on its status. It also reads a pipe whose other end only the tool holds. When this end closes, the keeper ends its session: SIGTERM to every process in it, also to those that
-appear later, SIGKILL after 30 seconds, and it looks every 0.1 seconds until none is left. It counts neither itself nor processes that have ended and wait for their parent.
+appear later, SIGKILL after 30 seconds, and it looks every 0.1 seconds until none is left. It counts neither itself nor processes that have ended and wait for their parent. A process of another user, as below `sudo`, cannot be stopped and is left out.
 
+- **It ends its session also when the program has failed.** A closed output kills Ninja, and CMake ends with 1, but the compilers would go on (tried). After a success nothing is touched, as with plain CMake.
 - **All ways to stop are one.** Ctrl-C, SIGTERM and SIGHUP make the tool close the pipe and wait for the keeper. A tool that is killed closes the pipe too, because the system does it.
-- **A handler in the tool only notes the signal and closes the pipe of the running keeper.** An exception out of the handler could hit `Popen()` after the process exists and before the tool knows it (tried by a reviewer). `run()` looks at the note right
-  after the start of the keeper and again after its end, and only there raises `Stopped`. Further signals change nothing.
+- **A handler in the tool only notes the signal and closes the pipe of the running keeper.** An exception out of the handler could hit `Popen()` after the process exists and before the tool knows it (tried by a reviewer). The handler knows the pipe before
+  the keeper starts. `run()` looks at the note before the start and after the end, and only there raises `Stopped`. From the first signal on all three are ignored until the tool has ended, so a second Ctrl-C changes nothing.
+- The tool sets SIGCHLD to its default. When the caller ignores it, Python would give 0 for a program that has failed (tried).
 - **The keeper treats SIGTERM, SIGINT and SIGHUP like the end of the pipe**, since `pkill -f devflow4qt` or the end of a container reaches it too. It uses handlers and not `SIG_IGN`, which the program would inherit. A signal that was ignored
   from the start, as SIGHUP under `nohup`, stays ignored in both.
 - **When the keeper itself is killed**, the tool sees a status that no program has passed on, and ends the session with the same code.

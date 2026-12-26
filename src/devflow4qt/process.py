@@ -1,0 +1,219 @@
+"""Commands as data, their text for a shell, their start and their end."""
+
+import os
+import shlex
+import signal
+import subprocess
+import sys
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from io import FileIO
+from pathlib import Path
+from signal import Signals
+from types import FrameType
+from typing import Final
+
+from devflow4qt.keeper import REQUESTS, end_session, shell_status
+from devflow4qt.output import Output, Stopped, ToolError, flush
+
+GRACE: Final = 30.0  # seconds
+QUESTION_LIMIT: Final = 60.0  # seconds
+_KEEPER: Final = Path(__file__).with_name("keeper.py")
+
+
+@dataclass(frozen=True)
+class Variable:
+    """Stands for the value of a variable of the caller, which is empty without it."""
+
+    name: str
+
+
+type Value = tuple[str | Variable, ...]
+
+
+@dataclass(frozen=True)
+class Command:
+    """A program with everything that its start needs.
+
+    Attributes:
+        args: The program and its arguments.
+        folder: Where it starts, the folder of the project.
+        changes: The variables that it gets besides those of the caller. None removes one.
+        untold: Names in `changes` that `text()` must not show.
+    """
+
+    args: tuple[str, ...]
+    folder: Path
+    changes: Mapping[str, Value | None] = field(default_factory=dict)
+    untold: tuple[str, ...] = ()
+
+    def environment(self, caller: Mapping[str, str]) -> dict[str, str]:
+        """Return the variables of the program, made from those of the caller."""
+        environment = dict(caller)
+        for name, value in self.changes.items():
+            if value is None:
+                environment.pop(name, None)
+            else:
+                environment[name] = "".join(
+                    caller.get(part.name, "") if isinstance(part, Variable) else part
+                    for part in value
+                )
+        return environment
+
+    def text(self) -> str:
+        """Return the command for a POSIX shell in `folder`; a variable is only named."""
+        words = [shlex.quote(argument) for argument in self.args]
+        removed, changed = [], []
+        for name, value in self.changes.items():
+            if name in self.untold:
+                continue
+            if value is None:
+                removed += ["-u", shlex.quote(name)]
+            else:
+                changed.append(f"{shlex.quote(name)}={_quote(value)}")
+        if removed or changed:
+            # For `env`, a program with `=` in its path would be one more variable.
+            start = ["sh", "-c", """'"$0" "$@"'"""] if "=" in self.args[0] else []
+            words = ["env", *removed, *changed, *start, *words]
+        return " ".join(words)
+
+
+def _quote(value: Value) -> str:
+    return "".join(
+        f'"${part.name}"' if isinstance(part, Variable) else shlex.quote(part)
+        for part in value
+    )
+
+
+class _Request:
+    """The first signal that asks the tool to stop, and the pipe that passes it on.
+
+    The handler raises nothing: an exception could hit `Popen()` when the process is there
+    and nobody knows it yet.
+    """
+
+    signal: Signals | None = None
+    pipe: FileIO | None = None
+
+    def note(self, number: int, _frame: FrameType | None) -> None:
+        """Keep the signal and let the running keeper stop; a handler of signals."""
+        self.signal = self.signal or Signals(number)
+        if self.pipe is not None:
+            self.pipe.close()
+
+    def check(self) -> None:
+        """Raise `Stopped` when there was a signal."""
+        if self.signal is not None:
+            raise Stopped(self.signal)
+
+
+_request: Final = _Request()
+
+
+@contextmanager
+def stop_by_signals() -> Generator[None]:
+    """Let Ctrl-C, SIGTERM and SIGHUP stop what runs inside, and then raise `Stopped`.
+
+    A signal that was ignored before, as SIGHUP under `nohup`, stays ignored. After a stop
+    they all are: the tool is about to end, and another Ctrl-C must not disturb that.
+    """
+    # Ignored by the caller, it would turn every status of a program into 0.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    handlers = {
+        number: signal.signal(number, _request.note)
+        for number in REQUESTS
+        if signal.getsignal(number) is not signal.SIG_IGN
+    }
+    try:
+        yield
+    finally:
+        for number, handler in handlers.items():
+            signal.signal(number, signal.SIG_IGN if _request.signal else handler)
+        stopped_by, _request.signal = _request.signal, None
+        if stopped_by is not None:
+            raise Stopped(stopped_by)
+
+
+def run(
+    command: Command,
+    output: Output,
+    *,
+    lock: int | None = None,
+    grace: float | None = None,
+) -> int:
+    """Print a command and run it to its end; a dry run only prints it.
+
+    Args:
+        command: What to run. Its input is empty.
+        output: Where the command is printed.
+        lock: An open folder with a lock. The keeper keeps it until it has ended, also when
+            the tool is killed; the program does not get it.
+        grace: The seconds between the request to stop and the end by force; None is `GRACE`.
+
+    Returns:
+        The status of the program as a shell says it, 0 in a dry run.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop, and nothing is running any more.
+    """
+    _request.check()
+    output.command(command.text())
+    if output.dry_run:
+        return 0
+    flush()
+    grace = GRACE if grace is None else grace
+    reader, writer = os.pipe()
+    # The handler closes the pipe, so it has to know it before the keeper starts.
+    with os.fdopen(reader), FileIO(writer, "w") as _request.pipe:
+        _request.check()
+        keeper = subprocess.Popen(
+            [
+                *(sys.executable, "-I", "-S", _KEEPER, str(reader), str(grace)),
+                *command.args,
+            ],
+            cwd=command.folder,
+            env=command.environment(os.environ),
+            stdin=subprocess.DEVNULL,
+            pass_fds=[reader] if lock is None else [reader, lock],
+            start_new_session=True,
+        )
+        keeper.wait()
+    if keeper.returncode < 0:  # killed itself, so it could not end the others
+        end_session(keeper.pid, grace)
+    _request.check()
+    return shell_status(keeper.returncode)
+
+
+def ask(command: Command) -> subprocess.CompletedProcess[str]:
+    """Run a short program that changes nothing, and return its answer.
+
+    The user sees neither the command nor its output. A request to stop waits for its end.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        ToolError: The program cannot start or takes too long.
+    """
+    _request.check()
+    program = command.args[0]
+    try:
+        answer = subprocess.run(
+            command.args,
+            check=False,
+            cwd=command.folder,
+            env=command.environment(os.environ),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=QUESTION_LIMIT,
+        )
+    except OSError as error:
+        raise ToolError(f"cannot start {program}: {error.strerror}") from error
+    except subprocess.TimeoutExpired as error:
+        raise ToolError(
+            f"{Path(program).name} gave no answer within {QUESTION_LIMIT:g} seconds; "
+            "try it again"
+        ) from error
+    _request.check()
+    return answer

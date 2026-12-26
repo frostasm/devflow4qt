@@ -1,0 +1,74 @@
+"""Processes that a test starts: each has a mark in its arguments, and none is left."""
+
+import os
+import signal
+import subprocess
+import time
+from collections.abc import Callable, Collection, Generator
+from contextlib import contextmanager, suppress
+from pathlib import Path
+from uuid import uuid4
+
+LIMIT_S = 20.0
+
+
+@contextmanager
+def unique_mark() -> Generator[str]:
+    """Give a number of seconds for `sleep` that nobody else uses.
+
+    At the end no process with it may be running. One that is left is ended here, so that
+    a test that fails leaves nothing behind either.
+    """
+    mark = f"60.{uuid4().int}"
+    try:
+        yield mark
+    finally:
+        left = marked(mark)
+        for pid in left:
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        assert left == [], "processes of this test were still running"
+
+
+def marked(mark: str) -> list[int]:
+    """Return the running processes that have the mark in their arguments."""
+    found = []
+    for folder in Path("/proc").iterdir():
+        if folder.name.isdecimal():
+            with suppress(OSError):  # ended meanwhile
+                if mark.encode() in (folder / "cmdline").read_bytes():
+                    found.append(int(folder.name))
+    return found
+
+
+def wait_until(condition: Callable[[], bool], *, pause_s: float = 0.01) -> None:
+    """Wait until something has happened, and fail when it takes too long."""
+    deadline = time.monotonic() + LIMIT_S
+    while not condition():
+        assert time.monotonic() < deadline, "it has not happened"
+        time.sleep(pause_s)
+
+
+@contextmanager
+def started(
+    *arguments: str,
+    cwd: Path,
+    own_session: bool = False,
+    pass_fds: Collection[int] = (),
+) -> Generator[subprocess.Popen[str]]:
+    """Start a program and wait for its end; a test that fails kills it."""
+    with subprocess.Popen(
+        arguments,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        start_new_session=own_session,
+        pass_fds=pass_fds,
+    ) as process:
+        try:
+            yield process
+        except BaseException:
+            process.kill()
+            raise

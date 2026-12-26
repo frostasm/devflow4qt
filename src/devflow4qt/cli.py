@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Final, NoReturn, override
 
 from devflow4qt.output import COMMAND, Output, Status, Stopped, ToolError, flush
+from devflow4qt.process import stop_by_signals
 from devflow4qt.project import find_project
 
 DISTRIBUTION: Final = "devflow4qt"
@@ -127,7 +128,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         The exit status. Wrong arguments, `--help` and `--version` raise `SystemExit`.
     """
     try:
-        return _run(argv)
+        with stop_by_signals():
+            return _run(argv)
     except Stopped as stopped:
         with contextlib.suppress(Stopped):  # the terminal can be gone too
             Output().last(f"stopped by {stopped.signal.name}")

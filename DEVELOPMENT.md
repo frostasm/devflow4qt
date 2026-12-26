@@ -246,7 +246,8 @@ Plain pytest runs no coverage measurement or threshold check. `pytest --cov` col
 reports coverage and fails below the configured threshold. The full check separates collection
 (`pytest -n 4 --cov --cov-report= --cov-fail-under=0`) from `coverage report`.
 
-`[tool.coverage.run]` enables branch measurement and `source_pkgs = ["devflow4qt"]`.
+`[tool.coverage.run]` enables branch measurement and `source_pkgs = ["devflow4qt"]`, also in the processes that a test
+starts. Only `keeper.main()` is not seen, because it runs in an isolated Python.
 Only package code counts; tests and scripts do not. Modules that no test imports show as 0%.
 When renaming the package, update `source_pkgs`. `[tool.coverage.report] fail_under = 95`
 is the threshold that the owner has chosen: change it deliberately, record why, and obtain the
