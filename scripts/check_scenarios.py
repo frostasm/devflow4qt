@@ -1,8 +1,8 @@
 """Check that every scenario of the requirements has a test.
 
-A test names its scenario with `@pytest.mark.scenario("build", "First build")`: the capability and
-the heading in its `spec.md`. The requirements in force always count, those of a planned change only
-with `--change`.
+A test function names its scenario with `@pytest.mark.scenario("build", "First build")`: the capability and
+the heading in its `spec.md`. A mark anywhere else, as at a class, does not count. The requirements
+in force always count, those of a planned change only with `--change`.
 """
 
 import argparse
@@ -38,14 +38,24 @@ def read_scenarios(folder: Path) -> list[Scenario]:
     return scenarios
 
 
+def find_calls(module: ast.Module) -> Iterator[ast.Call]:
+    """Yield the marks of the test functions of a module."""
+    for function in module.body:
+        if isinstance(function, ast.FunctionDef) and function.name.startswith("test_"):
+            for mark in function.decorator_list:
+                if isinstance(mark, ast.Call) and ast.unparse(mark.func) == MARK:
+                    yield mark
+
+
 def find_marks(tests: Path) -> Iterator[tuple[str, Scenario | None]]:
-    """Yield the place of every mark and the scenario that it names, None for a wrong one."""
-    for path in sorted(tests.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if not isinstance(node, ast.Call) or ast.unparse(node.func) != MARK:
-                continue
-            place = f"{path.relative_to(tests.parent)}:{node.lineno}"
-            match node.args:
+    """Yield the place of every mark and the scenario that it names, None for a wrong one.
+
+    Pytest collects the functions `test_*` of the modules `test_*.py`.
+    """
+    for path in sorted(tests.rglob("test_*.py")):
+        for call in find_calls(ast.parse(path.read_text(encoding="utf-8"))):
+            place = f"{path.relative_to(tests.parent)}:{call.lineno}"
+            match call.args:
                 case [
                     ast.Constant(value=str(capability)),
                     ast.Constant(value=str(name)),

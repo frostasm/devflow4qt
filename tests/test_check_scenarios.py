@@ -111,16 +111,21 @@ def test_a_mark_needs_two_plain_strings(
     )
 
 
-def test_a_class_can_have_the_mark(
+def test_a_mark_counts_only_at_a_test(
     root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    first, second = f'{MARK}("cli", "First")\n', f'{MARK}("cli", "Second one")\n'
+    write(root, "tests/helpers.py", f"import pytest\n\n{first}def test_a(): ...\n")
     write(
         root,
         "tests/test_a.py",
-        "import pytest\n\n"
-        f'{MARK}("cli", "First")\n{MARK}("cli", "Second one")\nclass TestA: ...\n',
+        f"import pytest\n\n{first}class TestA: ...\n\n{second}def helper(): ...\n",
     )
-    assert run(root, capsys) == (0, "")
+    assert run(root, capsys) == (
+        1,
+        "cli: no test for the scenario `First`\n"
+        "cli: no test for the scenario `Second one`\n",
+    )
 
 
 def test_a_name_stands_once_in_a_capability(
