@@ -108,19 +108,18 @@ project.
 ## Continuous integration
 
 GitHub Actions runs `.github/workflows/ci.yml` on every push and pull request, with read-only
-permissions and no secrets. The job runs on Ubuntu 24.04 with Python 3.12 and has these steps:
+permissions and no secrets. Independent groups run at the same time, each in a job of its own on
+Ubuntu 24.04 with Python 3.12, so a result comes as soon as the slowest group is done:
 
-```sh
-uv run --locked betterleaks git . --include=merges,commit-messages \
-  --redact --no-allow-signatures --no-color
-./scripts/check
-uv run --locked prek run --all-files
-uv build
-```
+| Group | What it does |
+|---|---|
+| secrets in the history | betterleaks reads all commits, with merges and messages |
+| full check | `./scripts/check` |
+| hooks on all files | `uv run --locked prek run --all-files`, because a hook on a computer can be missing or skipped |
+| package | builds the package and starts the command from it, outside of the repository |
 
-The first step looks for secrets in the whole history, with merges and commit messages. The third
-one repeats the hooks for files on all files, because a hook on a computer can be missing or
-skipped. The other rules for commit messages are checked only on the computer.
+The rules for commit messages are checked only on the computer. A new group is one more entry in
+the matrix of the workflow; it may not need the result of another one.
 
 The check syncs the locked environment itself and fails on a stale `uv.lock`. The actions are
 pinned to full commit SHAs, each with its version in a comment: when updating one, change both.
