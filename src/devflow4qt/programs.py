@@ -26,16 +26,23 @@ GERSEMI: Final = "gersemi"
 
 # Where the package of a program has it, below the folder of its installation. The last
 # place is that of the version of the tool. Older packages of Ninja have a script of
-# Python there, so their place stands first. gersemi has no program file: its script in
-# `bin` does not find its packages. Its place is that of the module which Python runs.
+# Python there, so their place stands first. clang-format has had another one before
+# version 10. gersemi has no program file: its script in `bin` does not find its
+# packages. Its place is that of the module which Python runs.
 _PLACES: Final = {
     "cmake": ("cmake/data/bin/cmake",),
     "ninja": ("ninja/data/bin/ninja", "bin/ninja"),
-    CLANG_FORMAT: ("clang_format/data/bin/clang-format",),
+    CLANG_FORMAT: (
+        "clang_format/bin/clang-format",
+        "clang_format/data/bin/clang-format",
+    ),
     GERSEMI: ("gersemi/__main__.py",),
 }
 # The packages that a program needs beside its own. Each has a version too.
 _NEEDS: Final = {GERSEMI: ("pyyaml",)}  # to read its settings
+# The first version of a program that the tool can work with. An older gersemi needs
+# other packages too, whose versions nobody would fix.
+_OLDEST: Final = {GERSEMI: "0.28.0"}
 _LOCK_FILE: Final = "uv.lock"  # also the origin of a version that it fixes
 _PYPROJECT: Final = "pyproject.toml"
 _GROUP: Final = "dev"
@@ -164,9 +171,14 @@ def _described(program: Program) -> str:
     return f"{title}{place} (the version of {program.origin})"
 
 
-def _program_of_the_tool(name: str, project: Path, output: Output) -> Program:
+def _versions_of_the_tool() -> dict[str, str]:
     data = resources.files("devflow4qt").joinpath("data", "programs.json")
-    versions = json.loads(data.read_text(encoding="utf-8"))
+    versions: dict[str, str] = json.loads(data.read_text(encoding="utf-8"))
+    return versions
+
+
+def _program_of_the_tool(name: str, project: Path, output: Output) -> Program:
+    versions = _versions_of_the_tool()
     packages = (name, *_NEEDS.get(name, ()))
     program = _provide(
         name,
@@ -183,15 +195,47 @@ def _program_of_the_tool(name: str, project: Path, output: Output) -> Program:
 def _locked_program(
     name: str, locked: _Locked, project: Path, output: Output
 ) -> Program | None:
-    """Return the program of the lines of a lock; None when none is for this computer."""
-    if not locked.lines:
+    """Return the program of the lines of a lock; None when none is for this computer.
+
+    Raises:
+        ToolError: The lock fixes a version that the tool cannot work with.
+    """
+    packages = {_name_of(line) for line in locked.lines}
+    if name not in packages:
         return None
+    # A project can take a package out of its lock, which the program still needs.
+    missing = [need for need in _NEEDS.get(name, ()) if need not in packages]
+    requirements = [
+        *locked.lines,
+        *(f"{need}=={_versions_of_the_tool()[need]}" for need in missing),
+    ]
     # Only a single line without a marker tells the version; otherwise uv has to choose.
-    pin = re.fullmatch(rf"{name}==([\w.+!-]+)", "\n".join(locked.lines))
+    own = "\n".join(line for line in locked.lines if _name_of(line) == name)
+    pin = re.fullmatch(rf"{name}==([\w.+!-]+)", own)
     version = pin[1] if pin else ""
-    return _provide(
-        name, version, locked.lines, origin=_LOCK_FILE, project=project, output=output
+    _refuse_too_old(name, version, locked.lock)  # before anything is installed
+    program = _provide(
+        name, version, requirements, origin=_LOCK_FILE, project=project, output=output
     )
+    if program is not None:
+        _refuse_too_old(name, program.version, locked.lock)
+    return program
+
+
+def _refuse_too_old(name: str, version: str, lock: Path) -> None:
+    """End the run for a fixed version that is too old; an unknown one passes."""
+    oldest = _OLDEST.get(name)
+    if oldest and version and _numbers(version) < _numbers(oldest):
+        raise ToolError(
+            f"{shown(lock)} fixes {name} {version}, and {COMMAND} needs {oldest} or "
+            f"newer; name {name}>={oldest} in the group {_GROUP} of {_PYPROJECT}, and "
+            "run uv lock",
+            Status.WRONG,
+        )
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    return tuple(map(int, re.findall(r"\d+", version)))
 
 
 def _provide(
@@ -394,8 +438,11 @@ def _locked_requirements(
         output.unknown(f"which versions {shown(lock)} fixes, because uv is not there")
         return {}
     lines = _export(uv, lock, project, output)
+    packages = {name: (name, *_NEEDS.get(name, ())) for name in wanted}
     return {
-        name: _Locked(lock, tuple(line for line in lines if _name_of(line) == name))
+        name: _Locked(
+            lock, tuple(line for line in lines if _name_of(line) in packages[name])
+        )
         for name in wanted
     }
 

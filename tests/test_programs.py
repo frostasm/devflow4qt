@@ -871,3 +871,130 @@ def test_no_line_for_this_computer(
     assert notice in capsys.readouterr().err
     assert find_programs(("ninja",), project, Output())["ninja"] == expected
     assert capsys.readouterr() == ("", notice)
+
+
+# --- The formatters of a project
+
+# gersemi takes `--config` from this version on, and the tool hands it its settings so.
+OLDEST_GERSEMI: Final = "0.28.0"
+
+
+def test_the_oldest_clang_format(data: Path, project: Path) -> None:
+    """Older packages have the program at another place."""
+    write_pyproject(project, '"clang-format==6.0.1"')
+    lock(project)
+    found = find_programs((CLANG_FORMAT,), project, Output())[CLANG_FORMAT]
+    path = data / "programs/clang-format-6.0.1/clang_format/bin/clang-format"
+    assert found == Program(CLANG_FORMAT, "6.0.1", path, "uv.lock")
+    assert version_line(path).startswith("clang-format version 6.0.1")
+
+
+def test_a_dry_run_cannot_tell_where_clang_format_is(
+    data: Path, project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_pyproject(project, '"clang-format==18.1.8"')
+    lock(project)
+    find_programs((CLANG_FORMAT,), project, Output(dry_run=True))
+    assert capsys.readouterr().err == (
+        "devflow4qt: notice: only a real run can find out where the package of "
+        "clang-format 18.1.8 has its program; the commands name the place of newer "
+        "packages\n"
+    )
+
+
+def test_the_oldest_gersemi(data: Path, project: Path) -> None:
+    write_pyproject(project, f'"gersemi=={OLDEST_GERSEMI}"')
+    lock(project)
+    found = find_programs((GERSEMI,), project, Output())[GERSEMI]
+    assert (found.version, found.origin) == (OLDEST_GERSEMI, "uv.lock")
+    (project / "settings.json").write_text('{"indent": 2}', encoding="utf-8")
+    (project / "a.cmake").write_text("IF(A)\nset(B 1)\nENDIF()\n", encoding="utf-8")
+    arguments = ("--config", "settings.json", "-i", "a.cmake")
+    answer = ask(gersemi_command(found, arguments, project))
+    assert (answer.returncode, answer.stderr) == (0, "")
+    assert (project / "a.cmake").read_text(encoding="utf-8") == (
+        "if(A)\n  set(B 1)\nendif()\n"
+    )
+
+
+def test_gersemi_and_its_parser_come_from_the_lock(
+    data: Path, project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_pyproject(project, '"gersemi==0.29.0", "pyyaml==6.0.2"')
+    lock(project)
+    found = find_programs((GERSEMI,), project, Output(dry_run=True))[GERSEMI]
+    folder = found.path.parents[1]
+    assert found == Program(GERSEMI, "0.29.0", folder / GERSEMI_PLACE, "uv.lock")
+    assert re.fullmatch(r"gersemi-[0-9a-f]{16}", folder.name)
+    requirements = "gersemi==0.29.0 pyyaml==6.0.2"
+    line = install_line(data, folder.name, requirements, uv_path())
+    assert capsys.readouterr() == (f"{line}\n", "")
+
+
+def test_a_parser_that_the_lock_chooses_for_gersemi(
+    data: Path, project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The group names gersemi alone; the lock still fixes its PyYAML."""
+    constraint = '[tool.uv]\nconstraint-dependencies = ["pyyaml==6.0.2"]\n'
+    write_pyproject(project, '"gersemi==0.29.0"', constraint)
+    lock(project)
+    find_programs((GERSEMI,), project, Output(dry_run=True))
+    assert " gersemi==0.29.0 pyyaml==6.0.2 && " in capsys.readouterr().out
+
+
+def test_a_lock_without_the_parser(
+    data: Path, project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A project can take it out of its lock; the parser of the tool is used then."""
+    excluded = '[tool.uv]\nexclude-dependencies = ["pyyaml"]\n'
+    write_pyproject(project, '"gersemi==0.29.0"', excluded)
+    lock(project)
+    find_programs((GERSEMI,), project, Output(dry_run=True))
+    assert " gersemi==0.29.0 pyyaml==6.0.5 && " in capsys.readouterr().out
+
+
+def test_no_line_of_gersemi_for_this_computer(
+    data: Path, project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A line of the parser alone does not make a version of the project."""
+    write_pyproject(project, '"gersemi==0.29.0 ; sys_platform == \'win32\'", "pyyaml"')
+    lock(project)
+    found = find_programs((GERSEMI,), project, Output())[GERSEMI]
+    assert (found.version, found.origin) == ("0.30.0", "devflow4qt")
+    assert (
+        f"devflow4qt: notice: no line of {project}/uv.lock for gersemi is for this "
+        "computer; the version of the tool is used\n"
+    ) in capsys.readouterr().err
+
+
+def too_old(project: Path, version: str) -> str:
+    return (
+        f"{project}/uv.lock fixes gersemi {version}, and devflow4qt needs "
+        f"{OLDEST_GERSEMI} or newer; name gersemi>={OLDEST_GERSEMI} in the group dev "
+        "of pyproject.toml, and run uv lock"
+    )
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+@pytest.mark.parametrize("version", ["0.27.7", "0.9.0"])
+def test_a_gersemi_that_is_too_old(
+    version: str, dry_run: bool, data: Path, project: Path
+) -> None:
+    """Nothing is installed: 0.9.0 could not be, its parser has no wheel."""
+    write_pyproject(project, f'"gersemi=={version}"')
+    lock(project)
+    with pytest.raises(ToolError) as error:
+        find_programs((GERSEMI,), project, Output(dry_run=dry_run))
+    assert str(error.value) == too_old(project, version)
+    assert error.value.status == Status.WRONG
+    assert not data.exists()
+
+
+def test_a_gersemi_that_turns_out_too_old(data: Path, project: Path) -> None:
+    """With a marker, only the installation tells which version uv has chosen."""
+    write_pyproject(project, "\"gersemi==0.27.7 ; sys_platform == 'linux'\"")
+    lock(project)
+    with pytest.raises(ToolError) as error:
+        find_programs((GERSEMI,), project, Output())
+    assert str(error.value) == too_old(project, "0.27.7")
+    assert error.value.status == Status.WRONG
