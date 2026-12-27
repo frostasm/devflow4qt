@@ -6,7 +6,7 @@ import platform
 import re
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -29,8 +29,10 @@ class Steps:
 
     status: int = 0
     during: Callable[[], object] = lambda: None
+    ran: list[list[str]] = field(default_factory=list)
 
     def __call__(self, args: list[str], root: Path) -> int:
+        self.ran.append(args)
         self.during()
         return self.status
 
@@ -92,6 +94,7 @@ def repository(tmp_path: Path) -> Path:
     git(root, "init", "--quiet", "--initial-branch=main")
     write(root, ".gitignore", "*.log\n")
     write(root, "src/a.py", "a = 1\n")
+    write(root, "src/twin.py", "a = 1\n")
     write(root, "run.sh", "true\n")
     (root / "link").symlink_to("src/a.py")
     commit(root)
@@ -145,7 +148,24 @@ def test_a_passed_check_is_not_repeated(check: Check, repository: Path) -> None:
 
 def test_without_the_option_everything_runs_again(check: Check) -> None:
     check.passes()
+    once = list(check.steps.ran)
+    assert once
     check.passes()
+    assert check.steps.ran == once * 2
+
+
+def test_the_option_is_not_abbreviated(check: Check) -> None:
+    with pytest.raises(SystemExit) as end:
+        check.run("--unless")
+    assert end.value.code == 2
+
+
+def test_an_earlier_state_still_counts(check: Check, repository: Path) -> None:
+    check.passes()
+    write(repository, "src/a.py", "a = 2\n")
+    check.passes()
+    write(repository, "src/a.py", "a = 1\n")
+    assert check.skips()
 
 
 def test_commits_and_worktrees_do_not_count(
@@ -179,12 +199,12 @@ def change_executable_bit(root: Path, patch: pytest.MonkeyPatch) -> None:
 
 def change_link_target(root: Path, patch: pytest.MonkeyPatch) -> None:
     (root / "link").unlink()
-    (root / "link").symlink_to("run.sh")
+    (root / "link").symlink_to("src/twin.py")
 
 
 def change_link_to_file(root: Path, patch: pytest.MonkeyPatch) -> None:
     (root / "link").unlink()
-    write(root, "link", "src/a.py")
+    write(root, "link", "a = 1\n")
 
 
 def add_file(root: Path, patch: pytest.MonkeyPatch) -> None:
@@ -252,6 +272,8 @@ def test_a_name_that_is_not_utf8(check: Check, repository: Path) -> None:
     write(repository, "a\udcff", "x\n")
     check.passes()
     assert check.skips()
+    write(repository, "a\udcff", "y\n")
+    assert not check.skips()
 
 
 def test_a_file_changed_during_the_check(check: Check, repository: Path) -> None:
@@ -263,30 +285,97 @@ def test_a_file_changed_during_the_check(check: Check, repository: Path) -> None
     assert not record(repository).exists()
 
 
-def test_a_failed_check_saves_and_removes_nothing(
+def change_and_change_back(root: Path) -> None:
+    write(root, "src/a.py", "a = 2\n")
+    write(root, "src/a.py", "a = 1\n")
+
+
+def replace_by_the_same(root: Path) -> None:
+    write(root, "src/new", "a = 1\n")
+    (root / "src/new").replace(root / "src/a.py")
+
+
+@pytest.mark.parametrize("change", [change_and_change_back, replace_by_the_same])
+def test_a_change_that_is_undone_during_the_check(
+    check: Check, repository: Path, change: Callable[[Path], None]
+) -> None:
+    check.steps.during = lambda: change(repository)
+    status, _, err = check.run()
+    assert status == 0
+    assert err == "The result is not remembered: files changed during the check.\n"
+    assert not record(repository).exists()
+
+
+def test_a_failed_check_takes_the_earlier_pass_away(
     check: Check, repository: Path
 ) -> None:
     check.passes()
-    before = record(repository).read_bytes()
+    write(repository, "src/a.py", "a = 2\n")
+    check.passes()
+    of_the_others = passes_on_record(repository)[1:]
+    write(repository, "src/a.py", "a = 1\n")
     check.steps.status = 1
     status, out, err = check.run()
     assert (status, err) == (1, "")
     assert "Failed steps: sync\n" in out
-    assert record(repository).read_bytes() == before
+    assert passes_on_record(repository) == of_the_others
+    assert check.run(OPTION)[0] == 1
+
+
+def test_a_failed_check_of_new_files_leaves_the_record(
+    check: Check, repository: Path
+) -> None:
+    check.passes()
+    before = record(repository).read_bytes()
     write(repository, "src/a.py", "a = 2\n")
+    check.steps.status = 1
     assert check.run(OPTION)[0] == 1
     assert record(repository).read_bytes() == before
+
+
+@not_as_root
+def test_a_record_that_cannot_be_written(check: Check, repository: Path) -> None:
+    (repository / ".git").chmod(0o500)
+    try:
+        status, _, err = check.run()
+    finally:
+        (repository / ".git").chmod(0o755)
+    assert status == 0
+    assert err == (
+        "The result is not remembered: full-check.json in the common folder of Git: "
+        "Permission denied.\n"
+    )
+
+
+@not_as_root
+def test_a_pass_that_cannot_be_taken_away(check: Check, repository: Path) -> None:
+    check.passes()
+    check.steps.status = 1
+    (repository / ".git").chmod(0o500)
+    try:
+        status, _, err = check.run()
+    finally:
+        (repository / ".git").chmod(0o755)
+    assert status == 1
+    assert err == (
+        "An earlier pass cannot be taken off the record: full-check.json in the "
+        "common folder of Git: Permission denied.\n"
+    )
 
 
 def interrupt() -> None:
     raise KeyboardInterrupt
 
 
-def test_an_interrupted_check_saves_nothing(check: Check, repository: Path) -> None:
+def test_an_interrupted_check_saves_and_removes_nothing(
+    check: Check, repository: Path
+) -> None:
+    check.passes()
+    before = record(repository).read_bytes()
     check.steps.during = interrupt
     with pytest.raises(KeyboardInterrupt):
         check.run()
-    assert not record(repository).exists()
+    assert record(repository).read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -307,13 +396,15 @@ def test_a_pass_counts_for_12_hours(
     assert check.skips() == skipped
 
 
-def assert_runs_and_leaves_the_record(check: Check) -> None:
+def assert_runs_and_leaves_the_record(
+    check: Check, reason: str = " cannot be used; remove it"
+) -> None:
     status, out, err = check.run(OPTION)
     assert status == 0
     assert out.endswith("All checks passed.\n")
     assert err == (
-        "The result is not remembered: full-check.json in the common folder of Git "
-        "cannot be used; remove it.\n"
+        "The result is not remembered: full-check.json in the common folder of Git"
+        f"{reason}.\n"
     )
 
 
@@ -349,7 +440,7 @@ def test_a_broken_record(check: Check, repository: Path, content: bytes) -> None
 
 def test_an_unreadable_record(check: Check, repository: Path) -> None:
     record(repository).mkdir()
-    assert_runs_and_leaves_the_record(check)
+    assert_runs_and_leaves_the_record(check, ": Is a directory")
 
 
 def test_only_the_last_20_passes_stay(check: Check, repository: Path) -> None:
@@ -370,7 +461,8 @@ def assert_runs_without_a_fingerprint(check: Check) -> None:
     assert out.endswith("All checks passed.\n")
     assert err == (
         "The result is not remembered: the checked files have no fingerprint "
-        "(Git has to list them, and each has to be readable).\n"
+        "(Git has to list them, each has to be a readable file, and no link may "
+        "lead out of the checkout).\n"
     )
 
 
@@ -383,8 +475,23 @@ def test_without_git(
 
 
 def test_outside_of_a_repository(check: Check, tmp_path: Path) -> None:
-    check.use(tmp_path / "no-repository")
-    (tmp_path / "no-repository/scripts").mkdir(parents=True)
+    folder = tmp_path / "no-repository"
+    (folder / "scripts").mkdir(parents=True)
+    # Git refuses this and looks no further, also when pytest's folder is in a repository.
+    write(folder, ".git", "gitdir: nowhere\n")
+    check.use(folder)
+    assert_runs_without_a_fingerprint(check)
+
+
+def test_a_git_that_takes_too_long(
+    check: Check, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    check.passes()
+    slow = tmp_path / "slow/git"
+    write(slow.parent, slow.name, "#!/bin/sh\nexec /bin/sleep 30\n")
+    slow.chmod(0o755)
+    monkeypatch.setenv("PATH", str(slow.parent))
+    monkeypatch.setattr(check.module, "GIT_TIMEOUT_S", 0.1)
     assert_runs_without_a_fingerprint(check)
 
 
@@ -420,6 +527,25 @@ def test_a_repository_inside(check: Check, repository: Path) -> None:
     git(inner, "init", "--quiet")
     write(inner, "test_a.py", "")
     assert_runs_without_a_fingerprint(check)
+
+
+@pytest.mark.parametrize(
+    "target", ["../outside.py", "{tmp}/outside.py", "../no-such-file", ".."]
+)
+def test_a_link_that_leads_out(
+    check: Check, repository: Path, tmp_path: Path, target: str
+) -> None:
+    write(tmp_path, "outside.py", "a = 1\n")
+    (repository / "out").symlink_to(target.format(tmp=tmp_path))
+    assert_runs_without_a_fingerprint(check)
+
+
+def test_links_that_stay_inside(check: Check, repository: Path) -> None:
+    (repository / "folder").symlink_to("src")
+    (repository / "whole").symlink_to(repository)
+    (repository / "loop").symlink_to("loop")
+    check.passes()
+    assert check.skips()
 
 
 def test_the_variables_of_a_hook(
