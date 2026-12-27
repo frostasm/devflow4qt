@@ -1,0 +1,39 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the design of test after a review"
+note: >-
+  What the models had only read or remembered was tried first with CTest 4.4.5: folders without a test file, test files of an earlier run, names in the report, tests of one name, and what a question to CTest writes.
+findings: 33
+taken_over: all others
+same:
+  - [claude-opus-5-6 1, gpt-6.2-sol 2 in part]
+  - [claude-opus-5-6 3, gpt-6.2-sol 5]
+  - [claude-opus-5-6 4, 13 and 14, gpt-6.2-sol 4]
+  - [claude-opus-5-6 6, gpt-6.2-sol 8 in part]
+  - [claude-opus-5-6 7, gpt-6.2-sol 11]
+  - [claude-opus-5-6 8, gpt-6.2-sol 3 in part]
+  - [claude-opus-5-6 9, gpt-6.2-sol 14]
+  - [claude-opus-5-6 11 and 12, gpt-6.2-sol 1]
+  - [claude-opus-5-6 16, gpt-6.2-sol 12]
+  - [claude-opus-5-6 17, gpt-6.2-sol 13]
+rejected:
+  - finding: gpt-6.2-sol 2, in part
+    reason: >-
+      A command over several lines leads to a build first. That is slower and not wrong, and a parser for the language of CMake would be more than this is worth.
+  - finding: gpt-6.2-sol 3, in part
+    reason: >-
+      The question to CTest does not get the lock: a program that a test file starts could keep it for ever, and the folder would then be locked for no visible reason. It is not printed, because the printed run does all that it does; when it fails, its command is shown.
+  - finding: gpt-6.2-sol 6
+    reason: >-
+      CTest has no stream of its own for its lines. A failed test would have to print the next line of the outer CTest with the right number, total and test while this test is running. Then this line is left out and the one of CTest is printed, so nothing is lost but the time in it. The design names it as a risk, and the
+      requirement now says which lines stay.
+  - finding: gpt-6.2-sol 7, in part
+    reason: >-
+      Tried: the report does not tell two tests of one name apart, and a test that needs a fixture with its own name is an error of CTest. What passed is counted for the fixture first, so no success is reported that was none. A list that changes between the question and the run is not looked for, except that an entry must not
+      be missing.
+  - finding: gpt-6.2-sol 8, in part
+    reason: >-
+      The report of the run before is removed before the next one. It is not needed any more, and an old one could be taken for a new one.
+  - finding: gpt-6.2-sol 9, in part
+    reason: >-
+      Numbers instead of names would make long choices possible, but nobody can read them in a printed command, and they change with the project. The limit is now a requirement.

@@ -250,7 +250,8 @@ def check_dry_run(dry: Result, real: Result) -> None:
     assert len(commands) == (1 if real.status else 2), real.err
     # Every build here is one of Ninja, so what a dry run cannot know is there.
     if (
-        "whether the last command ends with -- --quiet" in dry.err and not real.status
+        "whether the command that builds ends with -- --quiet" in dry.err
+        and not real.status
     ):  # a preset in a new folder
         assert commands[-1].endswith(" -- --quiet"), real.err
     foretold = FORETOLD_QT.search(dry.last)

@@ -189,9 +189,9 @@ def test_a_value_that_cannot_be_shown(tool: Tool, tmp_path: Path) -> None:
     )
     assert result.status == 0
     assert notices(result.err) == [
-        "the printed command for building leaves out KIND, OTHER of the preset 'mine', "
-        "because it is not certain which variables of the caller are in the values; "
-        "set them yourself when you paste it"
+        "the printed commands that follow the one for configuring leave out KIND, OTHER "
+        "of the preset 'mine', because it is not certain which variables of the caller "
+        "are in the values; set them yourself when you paste one"
     ]
     assert cmake_lines(result.err)[1].startswith("env EMPTY= /")
     assert (project / "build/mine/kind").read_text(encoding="utf-8") == "true!\n"

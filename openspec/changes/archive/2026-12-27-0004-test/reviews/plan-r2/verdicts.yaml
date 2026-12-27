@@ -1,0 +1,41 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the design of test after a second review"
+  - "feat: read from CTest which tests there are and how they ended"
+note: >-
+  Tried first: test files with nine versions of CMake from 3.21 to 4.4.5, a `CTestCustom.cmake`, and the size of an expression with 3.21 and 4.4.5. The rule for old test files was wrong for every CMake below 4.0, so a mark in the file replaces its time. A question does not start the commands that `CTestCustom.cmake` names, but it runs this file as a script, so its folder is not certain.
+findings: 25
+taken_over: all others
+same:
+  - [claude-opus-5-6 1, gpt-6.2-sol 3]
+  - [claude-opus-5-6 2, gpt-6.2-sol 1]
+  - [claude-opus-5-6 3, gpt-6.2-sol 9]
+  - [claude-opus-5-6 6, gpt-6.2-sol 8]
+rejected:
+  - finding: claude-opus-5-6 5
+    reason: >-
+      The new text of the notice is right for `build` too, and two texts for the same thing would be one more place to maintain. The three tests change with it.
+  - finding: gpt-6.2-sol 1, in part
+    reason: >-
+      A test file outside of the build folder is marked and named as every other. The first line of CMake in it shows whose file it is.
+  - finding: gpt-6.2-sol 3, in part
+    reason: >-
+      The question is not printed; the requirement now says so. When the tool is killed during a question, the log of the last run lies beside its place under another name, so it is not lost, and no other run has to know of it.
+  - finding: gpt-6.2-sol 4
+    reason: >-
+      What a program leaves behind after CTest has ended with 0 stays, as after plain CTest and after `build`. The requirement about stopped tests is about a run that is stopped while tests run.
+  - finding: gpt-6.2-sol 5
+    reason: >-
+      Both examples need a program that prints the next line of this very CTest with its number, total, test and name. CTest offers no other source, and to show all lines would undo the requirement for everybody. The design names what is lost then.
+  - finding: gpt-6.2-sol 6
+    reason: >-
+      The example needs an included file that registers other tests in the run than a moment before, with the name of a chosen test given to a fixture. The design names it as a risk.
+  - finding: gpt-6.2-sol 7
+    reason: >-
+      The file has the name of the tool, in the build folder. Who writes there by hand under this name wants the file of the tool.
+  - finding: gpt-6.2-sol 10, in part
+    reason: >-
+      No computed plan of the fixtures: the notice comes after the run and is about the tests that have run.
+  - finding: gpt-6.2-sol 12, in part
+    reason: >-
+      The interfaces of the plan were corrected, and the three implementers who had begun were told. The mutation tester looks at the code that stops processes and at the files that are marked and moved; the later parts add neither.

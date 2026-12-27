@@ -48,6 +48,7 @@ SAMPLES: Final = {
     "-D": "A=x y",
     "--qt-path": "-c d",
 }
+SAMPLES_OF_TEST: Final = {**SAMPLES, "--label": "-x"}
 # Whoever pastes a line wants the build.
 NOT_REPEATED: Final = {"--dry-run", "--help"}
 
@@ -81,22 +82,52 @@ def test_a_suggested_command(given: list[str], text: str) -> None:
     assert suggest(arguments) == f"devflow4qt build{text}"
 
 
-def test_every_option_is_repeated() -> None:
-    """A new option of `build` needs its place in the offered commands."""
+@pytest.mark.parametrize(
+    ("command", "samples"), [("build", SAMPLES), ("test", SAMPLES_OF_TEST)]
+)
+def test_every_option_is_repeated(
+    command: str, samples: Mapping[str, str | None]
+) -> None:
+    """A new option of a command needs its place in the offered commands."""
     parser = build_parser()
     options = {
         next((name for name in action.option_strings if name.startswith("--")), "-D")
-        for action in parser.commands["build"]._actions
+        for action in parser.commands[command]._actions
+        if action.option_strings
     }
-    assert options - NOT_REPEATED == set(SAMPLES)
-    for name, value in SAMPLES.items():
+    assert options - NOT_REPEATED == set(samples)
+    for name, value in samples.items():
         short = name if value is None else f"{name}={value}"
-        words = ["build", f"-D{value}" if name == "-D" else short]
+        words = [command, f"-D{value}" if name == "-D" else short]
         run = parser.parse_args(words)
         line = shlex.split(suggest(Arguments.of(run)))
         assert line[0] == "devflow4qt"
         assert parser.parse_args(line[1:]) == run, name
-        assert run != parser.parse_args(["build"]), name
+        assert run != parser.parse_args([command]), name
+
+
+@pytest.mark.parametrize(
+    ("arguments", "text"),
+    [
+        (Arguments("test", names=["io", "a b", "io"]), " io 'a b' io"),
+        (Arguments("test", names=["io", "-x"]), " -- io -x"),
+        (Arguments("test", names=["--"]), " -- --"),
+        (Arguments("test", names=["-"], labels=["quick"]), " --label quick -- -"),
+        (
+            Arguments(
+                *("test", None, "release"),
+                defines=["A=1"],
+                jobs=2,
+                verbose=True,
+                names=["io"],
+                labels=["x y", "-z"],
+            ),
+            " --preset release -DA=1 --jobs 2 --verbose --label 'x y' --label=-z io",
+        ),
+    ],
+)
+def test_names_and_labels_are_repeated(arguments: Arguments, text: str) -> None:
+    assert suggest(arguments) == f"devflow4qt test{text}"
 
 
 def test_a_command_without_the_options_of_build() -> None:

@@ -7,7 +7,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TextIO
 
@@ -21,6 +21,7 @@ from devflow4qt.output import (
     ToolError,
     limit_writing,
     shown,
+    write,
 )
 from tests.processes import LIMIT_S
 
@@ -42,6 +43,14 @@ there = [n for n in range(1024) if os.path.exists(f"/proc/self/fd/{n}")]
 with open("open", "w") as file:
     file.write(f"{there} {status}")
 """
+
+
+@pytest.fixture(autouse=True)
+def no_limit() -> Iterator[None]:
+    """Let no request to stop count but that of the test itself."""
+    limit_writing(limited=False)
+    yield
+    limit_writing(limited=False)
 
 
 def pipe() -> tuple[int, TextIO]:
@@ -104,6 +113,16 @@ def test_a_line_is_written_out_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     os.close(reader)
 
 
+def test_bytes_are_written_as_they_are(monkeypatch: pytest.MonkeyPatch) -> None:
+    reader, stream = pipe()
+    write(stream, "text\n")
+    write(stream, b"no text \xff\r\n\r")
+    os.set_blocking(reader, False)
+    assert os.read(reader, 100) == b"text\nno text \xff\r\n\r"
+    stream.close()
+    os.close(reader)
+
+
 @pytest.mark.parametrize(
     ("open_stream", "verbose", "short"),
     [(pipe, False, True), (pipe, True, False), (terminal, False, False)],
@@ -149,6 +168,25 @@ def test_a_reader_that_is_gone_stops_the_tool(
     assert [os.fstat(stream.fileno()).st_rdev for stream in streams] == [NULL, NULL]
     for stream in streams:
         stream.close()
+
+
+def test_a_reader_that_is_gone_after_a_request_to_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The tool ends anyway, and its last line may still reach the other stream.
+    gone, out = pipe()
+    reader, err = pipe()
+    os.close(gone)
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "stderr", err)
+    limit_writing(limited=True)
+    write(out, b"a line\n")
+    Output().last("stopped by SIGINT")
+    assert os.fstat(out.fileno()).st_rdev == NULL
+    out.close()
+    err.close()
+    assert os.read(reader, 100) == b"devflow4qt: stopped by SIGINT\n"
+    os.close(reader)
 
 
 @pytest.mark.parametrize(
@@ -224,7 +262,8 @@ def test_streams_that_the_caller_has_closed(
     assert (tmp_path / "open").read_text("utf-8") == "[0, 1, 2] 0"
 
 
-def test_the_bytes_of_a_path(tmp_path: Path) -> None:
+@pytest.mark.parametrize("options", [(), ("-u",)], ids=["buffered", "unbuffered"])
+def test_the_bytes_of_a_path(options: tuple[str, ...], tmp_path: Path) -> None:
     """They are written as they are; a letter without an encoding is escaped."""
     # A name with a byte that is no text, and a letter that ASCII does not have.
     script = """
@@ -235,7 +274,7 @@ Output().command("errors \\udcff \\xfc")
 Output(dry_run=True).command("output \\udcff \\xfc")
 """
     result = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, *options, "-c", script],
         cwd=tmp_path,
         env={**os.environ, "PYTHONIOENCODING": "ascii"},
         capture_output=True,

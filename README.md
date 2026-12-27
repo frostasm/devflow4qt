@@ -38,7 +38,7 @@ for that. A Qt on the computer that fits is used as it is. Otherwise
 
 ## Status
 
-In preparation: nothing is released yet. `build` works on Linux, the other commands are still to come.
+In preparation: nothing is released yet. `build` and `test` work on Linux, the other commands are still to come.
 
 ## Build a project
 
@@ -64,6 +64,25 @@ uvx --from git+https://github.com/frostasm/devflow4qt devflow4qt build
   token that a preset passes on is in the log then, as with plain CMake.
 
 `devflow4qt build --help` has every option, with examples.
+
+## Test a project
+
+`devflow4qt test`, in the folder of the project, is all that it takes. It builds the project first, as `devflow4qt build` does with the same
+options, and then runs the tests that the project registers for CTest:
+
+| Command | What it does |
+|---|---|
+| `devflow4qt test` | builds in `build/dev` and runs all tests |
+| `devflow4qt test io net` | runs only the tests with exactly these names |
+| `devflow4qt test --label quick -j 4` | runs the tests with this label, at most 4 at the same time |
+| `devflow4qt test --preset asan` | runs them in the build that finds memory errors, leaks and undefined behavior |
+
+- The exit status is 0 only when a chosen test has passed and none has failed. A project without tests and a misspelled name are errors.
+- The output of a failed test is shown completely, and the last line has the command that runs the failed tests again.
+- The log of CTest and a report in the format of JUnit, `devflow4qt.xml`, are in `Testing/Temporary/` of the build folder.
+- Without a display, tests with windows run all the same, with `QT_QPA_PLATFORM=offscreen`.
+
+`devflow4qt test --help` has the rest.
 
 ## Start it in a project
 

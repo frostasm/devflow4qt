@@ -1,4 +1,4 @@
-"""`build` with two real Qts, where a stand-in would not show the behavior.
+"""`build` and `test` with two real Qts, where a stand-in would not show the behavior.
 
 `DEVFLOW4QT_TEST_QT` names their folders, the older one first. Without it these tests
 are skipped; `DEVFLOW4QT_NEEDS_QT=1` makes them fail instead.
@@ -24,6 +24,7 @@ from tests.support import (
     Result,
     built,
     contents,
+    ctest_lines,
     end,
     notices,
     packages,
@@ -164,6 +165,49 @@ int main()
 }
 
 #include "main.moc"
+"""
+
+# A test that shows a window, and one that counts on from its argument.
+WINDOW: Final = """\
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+enable_testing()
+add_executable(window window.cpp)
+target_link_libraries(window PRIVATE Qt6::Widgets)
+add_test(NAME window COMMAND window)
+"""
+WINDOW_SOURCE: Final = """\
+#include <QApplication>
+#include <QTimer>
+#include <QWidget>
+
+int main(int argc, char *argv[])
+{
+    QApplication app(argc, argv);
+    QWidget window;
+    window.show();
+    QTimer::singleShot(0, &app, &QCoreApplication::quit);
+    return app.exec();
+}
+"""
+COUNTS: Final = """\
+find_package(Qt6 REQUIRED COMPONENTS Core)
+enable_testing()
+add_executable(count count.cpp)
+target_link_libraries(count PRIVATE Qt6::Core)
+add_test(NAME small COMMAND count 1)
+add_test(NAME large COMMAND count 2147483647)
+"""
+COUNTS_SOURCE: Final = """\
+#include <QCoreApplication>
+#include <QDebug>
+
+int main(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+    int number = app.arguments().at(1).toInt();
+    number = number + 1;
+    qInfo() << "the next number is" << number;
+}
 """
 
 
@@ -455,3 +499,50 @@ def test_the_packages_with_the_name_of_tools(qts: Pair) -> None:
         assert modules == {
             name for name, text in texts.items() if "add_library(" in text
         }
+
+
+# Tests of the project, run by `devflow4qt test`.
+
+
+@pytest.mark.scenario("test", "Computer without a display")
+def test_a_window_without_a_display(tool: Tool, qts: Pair, tmp_path: Path) -> None:
+    """The same command without the variable of the tool shows that it is needed."""
+    project = write_project(
+        tmp_path / "demo", WINDOW, languages="CXX", files={"window.cpp": WINDOW_SOURCE}
+    )
+    env = {"DISPLAY": "", "WAYLAND_DISPLAY": ""}
+    result = tool("test", "--qt-path", str(qts.new.folder), cwd=project, env=env)
+    in_dev = f"in build/dev (Debug) with Qt {qts.new.version} in {qts.new.folder}"
+    assert end(result) == (0, f"devflow4qt: 1 test passed {in_dev}"), result.out
+    (line,) = ctest_lines(result.err)
+    variable = "env QT_QPA_PLATFORM=offscreen "
+    assert line.startswith(variable)
+    without = subprocess.run(
+        ["sh", "-c", line.removeprefix(variable)],
+        cwd=project,
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert without.returncode != 0
+    assert "no Qt platform plugin could be initialized" in without.stdout
+
+
+def test_an_overflow_in_a_program_with_qt(
+    tool: Tool, qts: Pair, tmp_path: Path
+) -> None:
+    """The same program without the overflow passes: Qt itself has no finding there."""
+    project = write_project(
+        tmp_path / "demo", COUNTS, languages="CXX", files={"count.cpp": COUNTS_SOURCE}
+    )
+    qt = str(qts.new.folder)
+    result = tool("test", "--preset", "asan", "--qt-path", qt, cwd=project)
+    assert end(result) == (
+        1,
+        "devflow4qt: 1 test failed, 1 passed in build/asan (Debug) with Qt "
+        f"{qts.new.version} in {qt}; correct it and run it again: "
+        f"devflow4qt test --preset asan --qt-path {qt} large",
+    )
+    finding = r"/count\.cpp:8:\d+: runtime error: signed integer overflow"
+    assert re.search(finding, result.out)

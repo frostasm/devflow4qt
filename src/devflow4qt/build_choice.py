@@ -95,9 +95,10 @@ def choose_build(
     if preset:
         if preset.untold:
             output.notice(
-                f"the printed command for building leaves out {', '.join(preset.untold)} "
-                f"of the preset {name!r}, because it is not certain which variables of "
-                "the caller are in the values; set them yourself when you paste it"
+                "the printed commands that follow the one for configuring leave out "
+                f"{', '.join(preset.untold)} of the preset {name!r}, because it is not "
+                "certain which variables of the caller are in the values; set them "
+                "yourself when you paste one"
             )
         place = preset.folder
         if place.is_relative_to(project):

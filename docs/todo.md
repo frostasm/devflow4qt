@@ -29,6 +29,14 @@ For the requirements of `setup qt`. A change to a Qt that is already installed s
 - The plan names the build folders that were made with the old Qt, and offers to remove them after the one question that it asks
   anyway. Otherwise `build` stops there, and the user has to remove them by hand.
 
+## A list of the tests
+
+For `test`. Two of four people who tried the command wanted to see which tests a project has without running them, such as with
+`devflow4qt test --list`. Today `--verbose` names them in a run, and a wrong name gets similar ones as an answer. To decide:
+
+- Whether it builds first. CTest knows the tests after configuring, but a test framework can add some only while the project is built.
+- Whether standard output then has only the names, one in each line, so that a script can read them.
+
 ## When CMake does not tell everything
 
 For the requirements of `setup qt`, which asks CMake for the needs of a project

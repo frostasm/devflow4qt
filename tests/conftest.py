@@ -19,7 +19,9 @@ from tests.support import Result
 
 PROGRAMS: Final = ("cmake", "ninja")
 # Variables that change what CMake, Qt, a compiler or uv do; a test sets its own.
-_OF_THE_TEST: Final = re.compile(r"CMAKE_.*|Qt.*|QT.*|CC|CXX|.*FLAGS|XDG_\w+_HOME")
+_OF_THE_TEST: Final = re.compile(
+    r"CMAKE_.*|CTEST_.*|Qt.*|QT.*|CC|CXX|.*FLAGS|UBSAN_OPTIONS|XDG_\w+_HOME"
+)
 
 
 @pytest.fixture(scope="session")

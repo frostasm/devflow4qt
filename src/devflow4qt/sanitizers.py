@@ -1,4 +1,4 @@
-"""The sanitizers of the build `asan`: how it gets them, and what it lacks."""
+"""The sanitizers: how `asan` gets them, what it lacks, and what a build checks."""
 
 import itertools
 import os
@@ -17,6 +17,18 @@ _SANITIZE: Final = "-fsanitize"
 _SANITIZERS: Final = ("address", "undefined")
 _ASSERTIONS_MACRO: Final = "_GLIBCXX_ASSERTIONS"  # of the standard library of C++
 _ASSERTIONS: Final = f"-D{_ASSERTIONS_MACRO}"
+# The sanitizers that do not take the options of `UBSAN_OPTIONS`, and how the names of
+# whole families of them begin. All others are the one for undefined behavior or a
+# check of it.
+_NOT_UNDEFINED: Final = frozenset(
+    {
+        *("address", "hwaddress", "kernel-address", "kernel-hwaddress"),
+        *("pointer-compare", "pointer-subtract", "leak", "thread", "memory"),
+        *("kernel-memory", "dataflow", "fuzzer", "fuzzer-no-link", "safe-stack"),
+        *("shadow-call-stack", "scudo", "realtime", "type", "numerical", "kcfi"),
+    }
+)
+_NOT_UNDEFINED_FAMILIES: Final = ("cfi", "memtag")
 _CXX_LANGUAGE: Final = "CXX"
 _CHECKED_LANGUAGES: Final = ("C", _CXX_LANGUAGE)  # as CMake names them
 # The compilers that `asan` takes, by the variables with which a caller names others.
@@ -69,6 +81,36 @@ def report_lacking_checks(chosen: Build, model: Model, output: Output) -> None:
         )
 
 
+def checks_undefined(model: Model) -> bool:
+    """Whether a target is compiled with the sanitizer for undefined behavior.
+
+    Args:
+        model: What CMake has generated.
+
+    Returns:
+        True also for a single check of this sanitizer.
+    """
+    return any(
+        name not in _NOT_UNDEFINED and not name.startswith(_NOT_UNDEFINED_FAMILIES)
+        for texts in model.flags.values()
+        for text in texts
+        for name in _sanitizers(text.split())
+    )
+
+
+def _sanitizers(words: Sequence[str]) -> set[str]:
+    """Return the sanitizers that are on after all these compiler flags."""
+    sanitizers: set[str] = set()
+    for word in words:  # a later option wins
+        option, _, value = word.partition("=")
+        if option == _SANITIZE:
+            sanitizers.update(value.split(","))
+        elif option == "-fno-sanitize":
+            off = value.split(",")
+            sanitizers = set() if "all" in off else sanitizers.difference(off)
+    return sanitizers
+
+
 def _first_without_checks(model: Model) -> tuple[str, str] | None:
     """Return a target that lacks checks of `asan`, and the options that it lacks."""
     lacking: dict[str, set[str]] = {}
@@ -89,15 +131,7 @@ def _first_without_checks(model: Model) -> tuple[str, str] | None:
 def _lacking(flags: str, language: str) -> set[str]:
     """Return the checks of `asan` that a file with these compiler flags is without."""
     words = flags.split()
-    sanitizers: set[str] = set()
-    for word in words:  # a later option wins
-        option, _, value = word.partition("=")
-        if option == _SANITIZE:
-            sanitizers.update(value.split(","))
-        elif option == "-fno-sanitize":
-            off = value.split(",")
-            sanitizers = set() if "all" in off else sanitizers.difference(off)
-    lacking = set(_SANITIZERS) - sanitizers
+    lacking = set(_SANITIZERS) - _sanitizers(words)
     if language == _CXX_LANGUAGE and not _defines_assertions(words):
         lacking.add(_ASSERTIONS)
     return lacking

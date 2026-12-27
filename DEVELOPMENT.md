@@ -4,7 +4,7 @@
 
 Linux x86_64, git and uv 0.11.16 or newer are required. uv installs Python 3.12 when missing.
 Every other development tool, including prek 0.5.7, comes from the pinned dev dependency group.
-Some tests compile C++ with GCC. Most need no Qt, because they use small stand-ins for one; see
+Some tests compile C and C++ with GCC. Most need no Qt, because they use small stand-ins for one; see
 [Tests and coverage](#tests-and-coverage) for those that need it.
 
 ## Toolset
@@ -48,15 +48,16 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 
 - `src/devflow4qt/`: the typed package, its `__version__` and `py.typed`.
 - `src/devflow4qt/cli.py` and `__main__.py`: argparse command `devflow4qt`. `build.py` is the command
-  `build`; the other modules serve all commands, and the first line of each says what for.
+  `build`, and `testing.py` is `test`, which adds its steps to those of `build.py`. The first line of every other
+  module says what it is for.
 - `src/devflow4qt/data/`: the versions of CMake and Ninja, and the files that CMake runs.
-- `tests/`: `test_build*.py` start the command and look at what it prints and leaves; the others test one
+- `tests/`: `test_build*.py` and `test_test*.py` start a command and look at what it prints and leaves; the others test one
   module, a script or the commit hooks. Helpers for more than one file are in `support.py` and `processes.py`.
 - `tests/data/*.pict` and `*.tsv`: combinations that [PICT](https://github.com/microsoft/pict) has chosen. Each
-  model says how to make its table anew. There are two kinds. `build.tsv` has all options of a command and the
-  states of a project, and no result: every row has to keep the general rules of `tests/rules.py`, which hold for
-  any command. `qt.tsv` has parameters that act on each other, here build folder, named Qt and project, and the
-  expected results in it are written by hand.
+  model says how to make its table anew. There are two kinds. `build.tsv` and `test.tsv` have the options of a
+  command and the states of a project, and no result: every row has to keep the general rules of `tests/rules.py`,
+  which hold for any command. `qt.tsv` has parameters that act on each other, here build folder, named Qt and
+  project, and the expected results in it are written by hand.
 - `scripts/check.py`: the full check, also run by the executable wrapper `scripts/check`;
   `scripts/check_commit.py`: the checks of the commit hooks for texts, messages and secrets;
   `scripts/private_text.py`: the check of the commit hooks for text from private lists;

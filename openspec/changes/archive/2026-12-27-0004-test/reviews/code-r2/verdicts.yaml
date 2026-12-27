@@ -1,0 +1,32 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "fix: read every list of tests that CMake can write"
+note: >-
+  Tried first: what CMake writes for unusual names below policy CMP0110, and how CTest reads parentheses, escapes and comments in the arguments. Each correction began with a test that failed.
+findings: 16
+taken_over: all others
+same:
+  - [claude-opus-5-6 1, gpt-6.3-astra 2]
+  - [claude-opus-5-6 4, gpt-6.3-astra 8]
+rejected:
+  - finding: gpt-6.3-astra 1
+    reason: >-
+      File systems are usually exact to milliseconds, and each run configures the project in between. On one that keeps whole seconds it can happen when three runs fit into one second, but to call a file of the same time old would refuse every new folder there.
+  - finding: gpt-6.3-astra 2, in part
+    reason: >-
+      What the reader still does not know is an error for CMake too, and CTest then runs nothing.
+  - finding: gpt-6.3-astra 3
+    reason: >-
+      Only a list written by hand has a `subdirs()` below a condition. The list of another build is left alone now, wherever it is named. The design names the rest as a risk.
+  - finding: gpt-6.3-astra 5
+    reason: >-
+      `LastTest.log` belongs to CTest, which writes it anew at every start. Who puts a text of their own there loses it anyway.
+  - finding: gpt-6.3-astra 6
+    reason: >-
+      It needs a file system without locks, a tool that is killed, and a list that hangs, all at the same time. A notice says already that such a folder is not watched.
+  - finding: gpt-6.3-astra 9
+    reason: >-
+      The command is shown, and whoever starts it sees its errors while it waits.
+  - finding: gpt-6.3-astra 11, in part
+    reason: >-
+      The values that `--verbose` can show stand in files of the build folder, and plain CTest shows them too (D11).

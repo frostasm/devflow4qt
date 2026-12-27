@@ -16,6 +16,7 @@ from devflow4qt.output import Status
 from tests.support import (
     BROKEN,
     ISOLATED,
+    NOTED_TESTS,
     STEP,
     Result,
     cmake_lines,
@@ -45,7 +46,8 @@ def descriptions(text: str) -> dict[str, str]:
     for block in re.findall(r"^  (\S.*(?:\n    .*)*)$", arguments, re.MULTILINE):
         names = block.partition("\n")[0].split("  ")[0]
         for word in re.split(r"[ ,]+", names):
-            found[word] = " ".join(block.split())
+            # Behind an option, NAME is its value and not an argument of its own.
+            found.setdefault(word, " ".join(block.split()))
     return found
 
 
@@ -105,19 +107,23 @@ def test_nothing_is_left_out(
 
 
 @pytest.mark.parametrize(
-    ("option", "allowed"),
+    ("command", "argument", "allowed"),
     [
-        ("--preset", "dev (a Debug build), release (a Release build) or asan"),
-        ("-j", "N of 1 or more"),
-        ("-D", "NAME=VALUE"),
+        ("build", "--preset", "dev (a Debug build), release (a Release build) or asan"),
+        ("build", "-j", "N of 1 or more"),
+        ("build", "-D", "NAME=VALUE"),
+        ("test", "NAME", "the whole name of a test"),
+        ("test", "NAME", "(default: all tests)"),
+        ("test", "--label", "with exactly this label"),
+        ("test", "--label", "one that begins with a dash as --label=-x"),
     ],
 )
 def test_the_allowed_values(
-    option: str, allowed: str, tool: Tool, tmp_path: Path
+    command: str, argument: str, allowed: str, tool: Tool, tmp_path: Path
 ) -> None:
     """What the parser does not know as a choice."""
-    said = descriptions(tool("build", "--help", cwd=tmp_path).out)
-    assert allowed in said[option]
+    said = descriptions(tool(command, "--help", cwd=tmp_path).out)
+    assert allowed in said[argument]
 
 
 @pytest.mark.parametrize("command", HELPED)
@@ -162,7 +168,9 @@ def test_the_examples_work_when_pasted(
     lines = examples(tool(*command, "--help", cwd=tmp_path).out)
     assert lines
     fake_qt(home / "Qt/6.8.3/gcc_64", "6.8.3")  # an example names it
-    body = f"{ISOLATED}find_package(Qt6 QUIET)\n{STEP}"
+    # The tests that an example names, with their label.
+    tests = "".join(f"noted_test({name} LABELS quick)\n" for name in ("io", "net"))
+    body = f"{ISOLATED}find_package(Qt6 QUIET)\n{STEP}{NOTED_TESTS}{tests}"
     for number, line in enumerate(lines):
         project = write_project(tmp_path / str(number), body)
         assert paste(line, project, programs_home) == 0, line

@@ -6,7 +6,7 @@ import platform
 import re
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -90,6 +90,20 @@ find_package(@PACKAGE@Tools @VERSION@ REQUIRED PATHS "${CMAKE_CURRENT_LIST_DIR}/
 """
 # A printed command that starts CMake, with or without changed variables.
 _CMAKE_LINE: Final = re.compile(r"(?:env .* )?\S+/cmake .*")
+_CTEST_LINE: Final = re.compile(r"(?:env .* )?\S+/ctest .*")
+
+# CMake code for `noted_test(NAME [PROPERTY VALUE]...)`: a test that passes and writes down
+# that it has run, for `ran()`.
+NOTED_TESTS: Final = r"""
+enable_testing()
+function(noted_test name)
+    add_test(NAME "${name}" COMMAND sh -c "printf '%s\\n' \"$1\" >>ran" sh "${name}"
+        WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
+    if(ARGN)
+        set_tests_properties("${name}" PROPERTIES ${ARGN})
+    endif()
+endfunction()
+"""
 
 
 class Result(NamedTuple):
@@ -123,6 +137,33 @@ def removes(folder: Path | str = "build/dev") -> str:
 def cmake_lines(text: str) -> list[str]:
     """Return the lines of an output with which the tool has started CMake."""
     return [line for line in text.splitlines() if _CMAKE_LINE.fullmatch(line)]
+
+
+def ctest_lines(text: str) -> list[str]:
+    """Return the lines of an output with which the tool has started CTest."""
+    return [line for line in text.splitlines() if _CTEST_LINE.fullmatch(line)]
+
+
+def ran(folder: Path) -> list[str]:
+    """Return the names of the tests of `NOTED_TESTS` that have run, and forget them.
+
+    Args:
+        folder: The build folder.
+    """
+    notes = folder / "ran"
+    names = notes.read_text(encoding="utf-8").splitlines() if notes.exists() else []
+    notes.unlink(missing_ok=True)
+    return sorted(names)
+
+
+def read_terminal(reader: int) -> Generator[bytes]:
+    """Yield what a pseudo terminal gets, until its last program has ended."""
+    while True:
+        try:
+            data = os.read(reader, 4096)
+        except OSError:  # the other end is closed
+            return
+        yield data
 
 
 def notices(text: str) -> list[str]:
