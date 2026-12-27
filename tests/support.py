@@ -12,7 +12,7 @@ from typing import Final, NamedTuple
 
 import pytest
 
-from devflow4qt.cmake import read_cache
+from devflow4qt.cmake import is_not_found, read_cache
 from devflow4qt.programs import Program
 
 # For a test that takes a permission away: root has it all the same.
@@ -207,7 +207,8 @@ def packages(project: Path) -> set[Path]:
     return {
         Path(value).parent
         for name, value in read_cache(project / "build/dev").items()
-        if re.fullmatch(r"QT_DIR|Qt6\w*_DIR", name)
+        # A part that Qt does without, such as a private module, is not there.
+        if re.fullmatch(r"QT_DIR|Qt6\w*_DIR", name) and not is_not_found(value)
     }
 
 

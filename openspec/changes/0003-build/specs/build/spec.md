@@ -207,7 +207,7 @@ The reason SHALL be what this run of CMake has shown. Every other failure of CMa
 - **THEN** the exit status is 3, and the last line names the package that brings one on Ubuntu
 
 #### Scenario: Module of Qt
-- **WHEN** CMake finds a Qt without a module that the project requires, or one that is older than `qt_standard_project_setup(REQUIRES)` demands
+- **WHEN** CMake finds a Qt without a module that the project requires, or stops because `qt_standard_project_setup(REQUIRES)` demands a newer one
 - **THEN** the message of CMake is shown, the exit status is 1, and the output names this Qt and the others in `~/Qt`
 
 #### Scenario: Other library

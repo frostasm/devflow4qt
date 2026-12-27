@@ -137,6 +137,7 @@ strict = true
 filterwarnings = ["error"]
 markers = [
   "scenario(capability, name): the scenario of the requirements that this test shows",
+  "qt: needs two real Qts, whose folders DEVFLOW4QT_TEST_QT names",
 ]
 
 [tool.mypy]

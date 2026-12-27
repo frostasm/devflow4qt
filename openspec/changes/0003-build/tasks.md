@@ -125,7 +125,7 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 18. Real Qt, CI and documents
 
-- [ ] 18.1 Tests with the mark `qt`, two groups in the CI
+- [x] 18.1 Tests with the mark `qt`, two groups in the CI
 - [ ] 18.2 `README.md`, `CHANGELOG.md`, `DEVELOPMENT.md`
-- [ ] 18.3 Scenario: Library with a QML module
-- [ ] 18.4 Scenario: Installed program
+- [x] 18.3 Scenario: Library with a QML module
+- [x] 18.4 Scenario: Installed program

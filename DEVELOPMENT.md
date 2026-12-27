@@ -121,6 +121,7 @@ Ubuntu 24.04 with Python 3.12, so a result comes as soon as the slowest group is
 | full check | `./scripts/check` |
 | hooks on all files | `prek run --all-files`, because a hook on a computer can be missing or skipped |
 | package | builds the package and starts the command from it, outside of the repository |
+| real Qt | the tests with the mark `qt`, with the Qt 6.4 of Ubuntu 24.04 and Qt 6.8.3 of the official installer |
 
 The rules for commit messages and the private lists are checked only on the computer. A new group is one more entry in
 the matrix of the workflow; it may not need the result of another one.
@@ -241,6 +242,12 @@ uv run --locked pytest
 uv run --locked pytest -k version
 uv run --locked pytest --cov
 ```
+
+The tests with the mark `qt` use two real Qts and are skipped without them. Name their folders in
+`DEVFLOW4QT_TEST_QT`, the older one first:
+`DEVFLOW4QT_TEST_QT=/usr:~/Qt/6.8.3/gcc_64 uv run --locked pytest -n 4 -m qt`. The group `real Qt` of
+`.github/workflows/ci.yml` names the packages of Ubuntu 24.04 that they need; it sets
+`DEVFLOW4QT_NEEDS_QT=1`, with which a missing Qt fails these tests instead of skipping them.
 
 Plain pytest runs no coverage measurement or threshold check. `pytest --cov` collects and
 reports coverage and fails below the configured threshold. The full check separates collection
