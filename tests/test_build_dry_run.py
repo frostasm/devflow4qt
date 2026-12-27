@@ -54,8 +54,8 @@ QUIET: Final = " -- --quiet"
 # The notices of a dry run begin like this.
 ONLY: Final = "only a real run can find out "
 WHETHER_QUIET: Final = (
-    f"{ONLY}whether the last command ends with -- --quiet, which leaves out the "
-    "progress of Ninja"
+    f"{ONLY}whether the command that builds ends with -- --quiet, which leaves out "
+    "the progress of Ninja"
 )
 UV_ADDRESS: Final = "https://docs.astral.sh/uv/getting-started/installation/"
 # A line that installs a program, as the tool prints it.

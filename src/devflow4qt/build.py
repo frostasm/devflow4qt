@@ -1,6 +1,8 @@
 """The command `build`: configure a project and build it."""
 
 import argparse
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -23,10 +25,12 @@ from devflow4qt.cmake import (
 from devflow4qt.cmake_commands import (
     BUILD_TYPE,
     LOG_LEVEL,
+    BuildProgram,
     build_command,
     configure_command,
     configured_program,
     first_configuration,
+    known_build_type,
     quiet_options,
 )
 from devflow4qt.defines import (
@@ -54,7 +58,8 @@ from devflow4qt.found import (
 )
 from devflow4qt.missing import missing_compilers, no_compiler, qt_searches
 from devflow4qt.output import COMMAND, Output, Status, ToolError, shown
-from devflow4qt.process import Command, run
+from devflow4qt.presets import Preset
+from devflow4qt.process import Command, Value, run
 from devflow4qt.programs import Program, find_programs
 from devflow4qt.project import folder_argument
 from devflow4qt.qt import Qt, qts_of_files
@@ -147,6 +152,91 @@ class _Plan:
     command: Command
 
 
+@dataclass(frozen=True)
+class Ready:
+    """A build folder that is configured, or would be in a dry run.
+
+    Attributes:
+        given: What an offered command repeats of the run.
+        chosen: What is built.
+        cmake: The program CMake.
+        lock: The open build folder with its lock; None without one, as in a dry run.
+        building: The command that builds, with all its variables.
+        build_type: The build type; empty without one, None when a dry run cannot know it.
+        model: What CMake has generated. In a dry run it is from the last configuring,
+            and None when the folder is not configured or has no reply of CMake.
+        keeps_settings: Whether the folder was configured before this run and keeps its
+            settings, as `Found` says it.
+        described: The folder for a message, in a real run with its build type and Qt.
+        last: The last line that `build` prints.
+    """
+
+    given: Arguments
+    chosen: Build
+    cmake: Program
+    lock: int | None
+    building: Command
+    build_type: str | None
+    model: Model | None
+    keeps_settings: bool
+    described: str
+    last: str
+
+
+class Steps:
+    """What a command adds to configuring and building: nothing, unless it overrides it.
+
+    Each method can end the run with a `ToolError`.
+
+    Attributes:
+        task: What a real run would do after configuring, as a dry run says it.
+    """
+
+    task: str = " and then build it"
+
+    def check_cmake(self, cmake: Program) -> None:
+        """Look at the program CMake, before anything is said about the build.
+
+        Args:
+            cmake: The program; its version can be empty in a dry run.
+        """
+
+    def before_configuring(self, chosen: Build) -> None:
+        """Prepare the build folder, behind its lock; a dry run leaves this out.
+
+        Args:
+            chosen: What is built.
+        """
+
+    def variables(self, preset: Preset | None) -> Mapping[str, Value]:
+        """Return the variables that the command that builds gets besides its own.
+
+        Args:
+            preset: The preset of the project; None without one, and when a dry run does
+                not know it yet.
+        """
+        return {}
+
+    def before_building(self, ready: Ready) -> None:
+        """Look at the configured folder; a dry run leaves this out."""
+
+    def after_building(self, ready: Ready) -> str:
+        """Do the rest, still behind the lock, and return the last line.
+
+        A dry run calls it too, unless it does not know the folder.
+        """
+        return ready.last
+
+    def foretell(self, building: Command, build_type: str | None) -> Sequence[Command]:
+        """Return the commands after the build, for a dry run without the folder.
+
+        Args:
+            building: The command that builds, with `UNKNOWN_FOLDER` as the folder.
+            build_type: The build type of the options; None when they have none.
+        """
+        return ()
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Add the options that only this command has."""
     parser.add_argument(
@@ -193,17 +283,39 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
         ToolError: A setting is wrong, something is missing, or configuring or building
             has failed.
     """
+    return make(arguments, project, output, Steps())
+
+
+def make(
+    arguments: argparse.Namespace, project: Path, output: Output, steps: Steps
+) -> str:
+    """Configure a project and build it, with what a command adds to it.
+
+    Args:
+        arguments: The options of the command, among them all of `build`.
+        project: The folder of the project.
+        output: Where the commands and notices go.
+        steps: What the command adds.
+
+    Returns:
+        The last line of the run.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        ToolError: As for `build()`, or a step has ended the run.
+    """
     given = Arguments.of(arguments)
     defines: list[str] = arguments.defines
     qt_path = arguments.qt_path and arguments.qt_path.absolute()
     values = values_of(defines)
     choice = choice_of_options(qt_path, values, project)
     programs = find_programs((_CMAKE, _NINJA), project, output)
-    cmake, ninja = programs[_CMAKE].path, programs[_NINJA]
-    chosen = choose_build(arguments.preset, project, cmake, ninja.path, output)
+    cmake, ninja = programs[_CMAKE], programs[_NINJA]
+    steps.check_cmake(cmake)
+    chosen = choose_build(arguments.preset, project, cmake.path, ninja.path, output)
     if chosen is None:
         return _foretell_preset(
-            arguments, cmake, ninja, choice, project=project, output=output
+            arguments, cmake.path, ninja, choice, steps, project=project, output=output
         )
     choice = choice_with_preset(choice, chosen.preset, values, project)
     check_place(chosen.folder, project)
@@ -212,11 +324,11 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
             look_into(given, chosen, choice), choice, defines, chosen
         )
         tell_failed_runs(found, defines, output)
-        fresh = check_retry(given, chosen, found, programs[_CMAKE])
+        fresh = check_retry(given, chosen, found, cmake)
         kept = kept_qt(given, chosen, found, choice)
         tell_values_for_one_run(chosen, defines, output)
         command, program = configure_command(
-            cmake,
+            cmake.path,
             ninja,
             chosen,
             found,
@@ -226,30 +338,41 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
             fresh=fresh,
             short=output.short,
         )
-        qt = (kept or choice).certain
-        if qt:
+        plan = _Plan(given, chosen, found, choice, kept, command)
+        if qt := (kept or choice).certain:
             output.detail(str(qt))
         if output.dry_run:
-            last = foretell(shown(chosen.place), qt, choice.expected, output)
-            run(command, output)
-            if first := first_configuration(program, chosen, found, defines):
-                raise _several(chosen, first, command)
+            last = _foretell_folder(plan, program, steps.task, output)
+            model = _last_model(chosen, found)
+            build_type = known_build_type(command, chosen, found)
+            described = shown(chosen.place)
         else:
-            plan = _Plan(given, chosen, found, choice, kept, command)
+            steps.before_configuring(chosen)
             model = _configure(plan, output, lock)
-            last = _accept(plan, model, output)
+            described = _accept(plan, model, output)
+            last = f"built {described}"
+            build_type = model.build_type
             program = configured_program(chosen.folder, model)
-        place = shown(chosen.place)
-        if program.path not in ("", str(ninja.path)):
-            output.detail(
-                f"build program of {place}: {shown(program.path)} ({program.generator})"
-            )
-        quiet = quiet_options(program, ninja, project, output)
-        command = build_command(cmake, chosen, arguments.jobs, *quiet)
-        building = f"building {place} with CMake"
-        if run(command, output, lock=lock, what=building):
-            raise _failure(building)
-    return last
+        more = steps.variables(chosen.preset)
+        building = _building(plan, program, ninja, more, output)
+        ready = Ready(
+            given=given,
+            chosen=chosen,
+            cmake=cmake,
+            lock=lock,
+            building=building,
+            build_type=build_type,
+            model=model,
+            keeps_settings=found.keeps_settings,
+            described=described,
+            last=last,
+        )
+        if not output.dry_run:
+            steps.before_building(ready)
+        what = f"building {shown(chosen.place)} with CMake"
+        if run(building, output, lock=lock, what=what):
+            raise _failure(what)
+        return steps.after_building(ready)
 
 
 def _foretell_preset(
@@ -257,6 +380,7 @@ def _foretell_preset(
     cmake: Path,
     ninja: Program,
     choice: Choice,
+    steps: Steps,
     *,
     project: Path,
     output: Output,
@@ -270,6 +394,7 @@ def _foretell_preset(
         cmake: Where CMake will be.
         ninja: The Ninja of the tool.
         choice: What names a Qt in the options.
+        steps: What the command adds.
         project: The folder of the project.
         output: Where the notices go.
 
@@ -284,14 +409,58 @@ def _foretell_preset(
     variables = variables_for_presets(ninja.path) | choice.variables
     configuring = Command((str(cmake), *options), project, variables)
     unknown = Build(project, Path(UNKNOWN_FOLDER))
-    building = build_command(cmake, unknown, arguments.jobs)
-    tell_unknown_preset(name, configuring, building, output)
+    more = steps.variables(None)
+    building = build_command(cmake, unknown, arguments.jobs, variables=more)
+    build_type = values_of(arguments.defines).get(BUILD_TYPE)
+    commands = [configuring, building, *steps.foretell(building, build_type)]
+    tell_unknown_preset(name, commands, output)
     if output.short:
         tell_unknown_program(output)
     if choice.certain:
         output.detail(str(choice.certain))
     what, named = f"the preset {name!r}", choice.expected
-    return foretell(what, choice.certain, named, output)
+    return foretell(what, choice.certain, named, steps.task, output)
+
+
+def _foretell_folder(
+    plan: _Plan, program: BuildProgram, task: str, output: Output
+) -> str:
+    """Print how the build folder would be configured, and say what is not known.
+
+    Args:
+        plan: What the run knows, with the command.
+        program: What builds the folder, as far as it is known.
+        task: What a real run would do after configuring.
+        output: Where the command and the notices go.
+
+    Returns:
+        The last line of the run.
+
+    Raises:
+        ToolError: The folder would have several configurations.
+    """
+    chosen, found, choice = plan.chosen, plan.found, plan.choice
+    qt = (plan.kept or choice).certain
+    last = foretell(shown(chosen.place), qt, choice.expected, task, output)
+    run(plan.command, output)
+    defines = plan.arguments.defines
+    if first := first_configuration(program, chosen, found, defines):
+        raise _several(chosen, first, plan.command)
+    return last
+
+
+def _last_model(chosen: Build, found: Found) -> Model | None:
+    """Return what CMake has generated for a folder that is configured already.
+
+    None when the next run configures it with the settings of a new one, and when CMake
+    was not asked or its reply is broken: a dry run goes on without it.
+    """
+    if not found.keeps_settings:
+        return None
+    # The last three are for JSON in another form than that of CMake.
+    with suppress(ToolError, LookupError, TypeError, AttributeError):
+        return read_model(chosen.folder)
+    return None
 
 
 def _configure(plan: _Plan, output: Output, lock: int | None) -> Model:
@@ -370,7 +539,7 @@ def _accept(plan: _Plan, model: Model, output: Output) -> str:
         output: Where the notices go.
 
     Returns:
-        The last line of the run, unless building fails.
+        The folder with its build type and its Qt, for the last line.
 
     Raises:
         ToolError: The folder has several configurations, or cannot be written.
@@ -388,7 +557,7 @@ def _accept(plan: _Plan, model: Model, output: Output) -> str:
     if chosen.tool_build:
         _report_build_type(chosen, model, output)
         report_lacking_checks(chosen, model, output)
-    return _success(chosen, model, qt)
+    return _described(chosen, model, qt)
 
 
 def _described_qt(qt: Qt | None, choice: Choice) -> str:
@@ -411,6 +580,32 @@ def _report_build_type(chosen: Build, model: Model, output: Output) -> None:
             f"{place} {found}, but {chosen.tool_build} is a {wanted} build; "
             f"-D{BUILD_TYPE}={wanted} sets it, unless the project sets its own"
         )
+
+
+def _building(
+    plan: _Plan,
+    program: BuildProgram,
+    ninja: Program,
+    more: Mapping[str, Value],
+    output: Output,
+) -> Command:
+    """Return the command that builds the folder of a run.
+
+    Args:
+        plan: What the run has known before CMake configures.
+        program: What builds the folder.
+        ninja: The Ninja of the tool.
+        more: The variables that the command adds.
+        output: Where the details go, and what a dry run cannot know.
+    """
+    chosen, cmake = plan.chosen, Path(plan.command.args[0])
+    if program.path not in ("", str(ninja.path)):
+        output.detail(
+            f"build program of {shown(chosen.place)}: {shown(program.path)} "
+            f"({program.generator})"
+        )
+    quiet = quiet_options(program, ninja, chosen.project, output)
+    return build_command(cmake, chosen, plan.arguments.jobs, *quiet, variables=more)
 
 
 def _failure(step: str) -> ToolError:
@@ -437,7 +632,7 @@ def _several(chosen: Build, build_type: str, configuring: Command) -> ToolError:
     )
 
 
-def _success(chosen: Build, model: Model, qt: Qt | None) -> str:
+def _described(chosen: Build, model: Model, qt: Qt | None) -> str:
     build_type = model.build_type or "no build type"
     with_qt = f"with {qt}" if qt else "without Qt 6"
-    return f"built {shown(chosen.place)} ({build_type}) {with_qt}"
+    return f"{shown(chosen.place)} ({build_type}) {with_qt}"

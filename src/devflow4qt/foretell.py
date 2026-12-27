@@ -13,7 +13,7 @@ UNKNOWN_FOLDER: Final = "FOLDER"
 
 
 def foretell(
-    what: str, qt: Named | None, named: Sequence[Named], output: Output
+    what: str, qt: Named | None, named: Sequence[Named], task: str, output: Output
 ) -> str:
     """Say what only a real run can find out about the Qt and the commands.
 
@@ -21,6 +21,7 @@ def foretell(
         what: What is built, for messages.
         qt: The Qt that CMake has to take; None when that is open.
         named: The names of a Qt that count then; CMake can also take none of them.
+        task: What a real run would do after configuring, as `Steps.task` has it.
         output: Where the notices go.
 
     Returns:
@@ -38,14 +39,12 @@ def foretell(
     # The project can still do without this Qt, so nothing is said about the build.
     with_qt = f" with {qt.qt}" if qt else ""
     return (
-        f"a real run would configure {what}{with_qt} and then build it; "
+        f"a real run would configure {what}{with_qt}{task}; "
         "this dry run has changed nothing"
     )
 
 
-def tell_unknown_preset(
-    name: str, configuring: Command, building: Command, output: Output
-) -> None:
+def tell_unknown_preset(name: str, commands: Sequence[Command], output: Output) -> None:
     """Say that the preset of a run cannot be known before CMake is installed.
 
     The commands are only told, not printed as those that can be pasted: without its
@@ -53,23 +52,22 @@ def tell_unknown_preset(
 
     Args:
         name: The name that the user has chosen.
-        configuring: The command that configures, with a word in the place of the folder.
-        building: The command that builds, with the same word.
+        commands: The commands of a real run, with `UNKNOWN_FOLDER` as the folder.
         output: Where the notice goes.
     """
     output.unknown(
         f"whether the project has a preset {name!r} for this computer, and its folder, "
         "because CMake is not installed yet; with this folder in the place of "
         f"{UNKNOWN_FOLDER}, a real run then starts: "
-        f"{configuring.text()} && {building.text()}"
+        f"{' && '.join(command.text() for command in commands)}"
     )
 
 
 def tell_unknown_program(output: Output) -> None:
     """Say that nobody knows yet whether the build program can be asked to print less."""
     output.unknown(
-        "whether the last command ends with -- --quiet, which leaves out the progress "
-        "of Ninja"
+        "whether the command that builds ends with -- --quiet, which leaves out the "
+        "progress of Ninja"
     )
 
 

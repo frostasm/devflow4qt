@@ -86,7 +86,13 @@ def configure_command(
     return Command((str(cmake), *options), chosen.project, variables), program
 
 
-def build_command(cmake: Path, chosen: Build, jobs: int | None, *more: str) -> Command:
+def build_command(
+    cmake: Path,
+    chosen: Build,
+    jobs: int | None,
+    *more: str,
+    variables: Mapping[str, Value] = {},
+) -> Command:
     """Return a command that builds; `cmake --build` does not know the preset itself.
 
     Args:
@@ -94,6 +100,7 @@ def build_command(cmake: Path, chosen: Build, jobs: int | None, *more: str) -> C
         chosen: What is built.
         jobs: How many jobs may run at the same time; None leaves it to CMake.
         more: The last options.
+        variables: The variables that it gets besides those of the preset; they win.
     """
     options = ["--build", str(chosen.place)]
     if jobs is not None:
@@ -101,8 +108,8 @@ def build_command(cmake: Path, chosen: Build, jobs: int | None, *more: str) -> C
     args = (str(cmake), *options, *more)
     project, preset = chosen.project, chosen.preset
     if preset is None:
-        return Command(args, project)
-    return Command(args, project, preset.changes, preset.untold)
+        return Command(args, project, variables)
+    return Command(args, project, {**preset.changes, **variables}, preset.untold)
 
 
 def quiet_options(
@@ -146,6 +153,37 @@ def first_configuration(
     of_preset = chosen.preset.values if chosen.preset else {}
     values = {**found.cache, **of_preset, **values_of(defines)}
     return values.get(_CONFIGURATIONS, "").partition(";")[0] or "Debug"
+
+
+def known_build_type(configuring: Command, chosen: Build, found: Found) -> str | None:
+    """Return the build type of a folder, as far as it is known before CMake runs.
+
+    An option wins over the preset, and the preset over the cache. That of the tool is
+    among the options when the folder gets it.
+
+    Args:
+        configuring: The command that configures the folder.
+        chosen: What is built.
+        found: What is in its folder.
+
+    Returns:
+        The build type; empty when it is certain that nobody has set one, and None for a
+        folder with new settings that lack one: the project or the caller can set it.
+    """
+    of_preset = chosen.preset.values if chosen.preset else {}
+    options = values_of(
+        option.removeprefix("-D")
+        for option in configuring.args
+        if option.startswith("-D")
+    )
+    given = {**of_preset, **options}
+    if BUILD_TYPE in given:
+        return given[BUILD_TYPE]
+    if found.keeps_settings:
+        return found.cache.get(BUILD_TYPE, "")
+    # CMake forgets what a failed run of the tool has left, but not that of plain CMake.
+    cache = found.cache if found.plain_has_failed else {}
+    return cache.get(BUILD_TYPE) or None
 
 
 def _configure_options(

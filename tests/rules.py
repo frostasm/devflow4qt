@@ -41,9 +41,8 @@ _ENDED: Final = re.compile(
 # What a dry run cannot know for certain: the notice that says so, and what the line of a
 # real run can have more than that of the dry run.
 _OPEN_ENDS: Final = {
-    "only a real run can find out whether the last command ends with -- --quiet": (
-        " -- --quiet"
-    )
+    "only a real run can find out whether the command that builds ends with "
+    "-- --quiet": " -- --quiet"
 }
 # What a command adds to the lines of CMake and Ninja when nobody watches.
 _QUIET_ENDS: Final = (" --log-level=NOTICE", " -- --quiet")

@@ -16,8 +16,8 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 3. One flow with places for more
 
-- [ ] 3.1 `build.make()` with steps, without a change for `build`
-- [ ] 3.2 The same in a dry run, also when the folder is unknown
+- [x] 3.1 `build.make()` with steps, without a change for `build`
+- [x] 3.2 The same in a dry run, also when the folder is unknown
 
 ## 4. The command
 
