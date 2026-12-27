@@ -21,32 +21,32 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 4. The command
 
-- [ ] 4.1 Arguments, the run of CTest, the last line of a success
-- [ ] 4.2 Scenario: Tests after a change
-- [ ] 4.3 Scenario: Error in the code
-- [ ] 4.4 Scenario: Build during the tests
-- [ ] 4.5 Scenario: Together with CTest
-- [ ] 4.6 Scenario: Another build
-- [ ] 4.7 Scenario: Tests of a build type
-- [ ] 4.8 Scenario: Jobs of the tests
-- [ ] 4.9 Scenario: One test
-- [ ] 4.10 Scenario: Name with signs
-- [ ] 4.11 Scenario: Labels and names
-- [ ] 4.12 Scenario: Fixture
-- [ ] 4.13 Scenario: Too many names
-- [ ] 4.14 Scenario: Older CMake of a project
+- [x] 4.1 Arguments, the run of CTest, the last line of a success
+- [x] 4.2 Scenario: Tests after a change
+- [x] 4.3 Scenario: Error in the code
+- [x] 4.4 Scenario: Build during the tests
+- [x] 4.5 Scenario: Together with CTest
+- [x] 4.6 Scenario: Another build
+- [x] 4.7 Scenario: Tests of a build type
+- [x] 4.8 Scenario: Jobs of the tests
+- [x] 4.9 Scenario: One test
+- [x] 4.10 Scenario: Name with signs
+- [x] 4.11 Scenario: Labels and names
+- [x] 4.12 Scenario: Fixture
+- [x] 4.13 Scenario: Too many names
+- [x] 4.14 Scenario: Older CMake of a project
 
 ## 5. Tests that are not there
 
-- [ ] 5.1 The question before the build and after it
-- [ ] 5.2 Scenario: Misspelled name
-- [ ] 5.3 Scenario: Test that was just written
-- [ ] 5.4 Scenario: Test that was removed
-- [ ] 5.5 Scenario: Unknown label
-- [ ] 5.6 Scenario: Name without this label
-- [ ] 5.7 Scenario: No test
-- [ ] 5.8 Scenario: Tests that are switched off
-- [ ] 5.9 Scenario: Folder that has switched its tests off
+- [x] 5.1 The question before the build and after it
+- [x] 5.2 Scenario: Misspelled name
+- [x] 5.3 Scenario: Test that was just written
+- [x] 5.4 Scenario: Test that was removed
+- [x] 5.5 Scenario: Unknown label
+- [x] 5.6 Scenario: Name without this label
+- [x] 5.7 Scenario: No test
+- [x] 5.8 Scenario: Tests that are switched off
+- [x] 5.9 Scenario: Folder that has switched its tests off
 
 ## 6. The result
 

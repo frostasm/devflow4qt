@@ -1,0 +1,432 @@
+"""The command `test`: build a project and run its tests."""
+
+import argparse
+import difflib
+import re
+import shlex
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import Final, override
+
+from devflow4qt import build, ctest
+from devflow4qt.build import Ready, Steps, make
+from devflow4qt.build_choice import Build
+from devflow4qt.cmake import is_not_found, read_cache
+from devflow4qt.defines import name_and_value
+from devflow4qt.foretell import UNKNOWN_FOLDER
+from devflow4qt.output import COMMAND, Output, Status, ToolError, listed, shown
+from devflow4qt.presets import Preset
+from devflow4qt.process import Command, Value, run
+from devflow4qt.programs import Program
+from devflow4qt.sanitizers import checks_undefined
+from devflow4qt.suggest import Arguments, suggest
+from devflow4qt.testing_variables import platform_variables, sanitizer_options
+
+SUMMARY: Final = "build the project and run its tests"
+
+# The help of the command, beside its options.
+DESCRIPTION: Final = """\
+Build a Qt 6 project as "build" does, and run its tests with CTest.
+
+It configures and builds the project first, in every run, so no test checks an
+old program: in the folder build/NAME of the project, or in the binaryDir of
+its preset NAME. When this fails, no test runs. The options for it are those
+of "build", whose help says more about build folders and the choice of a Qt.
+
+A NAME is the whole name of a test, as the project gives it to add_test() in
+CMake and as the output shows it, and a LABEL is a whole label of it: neither
+is an expression or a part of a name. With several names or several labels a
+test needs one of them, with names and labels one of each. The fixtures of a
+chosen test run with it. Without names and labels all tests run.
+
+No test runs either when no test has a given name or label, when none has one
+of the names and one of the labels, or when the project has no tests at all.
+This never ends with 0. When CMake alone decides which tests there are, the
+command says it before it builds.
+
+The output of a test that fails is shown completely. Into a pipe or a file,
+the lines of CTest about the start and the success of a test are left out;
+--verbose shows them, and the output of every test. Afterwards the build
+folder has all of it in Testing/Temporary/LastTest.log, and beside it
+devflow4qt.xml, a report in the format of JUnit with a result for each test.
+
+A test fails at the first undefined behavior that the build asan finds.
+Without a display, tests with windows run with QT_QPA_PLATFORM=offscreen.
+
+The exit status is 0 only when a test has passed and none has failed. It is 1
+when a test or the build has failed, and when only the build has shown that a
+test is not there; what is wrong before the build ends with 2."""
+EXAMPLES: Final = f"""\
+examples, in the folder of a project or below it:
+  {COMMAND} test
+      build the project in build/dev and run all its tests
+  {COMMAND} test io net
+      build the project, and run only the tests io and net
+  {COMMAND} test --label quick -j 4
+      run the tests with the label quick, at most 4 at the same time
+  {COMMAND} test --preset asan
+      find errors in memory and undefined behavior while the tests run
+  {COMMAND} test --verbose >test.log 2>&1
+      save all that the build and the tests print in test.log
+  {COMMAND} test --dry-run io
+      print the commands for the test io, and change nothing
+"""
+
+# The first CMake whose CTest writes a report.
+_OLDEST_CMAKE: Final = (3, 21)
+# The report of a run in the build folder, where it stays for others, such as a CI.
+_REPORT: Final = "Testing/Temporary/devflow4qt.xml"
+# The variable with which `include(CTest)` and many projects switch tests on and off.
+_BUILD_TESTING: Final = "BUILD_TESTING"
+# What CMake takes for off, in any case of letters, beside NOTFOUND.
+_OFF: Final = ("0", "OFF", "NO", "FALSE", "N", "IGNORE", "")
+# How many names or labels a message lists.
+_MOST_LISTED: Final = 10
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add the arguments that only this command has, and those of `build`."""
+    parser.add_argument(
+        "names",
+        metavar="NAME",
+        nargs="*",
+        default=(),
+        help="the whole name of a test to run; one that begins with a dash stands "
+        "behind -- (default: all tests)",
+    )
+    parser.add_argument(
+        "-L",
+        "--label",
+        dest="labels",
+        metavar="LABEL",
+        action="append",
+        default=[],
+        help="run only tests with exactly this label; can be given several times "
+        "(default: none)",
+    )
+    build.add_arguments(parser)
+
+
+def test(arguments: argparse.Namespace, project: Path, output: Output) -> str:
+    """Build the project and run its tests; a dry run only prints how.
+
+    Args:
+        arguments: The names and options of the command.
+        project: The folder of the project.
+        output: Where the commands and notices go.
+
+    Returns:
+        The last line: how many tests have passed, and where.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        ToolError: As for `build()`, or a test is not there or has failed.
+    """
+    given = Arguments.of(arguments)
+    choice = [
+        word
+        for option, words in (("-R", given.names), ("-L", given.labels))
+        if words
+        for word in (option, ctest.expression(words))
+    ]
+    return make(arguments, project, output, _Steps(given, choice, output))
+
+
+class _Steps(Steps):
+    """What `test` adds to a build: the question which tests there are, and their run."""
+
+    task: str = ", build it and run its tests"
+
+    def __init__(self, given: Arguments, choice: Sequence[str], output: Output) -> None:
+        """Take what the run has been given.
+
+        Args:
+            given: The arguments of the run.
+            choice: The options of CTest for the chosen tests.
+            output: Where the commands and notices go.
+        """
+        self._given = given
+        self._choice = choice
+        self._output = output
+        # The tests that were there before the build, and the files that say so.
+        self._asked: tuple[ctest.TestFiles, list[ctest.Test]] | None = None
+
+    @override
+    def check_cmake(self, cmake: Program) -> None:
+        numbers = re.findall(r"\d+", cmake.version)[:2]
+        if numbers and tuple(map(int, numbers)) < _OLDEST_CMAKE:
+            oldest = ".".join(map(str, _OLDEST_CMAKE))
+            raise ToolError(
+                f"CMake {cmake.version}, the version of {cmake.origin}, is too old for "
+                f"this command: only {oldest} and later write a result for each test; "
+                "name a later one in the group dev of pyproject.toml and run uv lock",
+                Status.WRONG,
+            )
+
+    @override
+    def before_configuring(self, chosen: Build) -> None:
+        ctest.mark_test_files(chosen.folder)
+
+    @override
+    def variables(self, preset: Preset | None) -> Mapping[str, Value]:
+        return platform_variables(preset)
+
+    @override
+    def before_building(self, ready: Ready) -> None:
+        files = ctest.test_files(ready.chosen.folder)
+        old = ctest.old_files(files)
+        of_the_folder = next(iter(files), None)
+        if of_the_folder is None or of_the_folder in old:
+            raise _no_test(ready, Status.WRONG)
+        if old:
+            raise _old_tests(sorted(old))
+        if ctest.is_decided(files):
+            self._asked = files, self._ask(ready, Status.WRONG)
+
+    @override
+    def after_building(self, ready: Ready) -> str:
+        running = self._command(ready)
+        if self._output.dry_run:
+            run(running, self._output)
+            return ready.last
+        tests = self._tests_after_building(ready)
+        chosen = ctest.chosen(tests, self._given.names, self._given.labels)
+        status = _run_ctest(running, ready, self._output)
+        return _end(ready, status, len(chosen))
+
+    @override
+    def foretell(self, building: Command, build_type: str | None) -> Sequence[Command]:
+        return (self._command_in(UNKNOWN_FOLDER, building, build_type),)
+
+    def _command(self, ready: Ready) -> Command:
+        """Return the command that runs the chosen tests of a build folder."""
+        building, place = ready.building, str(ready.chosen.place)
+        command = self._command_in(place, building, ready.build_type)
+        if ready.model is None or not checks_undefined(ready.model):
+            return command
+        changes = {**building.changes, **sanitizer_options(building)}
+        return replace(command, changes=changes)
+
+    def _command_in(
+        self, folder: str, building: Command, build_type: str | None
+    ) -> Command:
+        """Return the command that runs the chosen tests, with the variables of the build.
+
+        Args:
+            folder: The build folder as CTest gets it.
+            building: The command that builds; CTest stands beside its CMake.
+            build_type: The build type; CTest gets none when it is empty or not known.
+        """
+        given = self._given
+        options = ["--test-dir", folder]
+        if build_type:
+            options += ["-C", build_type]
+        options.append("-V" if given.verbose else "--output-on-failure")
+        options += ["--output-junit", _REPORT]
+        if given.jobs is not None:
+            options += ["-j", str(given.jobs)]
+        program = Path(building.args[0]).with_name("ctest")
+        return replace(building, args=(str(program), *options, *self._choice))
+
+    def _tests_after_building(self, ready: Ready) -> list[ctest.Test]:
+        """Return all tests; CTest is asked again only when a build step can matter."""
+        if self._asked:
+            files, tests = self._asked
+            if files == ctest.test_files(ready.chosen.folder):
+                return tests
+        return self._ask(ready, Status.FAILED)
+
+    def _ask(self, ready: Ready, status: Status) -> list[ctest.Test]:
+        """Ask CTest for all tests, and refuse names and labels that do not fit.
+
+        Args:
+            ready: The configured folder.
+            status: The exit status of a refusal.
+        """
+        asking = ctest.question(self._command(ready))
+        folder = ready.chosen.folder
+        tests = ctest.list_tests(asking, folder, self._output, ready.lock)
+        if not tests:
+            raise _no_test(ready, status)
+        if problem := _what_does_not_fit(tests, self._given):
+            raise ToolError(problem, status)
+        return tests
+
+
+def _run_ctest(running: Command, ready: Ready, output: Output) -> int:
+    """Run the tests, without the report of an earlier run, and return the status."""
+    report = ready.chosen.folder / _REPORT
+    try:
+        report.unlink(missing_ok=True)
+    except OSError as error:
+        raise ToolError(
+            f"cannot remove {shown(report)}: {error.strerror}; "
+            "remove it yourself, or allow writing in its folder",
+            Status.WRONG,
+        ) from error
+    what = f"testing {shown(ready.chosen.place)} with CTest"
+    return run(running, output, lock=ready.lock, what=what)
+
+
+def _end(ready: Ready, status: int, chosen: int) -> str:
+    """Say how the tests have ended.
+
+    Args:
+        ready: The build folder.
+        status: The status of CTest.
+        chosen: How many tests were chosen; fixtures can come to them.
+
+    Returns:
+        The last line of a success.
+
+    Raises:
+        ToolError: A test or CTest has failed, or no test has passed.
+    """
+    entries = ctest.read_report(ready.chosen.folder / _REPORT)
+    counts = Counter(entry.outcome for entry in entries)
+    passed, failed = counts[ctest.Outcome.PASSED], counts[ctest.Outcome.FAILED]
+    if failed:
+        raise ToolError(
+            f"{_counted(failed)} failed in {ready.described}; "
+            "correct what is reported above and run the command again"
+        )
+    if status or not passed or len(entries) < chosen:
+        raise ToolError(
+            f"the tests in {ready.described} have not passed; "
+            "see above what CTest says about them"
+        )
+    return f"{_counted(passed)} passed in {ready.described}"
+
+
+def _counted(number: int) -> str:
+    return f"{number} test{'' if number == 1 else 's'}"
+
+
+def _no_test(ready: Ready, status: Status) -> ToolError:
+    """Return the end of a run in a project without tests."""
+    chosen, given = ready.chosen, ready.given
+    text = (
+        f"there is no test in {shown(chosen.place)}; the CMakeLists.txt of the project "
+        "folder has to call enable_testing(), and an option of the project can switch "
+        "its tests off"
+    )
+    value = read_cache(chosen.folder).get(_BUILD_TESTING)
+    if value is not None and _is_off(value):
+        others = [
+            define
+            for define in given.defines
+            if name_and_value(define)[0] != _BUILD_TESTING
+        ]
+        again = replace(given, defines=[*others, f"{_BUILD_TESTING}=ON"])
+        text += (
+            f"; if it uses {_BUILD_TESTING}, which is off there, switch it on: "
+            f"{suggest(again)}"
+        )
+    return ToolError(text, status)
+
+
+def _is_off(value: str) -> bool:
+    """Whether CMake takes a value for off."""
+    value = value.upper()
+    return value in _OFF or is_not_found(value)
+
+
+def _old_tests(files: Sequence[Path]) -> ToolError:
+    """Return the end of a run in which CTest would also run tests of an earlier one.
+
+    Args:
+        files: The test files that this configuring has not written.
+    """
+    folders = shown(_typed(files[0].parent))
+    if more := len(files) - 1:
+        folders += f" and {more} more"
+    line = shlex.join(["rm", *(str(_typed(file)) for file in files)])
+    return ToolError(
+        f"testing is switched off in {folders}, but the tests of an earlier run are "
+        "still registered there, and CTest would run them; remove the old lists and run "
+        f"the command again: {line}",
+        Status.WRONG,
+    )
+
+
+def _typed(path: Path) -> Path:
+    """Return a path as the user can type it in the current folder."""
+    here = Path.cwd()
+    if not path.is_relative_to(here):
+        return path
+    relative = path.relative_to(here)
+    # A program would take it for an option.
+    return path if str(relative).startswith("-") else relative
+
+
+def _what_does_not_fit(tests: Sequence[ctest.Test], given: Arguments) -> str:
+    """Say which names and labels no test has, or that they do not fit together.
+
+    Args:
+        tests: All tests.
+        given: The arguments of the run.
+
+    Returns:
+        The text; empty when there is a chosen test.
+    """
+    names, labels = ctest.missing(tests, given.names, given.labels)
+    problems = []
+    if names:
+        problems.append(_unknown_names(names, tests))
+    if labels:
+        problems.append(_unknown_labels(labels, tests))
+    if not problems and not ctest.chosen(tests, given.names, given.labels):
+        problems.append(_names_without_labels(given))
+    return "; ".join(problems)
+
+
+def _unknown_names(names: Sequence[str], tests: Sequence[ctest.Test]) -> str:
+    known = list(dict.fromkeys(test.name for test in tests))
+    # Looking through thousands of names for each of thousands would take minutes.
+    similar = {name: _similar(name, known) for name in names[:_MOST_LISTED]}
+    said = [
+        f"{name!r} (similar: {', '.join(map(repr, similar[name]))})"
+        if similar.get(name)
+        else repr(name)
+        for name in names
+    ]
+    text = f"no test has the name{'s' if len(names) > 1 else ''} {listed(said)}"
+    if all(similar.values()):
+        return text
+    return f"{text}; the project has {_some(known)}"
+
+
+def _similar(name: str, known: Sequence[str]) -> list[str]:
+    """Return up to three names that begin with a name, or else resemble it."""
+    longer = [other for other in known if other.startswith(name)]
+    return longer[:3] or difflib.get_close_matches(name, known, n=3)
+
+
+def _unknown_labels(labels: Sequence[str], tests: Sequence[ctest.Test]) -> str:
+    known = sorted({label for test in tests for label in test.labels})
+    title = f"label{'s' if len(labels) > 1 else ''} {listed(list(map(repr, labels)))}"
+    if not known:
+        return f"no test has the {title} or any other; leave out --label"
+    return f"no test has the {title}; the project has {_some(known)}"
+
+
+def _names_without_labels(given: Arguments) -> str:
+    names, labels = (
+        list(dict.fromkeys(words)) for words in (given.names, given.labels)
+    )
+    do = "does" if len(names) == 1 else "do"
+    the_label = "the label" if len(labels) == 1 else "one of the labels"
+    return (
+        f"{_some(names)} {do} not have {the_label} {_some(labels)}; "
+        "leave out the names or --label"
+    )
+
+
+def _some(words: Sequence[str]) -> str:
+    """Return names or labels for a message, not more than anybody reads."""
+    said = [repr(word) for word in words[:_MOST_LISTED]]
+    if more := len(words) - len(said):
+        said.append(f"{more} more")
+    return listed(said)

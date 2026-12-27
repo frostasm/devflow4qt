@@ -37,6 +37,8 @@ class Arguments:
         defines: The `-D`, each as NAME=VALUE.
         jobs: `--jobs`; None without it.
         verbose: Whether there is `--verbose`.
+        names: What the command works on, such as the names of tests.
+        labels: Each `--label`.
     """
 
     command: str
@@ -46,6 +48,8 @@ class Arguments:
     defines: Sequence[str] = ()
     jobs: int | None = None
     verbose: bool = False
+    names: Sequence[str] = ()
+    labels: Sequence[str] = ()
 
     @classmethod
     def of(cls, options: argparse.Namespace) -> Self:
@@ -74,7 +78,11 @@ def suggest(arguments: Arguments) -> str:
         words += ["--jobs", str(arguments.jobs)]
     if arguments.verbose:
         words.append("--verbose")
-    return shlex.join(words)
+    for label in arguments.labels:
+        words += _option("--label", label)
+    if any(name.startswith("-") for name in arguments.names):
+        words.append("--")
+    return shlex.join([*words, *arguments.names])
 
 
 def remove_and(chosen: Build, arguments: Arguments) -> str | None:

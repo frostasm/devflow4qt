@@ -12,7 +12,7 @@ from importlib.metadata import metadata, version
 from pathlib import Path
 from typing import Any, Final, NamedTuple, NoReturn, override
 
-from devflow4qt import build
+from devflow4qt import build, testing
 from devflow4qt.output import (
     COMMAND,
     Output,
@@ -48,13 +48,15 @@ _EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
   {COMMAND} build
       configure the project and build it, as a Debug build in build/dev
+  {COMMAND} test
+      build the project there and run all its tests
   {COMMAND} build --help
       every option of build
 """
 
 # A command gets its arguments, its project and the output; it returns the last line.
 type Handler = Callable[[argparse.Namespace, Path, Output], str]
-COMMANDS: Mapping[str, Handler] = {"build": build.build}
+COMMANDS: Mapping[str, Handler] = {"build": build.build, "test": testing.test}
 
 
 class Own(NamedTuple):
@@ -64,10 +66,18 @@ class Own(NamedTuple):
     add_arguments: Callable[[argparse.ArgumentParser], None]
     description: str
     examples: str
+    has_names: bool = False  # whether it takes any words, such as names of tests
 
 
 OWN: Mapping[str, Own] = {
-    "build": Own(build.SUMMARY, build.add_arguments, build.DESCRIPTION, build.EXAMPLES)
+    "build": Own(build.SUMMARY, build.add_arguments, build.DESCRIPTION, build.EXAMPLES),
+    "test": Own(
+        testing.SUMMARY,
+        testing.add_arguments,
+        testing.DESCRIPTION,
+        testing.EXAMPLES,
+        has_names=True,
+    ),
 }
 
 
@@ -82,6 +92,7 @@ class Parser(argparse.ArgumentParser):
             **options,
         )
         self.commands: dict[str, Parser] = {}
+        self.has_names = False
 
     @override
     def error(self, message: str) -> NoReturn:
@@ -112,7 +123,11 @@ class Parser(argparse.ArgumentParser):
     def refuse(self, unknown: Sequence[str]) -> NoReturn:
         """End because of arguments that the parser does not know."""
         similar = next(filter(None, map(self._similar_option, unknown)), None)
-        hint = f" (did you mean {similar}?)" if similar else ""
+        hint = ""
+        if similar:
+            hint = f" (did you mean {similar}?)"
+        elif self.has_names:
+            hint = " (a NAME that begins with a dash stands behind --)"
         self.error(f"unrecognized arguments: {' '.join(unknown)}{hint}")
 
     def _knows(self, option: str) -> bool:
@@ -203,6 +218,7 @@ def build_parser() -> Parser:
         )
         if own:
             own.add_arguments(chosen)
+            chosen.has_names = own.has_names
         add_common(chosen)
         chosen.set_defaults(parser=chosen)
         parser.commands[name] = chosen
@@ -234,7 +250,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 def _run(argv: Sequence[str]) -> Status:
     parser = build_parser()
     parser.refuse_early_option(argv)
+    argv, behind = _divided(argv, parser)
     arguments, unknown = parser.parse_known_args(argv)
+    if arguments.parser.has_names:
+        # argparse knows only the first group of names, and calls the others unknown.
+        words = [*arguments.names, *unknown]
+        unknown = [word for word in words if word.startswith("-")]
+        arguments.names = [*words, *behind]
     if unknown:
         arguments.parser.refuse(unknown)
     if arguments.command is None:
@@ -249,6 +271,28 @@ def _run(argv: Sequence[str]) -> Status:
     stop_if_asked()  # what the user has asked for wins over both
     output.last(last)
     return status
+
+
+def _divided(
+    argv: Sequence[str], parser: Parser
+) -> tuple[Sequence[str], Sequence[str]]:
+    """Take the names behind the first `--` away from argparse.
+
+    It treats `--` differently in different places and versions of Python.
+
+    Args:
+        argv: The arguments of the tool.
+        parser: The parser of the tool.
+
+    Returns:
+        What argparse gets, and the names; all arguments and none for a command that
+        has no names.
+    """
+    command = parser.commands.get(argv[0]) if argv else None
+    if command is None or not command.has_names or "--" not in argv:
+        return argv, ()
+    place = argv.index("--")
+    return argv[:place], argv[place + 1 :]
 
 
 def _start(command: Handler, arguments: argparse.Namespace, output: Output) -> str:
