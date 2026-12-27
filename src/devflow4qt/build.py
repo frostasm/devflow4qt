@@ -262,7 +262,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="FOLDER",
         type=folder_argument,
         help="folder of the Qt, such as ~/Qt/6.8.3/gcc_64, for a build folder that "
-        "has none yet "
+        "has none yet, and then keeps it "
         "(default: the Qt that a preset or -D names, else the one that CMake finds)",
     )
 

@@ -500,6 +500,19 @@ def test_many_names_and_labels(tool: Tool, tmp_path: Path) -> None:
         assert end(tool("test", *words, cwd=project)) == (2, f"{OF_DEBUG}{said}")
 
 
+def test_a_part_of_a_name(tool: Tool, tmp_path: Path) -> None:
+    """Whoever remembers only a part finds the name; those that begin with it come first."""
+    names = ("old.io", "audio.read", "io.write", "net", "io.read", "studio")
+    tests = "".join(f"noted_test({name})\n" for name in names)
+    project = write_project(tmp_path / "demo", f"{NOTED_TESTS}{tests}")
+    for word, similar in (
+        ("io", "'io.write', 'io.read', 'old.io'"),
+        ("read", "'audio.read', 'io.read'"),
+    ):
+        said = f"no test has the name '{word}' (similar: {similar})"
+        assert end(tool("test", word, cwd=project)) == (2, f"{OF_DEBUG}{said}")
+
+
 def test_tests_for_another_build_type(
     tool: Tool, programs: dict[str, Program], tmp_path: Path
 ) -> None:

@@ -54,10 +54,11 @@ old. The options for the build are those of "build", whose help says more
 about build folders and the choice of a Qt.
 
 A NAME is the whole name of a test, as the project gives it to add_test() in
-CMake and as the output shows it, and a LABEL is a whole label of it: neither
-is an expression or a part of a name. With several names or several labels a
-test needs one of them, with names and labels one of each. The fixtures of a
-chosen test run with it. Without names and labels all tests run.
+CMake, and a LABEL is a whole label of it: neither is an expression or a part
+of a name. A run of all tests with --verbose shows the name of each, and their
+labels at its end. With several names or several labels a test needs one of
+them, with names and labels one of each. The fixtures of a chosen test run with
+it. Without names and labels all tests run.
 
 No test runs either when no test has a given name or label, when none has one
 of the names and one of the labels, or when the project has no tests at all.
@@ -487,8 +488,12 @@ def _unknown_names(names: Sequence[str], tests: Sequence[ctest.Test]) -> str:
 
 
 def _similar(name: str, known: Sequence[str]) -> list[str]:
-    """Return up to three names that begin with a name, or else resemble it."""
-    longer = [other for other in known if other.startswith(name)]
+    """Return up to three names that hold a name, or else resemble it.
+
+    Those that begin with it come first.
+    """
+    longer = [other for other in known if name in other]
+    longer.sort(key=lambda other: not other.startswith(name))
     return longer[:3] or difflib.get_close_matches(name, known, n=3)
 
 
