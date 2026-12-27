@@ -12,7 +12,7 @@ from typing import Final
 import pytest
 
 from devflow4qt.output import Output, Status, ToolError
-from devflow4qt.presets import Preset, ask_preset, list_presets
+from devflow4qt.presets import Preset, ask_preset, list_presets, read_files
 from devflow4qt.process import Command, Value, Variable
 from devflow4qt.process import ask as ask_program
 from devflow4qt.programs import Program
@@ -258,11 +258,30 @@ def test_a_preset_with_a_wrong_folder(
         list_presets(cmake, project, GENERATOR, Output())
 
 
+@pytest.mark.parametrize(
+    "more",
+    [
+        {},
+        {"displayName": "The x"},
+        # Offered only with the variables that configuring gets.
+        {
+            "condition": {
+                "type": "equals",
+                "lhs": "$penv{CMAKE_GENERATOR}",
+                "rhs": "Ninja",
+            }
+        },
+    ],
+    ids=["name", "text", "condition"],
+)
 def test_a_preset_that_cmake_offers_and_refuses(
-    cmake: Path, project: Path, capfd: pytest.CaptureFixture[str]
+    more: dict[str, object],
+    cmake: Path,
+    project: Path,
+    capfd: pytest.CaptureFixture[str],
 ) -> None:
     """CMake takes this name for an option."""
-    write_presets(project, *NAMES)
+    write_presets(project, {"name": "-x", **more})
     with pytest.raises(ToolError) as raised:
         ask_preset(cmake, project, "-x", GENERATOR, Output(dry_run=True))
     assert (raised.value.status, str(raised.value)) == (
@@ -298,6 +317,21 @@ def test_folder_of_a_preset(
         preset["binaryDir"] = given
     write_presets(project, preset)
     assert ask(cmake, project, "mine").folder == project / folder
+
+
+@pytest.mark.parametrize("name", ["+a", "!a"])
+def test_a_name_that_begins_with_a_sign(name: str, cmake: Path, project: Path) -> None:
+    write_presets(project, {"name": name})
+    assert ask(cmake, project, name).folder == project / "build" / name
+
+
+def test_a_folder_that_sorts_before_the_temporary_one(
+    cmake: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "z").mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "z"))
+    write_presets(project, {"name": "mine", "binaryDir": "${sourceDir}/out"})
+    assert ask(cmake, project, "mine").folder == project / "out"
 
 
 def test_a_temporary_folder_behind_a_link(
@@ -382,6 +416,7 @@ def test_parts_of_a_value(
     monkeypatch.setenv("SAME", "same")
     monkeypatch.setenv("a.b", "dot")
     monkeypatch.setenv("CMAKE_PROGRAM_PATH", "/opt")
+    monkeypatch.setenv("_proxy_2", "p")
     changes: Mapping[str, Value] = {
         "CMAKE_GENERATOR": ("Ninja",),
         "CMAKE_PROGRAM_PATH": ("/ninja:", Variable("CMAKE_PROGRAM_PATH")),
@@ -401,6 +436,7 @@ def test_parts_of_a_value(
                 "SAME": "$penv{SAME}",
                 "LOOKS_LIKE_A_MARK": "<<KIND>>",
                 "NO_NAME_FOR_A_SHELL": "$penv{a.b}",
+                "SMALL_LETTERS": "$penv{_proxy_2}",
             },
         },
     )
@@ -416,6 +452,7 @@ def test_parts_of_a_value(
         "PROGRAMS": ("/ninja:", Variable("CMAKE_PROGRAM_PATH"), ":/y"),
         "LOOKS_LIKE_A_MARK": ("<<KIND>>",),
         "NO_NAME_FOR_A_SHELL": ("dot",),
+        "SMALL_LETTERS": (Variable("_proxy_2"),),
     }
     assert set(preset.untold) == {"LOOKS_LIKE_A_MARK", "NO_NAME_FOR_A_SHELL"}
     assert preset.environment == {
@@ -504,6 +541,18 @@ def test_python_itself_changes_nothing(
     assert ask(cmake, project, "mine").environment == {"LC_CTYPE": "C"}
 
 
+@pytest.mark.parametrize("variable", ["PYTHONHOME", "PYTHONPATH"])
+def test_a_variable_of_python_in_a_preset(
+    variable: str, cmake: Path, project: Path
+) -> None:
+    """It is for the programs of the project, not for the question."""
+    broken = project / "broken"
+    broken.mkdir()
+    (broken / "json.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    write_presets(project, {"name": "mine", "environment": {variable: str(broken)}})
+    assert ask(cmake, project, "mine").environment == {variable: str(broken)}
+
+
 def test_a_condition_with_the_generator(cmake: Path, project: Path) -> None:
     condition = {"type": "equals", "lhs": "$penv{CMAKE_GENERATOR}", "rhs": "Ninja"}
     write_presets(project, {"name": "mine", "condition": condition})
@@ -574,8 +623,13 @@ def test_no_room_for_an_answer(
 
 
 @pytest.mark.parametrize("fails_at", [1, 2, 3])
+@pytest.mark.parametrize(
+    "written", ["printf '{' > \"$4\"\n", ""], ids=["half", "nothing"]
+)
 def test_an_answer_that_is_cut_off(
+    written: str,
     fails_at: int,
+    *,
     cmake: Path,
     project: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -584,7 +638,7 @@ def test_an_answer_that_is_cut_off(
     """CMake itself does not fail then; an answer of before must not be taken."""
     broken = project / "python"
     # The options -I and -S and answer.py stand before the file.
-    broken.write_text("#!/bin/sh\nprintf '{' > \"$4\"\nexit 1\n", encoding="utf-8")
+    broken.write_text(f"#!/bin/sh\n{written}exit 1\n", encoding="utf-8")
     broken.chmod(0o755)
     pythons = iter(
         [str(broken) if n == fails_at else sys.executable for n in (1, 2, 3)]
@@ -635,6 +689,79 @@ exit 1
             ask_preset(stand_in, project, "mine", {}, Output(verbose=True))
         assert TOKEN not in str(raised.value)
         assert capfd.readouterr() == ("", f"{stand_in} {line}\nCMake Error: no\n")
+
+
+@pytest.mark.parametrize(
+    ("end", "reason"),
+    [("kill -KILL $$", ""), ("echo why >&2; exit 1", "why\n")],
+    ids=["killed", "failed"],
+)
+def test_a_list_that_cmake_does_not_finish(
+    end: str, reason: str, project: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    stand_in = project / "cmake"
+    stand_in.write_text(f"#!/bin/sh\n{end}\n", encoding="utf-8")
+    stand_in.chmod(0o755)
+    write_presets(project, {"name": "mine"})
+    with pytest.raises(ToolError) as raised:
+        list_presets(stand_in, project, {}, Output())
+    assert (raised.value.status, str(raised.value)) == (Status.WRONG, CANNOT_READ)
+    line = f"{stand_in} --list-presets=configure\n"
+    assert capfd.readouterr() == ("", line + reason)
+
+
+@pytest.mark.parametrize("file", ["CMakePresets.json", "CMakeUserPresets.json"])
+def test_a_file_that_is_no_json(
+    file: str, cmake: Path, project: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """CMake says why, and the last line names the file."""
+    (project / file).write_text("{", encoding="utf-8")
+    with pytest.raises(ToolError) as raised:
+        list_presets(cmake, project, GENERATOR, Output())
+    assert raised.value.status == Status.WRONG
+    message = str(raised.value)
+    assert message.startswith(f"{project / file} is no valid JSON: ")
+    assert message.endswith("; correct it")
+    line, *reason = capfd.readouterr().err.splitlines()
+    assert line == f"env CMAKE_GENERATOR=Ninja {cmake} --list-presets=configure"
+    assert reason
+
+
+def test_the_names_in_the_files(tmp_path: Path) -> None:
+    assert read_files(tmp_path) == ([], False)
+    write_presets(
+        tmp_path,
+        {"name": "one"},
+        {"name": "hidden", "hidden": True},
+        {"name": "shown", "hidden": False},
+        {"displayName": "without a name"},
+        {"name": 7},
+    )
+    write_presets(tmp_path, {"name": "two"}, file="CMakeUserPresets.json")
+    assert read_files(tmp_path) == (["one", "shown", "two"], False)
+
+
+@pytest.mark.parametrize("file", ["CMakePresets.json", "CMakeUserPresets.json"])
+def test_a_file_that_includes_another(file: str, tmp_path: Path) -> None:
+    write_presets(tmp_path, {"name": "one"}, file=file, include=["more.json"])
+    assert read_files(tmp_path) == (["one"], True)
+
+
+def test_a_file_with_a_byte_order_mark(tmp_path: Path) -> None:
+    """CMake takes it."""
+    content = b'\xef\xbb\xbf{"configurePresets": [{"name": "one"}]}'
+    (tmp_path / "CMakePresets.json").write_bytes(content)
+    assert read_files(tmp_path) == (["one"], False)
+
+
+def test_a_file_that_cannot_be_read(tmp_path: Path) -> None:
+    (tmp_path / "CMakePresets.json").mkdir()
+    with pytest.raises(ToolError) as raised:
+        read_files(tmp_path)
+    assert (raised.value.status, str(raised.value)) == (
+        Status.WRONG,
+        f"cannot read {tmp_path}/CMakePresets.json: Is a directory; allow reading it",
+    )
 
 
 def test_no_secret_in_the_output(

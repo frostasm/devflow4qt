@@ -8,7 +8,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Generator, Iterator
+from collections.abc import Generator, Iterator, Mapping
 from contextlib import contextmanager
 from io import FileIO
 from pathlib import Path
@@ -43,6 +43,23 @@ def fail(child, pipe, signals):
 keeper.ends_itself = fail
 sys.exit(keeper.main(sys.argv[1:]))
 """
+# The keeper that sees a request to stop only when the program has ended.
+LATE = """
+import sys
+
+from devflow4qt import keeper
+
+wait = keeper.ends_itself
+
+
+def when_the_program_has_ended(child, pipe, signals):
+    child.wait()
+    return wait(child, pipe, signals)
+
+
+keeper.ends_itself = when_the_program_has_ended
+sys.exit(keeper.main(sys.argv[1:]))
+"""
 needs_ps = pytest.mark.skipif(shutil.which("ps") is None, reason="no ps in PATH")
 
 
@@ -68,11 +85,11 @@ def session(script: str, mark: str, folder: Path) -> Generator[int]:
 
 @contextmanager
 def held(
-    *program: str, folder: Path, starter: tuple[str, ...] = ()
+    *program: str, folder: Path, starter: tuple[str, ...] = (), grace: str = "30"
 ) -> Generator[tuple[subprocess.Popen[str], FileIO]]:
     """Start the keeper as `run()` does; give it and the end of the pipe that holds it."""
     reader, writer = os.pipe()
-    arguments = (sys.executable, "-I", "-S", keeper.__file__, str(reader), "30")
+    arguments = (sys.executable, "-I", "-S", keeper.__file__, str(reader), grace)
     with (
         FileIO(reader),
         FileIO(writer, "w") as pipe,
@@ -117,7 +134,7 @@ sleep "$0" & echo $! > job; mv job ready
         wait_until(lambda: ") Z " in ended.read_text("utf-8"))
         assert session_members(leader) == [job]
         end_session(leader, 30)
-        assert marked(mark) == [leader]
+        assert set(marked(mark)) <= {leader}  # which can be in its `exec`
 
 
 @pytest.mark.parametrize("name", ["'a b'", "'x) Z 1 1 1'", "') ('", "$'\\351'"])
@@ -137,12 +154,82 @@ def test_the_name_of_a_program_can_be_anything(
 def test_a_process_that_ends_while_the_list_is_read(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    for name, stat in {"self": "5 (a) S 1 5 5 0", "7": "7 (b) S 5 5 5 0"}.items():
-        (tmp_path / name).mkdir()
-        (tmp_path / name / "stat").write_text(stat, encoding="utf-8")
-    (tmp_path / "6").mkdir()  # its `stat` is gone
+    (tmp_path / "self").mkdir()
+    (tmp_path / "self" / "stat").write_text("5 (a) S 1 5 5 0", encoding="utf-8")
+    # Every second one has ended, and so has no `stat` any more.
+    for number in range(6, 26):
+        (tmp_path / str(number)).mkdir()
+        if number % 2:
+            stat = f"{number} (b) S 5 5 5 0"
+            (tmp_path / str(number) / "stat").write_text(stat, encoding="utf-8")
     monkeypatch.setattr(keeper, "PROC", tmp_path)
-    assert session_members(5) == [7]
+    assert sorted(session_members(5)) == list(range(7, 26, 2))
+
+
+def stand_in_ps(folder: Path, script: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make `session_members()` ask a `ps` that is this script of the shell."""
+    program = folder / "ps"
+    program.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(keeper, "PROC", folder / "no proc")
+
+
+def test_a_ps_that_fails_is_not_an_empty_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Otherwise nothing is stopped, and nobody says so."""
+    stand_in_ps(tmp_path, "exit 1", monkeypatch)
+    with pytest.raises(subprocess.CalledProcessError):
+        session_members(os.getpid())
+
+
+def test_what_ps_tells(
+    mark: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Its states have more than one letter, and not all it lists is still there."""
+    script = 'for name in waits ended refused; do sleep "$0" & echo $! > $name; done'
+    with session(f"{script}; echo > ready", mark, tmp_path) as leader:
+        waits, ended, refused = (
+            int((tmp_path / name).read_text("utf-8"))
+            for name in ("waits", "ended", "refused")
+        )
+        with subprocess.Popen(["true"]) as child:
+            gone = child.pid
+        lines = f"{gone} R+\n{refused} S\n{ended} Z+\n{leader} Ss\n{waits} SN+"
+        getsid = os.getsid
+
+        def refuse(pid: int) -> int:
+            if pid == refused:
+                raise PermissionError  # as POSIX allows for another session
+            return getsid(pid)
+
+        with monkeypatch.context() as patch:
+            stand_in_ps(tmp_path, f"printf '{lines}\\n'", patch)
+            patch.setattr(os, "getsid", refuse)
+            assert session_members(leader) == [waits]
+        end_session(leader, 30)
+
+
+@needs_ps
+@pytest.mark.parametrize("files", [(), ("self", "1")], ids=["empty", "no stat"])
+def test_a_proc_without_stat_is_not_read(
+    files: tuple[str, ...],
+    mark: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """As on a BSD, where `/proc` can be there and look different."""
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    for name in files:
+        (proc / name).mkdir()
+    with session('sleep "$0" & echo $! > job; mv job ready', mark, tmp_path) as leader:
+        job = int((tmp_path / "ready").read_text("utf-8"))
+        monkeypatch.setattr(keeper, "PROC", proc)
+        assert session_members(leader) == [job]
+        monkeypatch.undo()
+        end_session(leader, 30)
 
 
 def test_parents_are_asked_first(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -173,9 +260,10 @@ print(keeper.session_members(os.getpid()))
 
 def test_the_end_reaches_every_process_group(mark: str, tmp_path: Path) -> None:
     with session(JOBS, mark, tmp_path) as leader:
-        assert len({os.getpgid(pid) for pid in marked(mark)}) == 3
+        # A job has no arguments to see while it becomes `sleep`.
+        wait_until(lambda: len({os.getpgid(pid) for pid in marked(mark)}) == 3)
         end_session(leader, 30)
-        assert marked(mark) == [leader]
+        assert set(marked(mark)) <= {leader}  # which can be in its `exec`
 
 
 def test_the_end_reaches_processes_that_appear_later(mark: str, tmp_path: Path) -> None:
@@ -184,7 +272,7 @@ def test_the_end_reaches_processes_that_appear_later(mark: str, tmp_path: Path) 
     with session(script, mark, tmp_path) as leader:
         end_session(leader, 30)
         assert (tmp_path / "asked").exists()
-        assert marked(mark) == [leader]
+        assert set(marked(mark)) <= {leader}  # which can be in its `exec`
 
 
 def test_a_process_is_asked_only_once(mark: str, tmp_path: Path) -> None:
@@ -202,16 +290,85 @@ def test_a_process_is_asked_only_once(mark: str, tmp_path: Path) -> None:
         assert requests == "asked\ncleaned\n"
 
 
+def requests_of(
+    looks: list[list[int]],
+    grace: float,
+    monkeypatch: pytest.MonkeyPatch,
+    errors: Mapping[int, type[OSError]] = {},
+) -> list[tuple[int, int]]:
+    """Return what `end_session()` sends when the looks for members find these.
+
+    No signal is sent: a list made here can be exact, and a real one could be asked
+    before it is ready. A look more than these is a failure.
+    """
+    there = iter(looks)
+    requests = []
+
+    def kill(process: int, number: int) -> None:
+        requests.append((process, number))
+        if process in errors:
+            raise errors[process]
+
+    monkeypatch.setattr(keeper, "session_members", lambda session: next(there))
+    monkeypatch.setattr(os, "kill", kill)
+    end_session(6, grace)
+    assert list(there) == []
+    return requests
+
+
 def test_a_process_that_appears_later_is_asked_only_once_too(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A list of processes made here, since a real one could be asked before it is ready.
-    looks = iter([[7], [7, 8], [7, 8], [], []])
-    requests = []
-    monkeypatch.setattr(keeper, "session_members", lambda session: next(looks))
-    monkeypatch.setattr(os, "kill", lambda *request: requests.append(request))
+    # The third look finds one again that the second one has missed.
+    looks = [[7], [8], [7, 8], [], []]
+    assert requests_of(looks, 30, monkeypatch) == [
+        (7, signal.SIGTERM),
+        (8, signal.SIGTERM),
+    ]
+
+
+def test_after_the_grace_every_member_is_killed_in_each_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert requests_of([[7], [7], [], []], 0, monkeypatch) == [
+        (7, signal.SIGKILL),
+        (7, signal.SIGKILL),
+    ]
+
+
+def test_there_is_a_pause_between_two_looks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Otherwise the keeper needs a whole processor while it waits."""
+    looks = 0
+    end = time.monotonic() + 0.5
+
+    def members(session: int) -> list[int]:
+        nonlocal looks
+        looks += 1
+        return [7] if time.monotonic() < end else []
+
+    monkeypatch.setattr(keeper, "session_members", members)
+    monkeypatch.setattr(os, "kill", lambda process, number: None)
     end_session(6, 30)
-    assert requests == [(7, signal.SIGTERM), (8, signal.SIGTERM)]
+    assert looks <= 5 + 1 + 2  # the last two find nobody
+
+
+def test_a_process_that_ends_before_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    errors = {7: ProcessLookupError}
+    assert requests_of([[7, 8], [], []], 30, monkeypatch, errors) == [
+        (7, signal.SIGTERM),
+        (8, signal.SIGTERM),
+    ]
+
+
+def test_a_process_of_another_user_is_not_waited_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    errors = {9: PermissionError}
+    assert requests_of([[9], [9], [9]], 30, monkeypatch, errors) == [
+        (9, signal.SIGTERM)
+    ]
 
 
 def test_a_member_that_hands_over_during_a_look_is_not_the_last(
@@ -243,7 +400,7 @@ def test_a_member_that_hands_over_during_a_look_is_not_the_last(
         member = int((tmp_path / "ready").read_text("utf-8"))
         monkeypatch.setattr(keeper, "session_members", slow_look)
         end_session(leader, 30)
-        assert marked(mark) == [leader]
+        assert set(marked(mark)) <= {leader}  # which can be in its `exec`
 
 
 def test_a_process_that_ignores_the_request_is_killed_after_the_grace(
@@ -253,7 +410,7 @@ def test_a_process_that_ignores_the_request_is_killed_after_the_grace(
         begin = time.monotonic()
         end_session(leader, 0.5)
         assert 0.5 <= time.monotonic() - begin < 5
-        assert marked(mark) == [leader]
+        assert set(marked(mark)) <= {leader}  # which can be in its `exec`
 
 
 def test_a_process_of_another_user_is_left_alone(
@@ -281,26 +438,28 @@ def test_an_empty_session_needs_no_time(mark: str, tmp_path: Path) -> None:
         begin = time.monotonic()
         end_session(leader, 30)
         assert time.monotonic() - begin < 5
-        assert marked(mark) == [leader]
+        assert set(marked(mark)) <= {leader}  # which can be in its `exec`
 
 
 @pytest.mark.parametrize(
     ("noted", "is_held", "seconds", "expected"),
     [
-        (signal.SIGTERM, True, "5", False),
-        (signal.SIGCHLD, False, "5", False),
-        (signal.SIGCHLD, True, "0", True),
+        ((signal.SIGTERM,), True, "5", False),
+        ((signal.SIGCHLD,), False, "5", False),
+        ((signal.SIGCHLD,), True, "0", True),
         # The request was there before anybody saw that the program has ended.
-        (signal.SIGTERM, True, "0", False),
-        (signal.SIGCHLD, False, "0", False),
+        ((signal.SIGTERM,), True, "0", False),
+        ((signal.SIGCHLD,), False, "0", False),
+        # Also one that has come after the news of the end.
+        ((signal.SIGCHLD, signal.SIGINT), True, "0", False),
     ],
 )
 def test_what_ends_the_wait(
-    noted: signal.Signals, is_held: bool, seconds: str, expected: bool
+    noted: tuple[signal.Signals, ...], is_held: bool, seconds: str, expected: bool
 ) -> None:
     pipe, holder = os.pipe()
     signals, note = os.pipe()
-    os.write(note, bytes([noted]))
+    os.write(note, bytes(noted))
     os.close(note)  # so that nothing blocks, whatever is read
     if not is_held:
         os.close(holder)
@@ -310,6 +469,25 @@ def test_what_ends_the_wait(
         assert ends_itself(child, pipe, signals) is expected
         child.kill()
     for end in (pipe, signals, *([holder] if is_held else [])):
+        os.close(end)
+
+
+def test_a_request_that_comes_with_the_end_wins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pipe closes at the moment at which the end of the program is seen."""
+    pipe, holder = os.pipe()
+    signals, note = os.pipe()
+    os.write(note, bytes([signal.SIGCHLD]))
+    with subprocess.Popen(["true"]) as child:
+
+        def end_and_close() -> int:
+            os.close(holder)
+            return child.wait()
+
+        monkeypatch.setattr(child, "poll", end_and_close)
+        assert ends_itself(child, pipe, signals) is False
+    for end in (pipe, signals, note):
         os.close(end)
 
 
@@ -371,7 +549,7 @@ def test_a_program_that_cannot_start(
 def test_the_keeper_stops_when_nobody_holds_the_pipe(mark: str, tmp_path: Path) -> None:
     with held("bash", "-c", JOBS, mark, folder=tmp_path) as (process, pipe):
         wait_until((tmp_path / "ready").exists)
-        assert len(marked(mark)) == 4
+        wait_until(lambda: len(marked(mark)) == 4)  # a job may be in its `exec`
         pipe.close()
         assert process.wait(LIMIT_S) == 143
         assert marked(mark) == []
@@ -394,6 +572,59 @@ def test_the_keeper_stops_after_a_signal(
         assert marked(mark) == []
 
 
+def signals_of(line: str) -> set[signal.Signals]:
+    """Return the signals of a mask in `/proc/PID/status` that matter to a program."""
+    mask = int(line.split()[1], 16)
+    heeded = (*REQUESTS, signal.SIGCHLD, signal.SIGPIPE)
+    return {number for number in heeded if mask & 1 << number - 1}
+
+
+@pytest.mark.parametrize(
+    ("starter", "ignored"),
+    [
+        ((), set()),
+        (("env", "--block-signal"), set()),
+        (("env", "--ignore-signal=HUP"), {signal.SIGHUP}),  # as under `nohup`
+    ],
+    ids=["plain", "blocked", "nohup"],
+)
+def test_the_signals_of_the_program(
+    starter: tuple[str, ...], ignored: set[signal.Signals], tmp_path: Path
+) -> None:
+    """It can be stopped, and it keeps only what the caller has ignored on purpose."""
+    program = ("grep", "-E", "^Sig(Blk|Ign):", "/proc/self/status")
+    with held(*program, folder=tmp_path, starter=starter) as (process, _):
+        blocked, not_heeded = process.communicate(timeout=LIMIT_S)[0].splitlines()
+    # A blocked SIGPIPE stops nothing, so it stays as the caller has it.
+    assert signals_of(blocked) - {signal.SIGPIPE} == set()
+    assert signals_of(not_heeded) == ignored
+
+
+def processor_time(process: subprocess.Popen[str]) -> tuple[int, float]:
+    """Wait for a process; return its status and the seconds it has had a processor."""
+    _, status, usage = os.wait4(process.pid, 0)
+    process.returncode = os.waitstatus_to_exitcode(status)
+    return process.returncode, usage.ru_utime + usage.ru_stime
+
+
+def test_the_keeper_waits_without_the_processor(tmp_path: Path) -> None:
+    with held("sleep", "1", folder=tmp_path) as (process, _):
+        status, seconds = processor_time(process)
+    assert status == 0
+    assert seconds < 0.5
+
+
+def test_the_grace_of_the_keeper(mark: str, tmp_path: Path) -> None:
+    program = ("bash", "-c", STUBBORN, mark)
+    with held(*program, folder=tmp_path, grace="1") as (process, pipe):
+        wait_until((tmp_path / "ready").exists)
+        begin = time.monotonic()
+        pipe.close()
+        status = process.wait(LIMIT_S)
+    assert 1 <= time.monotonic() - begin < 20
+    assert (status, marked(mark)) == (143, [])
+
+
 def test_a_fault_of_the_keeper_leaves_no_jobs(mark: str, tmp_path: Path) -> None:
     arguments = (sys.executable, "-c", FAULT, "0", "30", "bash", "-c", JOBS, mark)
     with started(*arguments, cwd=tmp_path, own_session=True) as process:
@@ -402,6 +633,15 @@ def test_a_fault_of_the_keeper_leaves_no_jobs(mark: str, tmp_path: Path) -> None
         assert marked(mark) == []
         assert process.stderr is not None
         assert "RuntimeError: a fault of the keeper" in process.stderr.read()
+
+
+def test_a_request_to_stop_wins_over_a_success(mark: str, tmp_path: Path) -> None:
+    # Its input is at its end from the start, like a pipe that the tool has closed.
+    script = 'sleep "$0" & exit 0'
+    arguments = (sys.executable, "-c", LATE, "0", "30", "sh", "-c", script, mark)
+    with started(*arguments, cwd=tmp_path, own_session=True) as process:
+        assert process.wait(LIMIT_S) == 143
+        assert marked(mark) == []
 
 
 def test_a_program_that_fails_leaves_no_jobs(mark: str, tmp_path: Path) -> None:
@@ -417,6 +657,6 @@ def test_a_program_that_succeeds_may_leave_a_server(mark: str, tmp_path: Path) -
     with held("sh", "-c", script, mark, folder=tmp_path) as (process, _):
         assert process.wait(LIMIT_S) == 0
         server = int((tmp_path / "server").read_text("utf-8"))
-        assert marked(mark) == [server]
+        wait_until(lambda: marked(mark) == [server])  # it may be in its `exec`
         os.kill(server, signal.SIGKILL)
         wait_until(lambda: marked(mark) == [])

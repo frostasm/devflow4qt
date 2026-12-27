@@ -45,7 +45,10 @@ def failure(start: Path, named: Path | None = None) -> tuple[Status, str]:
         ("my_project(a)", ["my_project"]),
         (r'message("\"project(a)")', ["message"]),
         ("set(X (a) b)\nproject(a)", ["set", "project"]),
+        ("set(X (a (b)) project(c))", ["set"]),
+        ("project#[[ c ]](a)", ["project"]),
         ("set(X \\))\nproject(a)", ["set", "project"]),
+        ("set(X \\()\nproject(a)", ["set", "project"]),
         ("set(X # )\nproject(a))", ["set"]),
         ("set(X #[[ ) ]] y)\nproject(a)", ["set", "project"]),
         # A bracket or a quote inside of an argument without quotes is its text.
@@ -55,6 +58,8 @@ def failure(start: Path, named: Path | None = None) -> tuple[Status, str]:
         ("project(a", ["project"]),
         ('message("project(a)', ["message"]),
         ("#[[ project(a)", []),
+        ("#[[\nproject(a)", []),
+        ('set(X a)\n"project', ["set"]),
         ("message([[ project(a)", ["message"]),
         (")\nproject(a)", ["project"]),
     ],
@@ -170,6 +175,27 @@ def test_a_named_folder_without_a_project(
         Status.WRONG,
         f"the folder {tmp_path / named} {lacks}; "
         "give --project a folder with a CMakeLists.txt",
+    )
+
+
+def test_a_folder_with_the_name_of_cmake_lists(tmp_path: Path) -> None:
+    project = write_lists(tmp_path / "project")
+    (tmp_path / "project/below" / LISTS).mkdir(parents=True)
+    below = tmp_path / "project/below"
+    assert find_project(below, None) == project
+    assert failure(project, Path("below")) == (
+        Status.WRONG,
+        f"the folder {below} has no CMakeLists.txt; "
+        "give --project a folder with a CMakeLists.txt",
+    )
+
+
+def test_a_name_that_is_too_long(tmp_path: Path) -> None:
+    named = tmp_path / ("x" * 300)
+    assert failure(tmp_path, named) == (
+        Status.WRONG,
+        f"cannot read {named}: File name too long; "
+        "allow reading it, or name another folder with --project",
     )
 
 

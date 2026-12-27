@@ -2,6 +2,7 @@
 
 import fcntl
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -16,7 +17,15 @@ import pytest
 
 from devflow4qt import output, process
 from devflow4qt.output import Output, Status, Stopped, ToolError
-from devflow4qt.process import Command, Value, Variable, ask, run, stop_by_signals
+from devflow4qt.process import (
+    Command,
+    Value,
+    Variable,
+    ask,
+    run,
+    stop_by_signals,
+    stop_if_asked,
+)
 from tests.processes import (
     LIMIT_S,
     REQUESTS,
@@ -126,11 +135,15 @@ def test_the_line_does_the_same(
 ) -> None:
     folder = tmp_path / "it's a \u00fc; $X"
     folder.mkdir()
-    command = Command(
-        (sys.executable, "-c", SHOW, *UNUSUAL),
-        folder,
-        {"A": UNUSUAL, "B": (UNUSUAL[4], Variable("HOME"), "\n"), "C": None},
-    )
+    changes: dict[str, Value | None] = {
+        "A": UNUSUAL,
+        "B": (UNUSUAL[4], Variable("HOME"), "\n"),
+        "C": None,
+        # A preset can name a variable as it likes.
+        "D; exit 9 #": ("1",),
+        "E; exit 9 #": None,
+    }
+    command = Command((sys.executable, "-c", SHOW, *UNUSUAL), folder, changes)
     assert run(command, Output()) == 0
     out, err = capfd.readouterr()
     variables = ["".join(UNUSUAL), f"{UNUSUAL[4]}{os.environ['HOME']}\n", None]
@@ -214,6 +227,39 @@ def test_order_in_a_pipe(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
 )
 def test_the_status_is_passed_on(script: str, status: int, tmp_path: Path) -> None:
     assert run(Command(("sh", "-c", script), tmp_path), Output()) == status
+
+
+def test_a_program_that_succeeds_may_leave_a_server(mark: str, tmp_path: Path) -> None:
+    script = 'sleep "$0" & echo $! > server'
+    assert run(Command(("sh", "-c", script, mark), tmp_path), Output()) == 0
+    server = int((tmp_path / "server").read_text("utf-8"))
+    # It runs: a stopped one would be gone, or ended and not yet collected.
+    stat = Path("/proc", str(server), "stat").read_text("utf-8")
+    assert stat.rpartition(")")[2].split()[0] != "Z"
+    os.kill(server, signal.SIGKILL)
+    wait_until(lambda: marked(mark) == [])
+
+
+@pytest.mark.parametrize(("what", "named"), [("", "sh"), ("the step", "the step")])
+def test_the_details_of_a_run(
+    what: str, named: str, capfd: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    program = shutil.which("sh")
+    assert program is not None
+    command = Command((program, "-c", "sleep 1.1; exit 3"), tmp_path)
+    begin = time.monotonic()
+    assert run(command, Output(verbose=True), what=what) == 3
+    longest = time.monotonic() - begin
+    line, detail = capfd.readouterr().err.splitlines()
+    assert line == command.text()
+    ended = re.fullmatch(
+        f"devflow4qt: detail: {named} ended with status 3 after "
+        r"(\d+\.\d) seconds",
+        detail,
+    )
+    assert ended, detail
+    # Rounded to a tenth of a second.
+    assert 1.05 <= float(ended[1]) <= longest + 0.05
 
 
 def test_a_failure_is_seen_when_the_caller_ignores_ended_programs(
@@ -337,7 +383,9 @@ def test_the_grace_is_half_a_minute(
     graces.append(capfd.readouterr().out.splitlines()[5])
     assert run(command, Output(), grace=0.5) == 0
     graces.append(capfd.readouterr().out.splitlines()[5])
-    assert graces == ["30.0", "1.5", "0.5"]
+    assert run(command, Output(), grace=0.0) == 0  # at once, not the default
+    graces.append(capfd.readouterr().out.splitlines()[5])
+    assert graces == ["30.0", "1.5", "0.5", "0.0"]
 
 
 # --- The end of a program
@@ -348,11 +396,13 @@ def test_stop(number: signal.Signals, mark: str, tmp_path: Path) -> None:
     with started(*tool(30, JOBS, mark), cwd=tmp_path) as process:
         wait_until((tmp_path / "ready").exists)
         # The tool, the keeper, the shell and its two jobs.
-        assert len(marked(mark)) == 5
+        # A job has no arguments to see while it becomes `sleep`.
+        wait_until(lambda: len(marked(mark)) == 5)
         process.send_signal(number)
         out, err = process.communicate(timeout=LIMIT_S)
         assert marked(mark) == []
-    assert told(out) == f"stopped by {number.name}"
+    # `run()` has not returned.
+    assert out.splitlines() == ["before", f"stopped by {number.name}"]
     assert "Traceback" not in err
 
 
@@ -449,9 +499,11 @@ def test_the_keeper_is_killed(
 ) -> None:
     with started(*tool(grace, script, mark), cwd=tmp_path) as process:
         wait_until((tmp_path / "ready").exists)
+        begin = time.monotonic()
         os.kill(find_keeper(process, mark), signal.SIGKILL)
         out, _ = process.communicate(timeout=LIMIT_S)
         assert marked(mark) == []
+    assert time.monotonic() - begin < 20
     assert told(out) == "ended with 137"
 
 
@@ -576,7 +628,7 @@ def test_the_lock_is_kept_by_the_keeper_only(mark: str, tmp_path: Path) -> None:
     with pytest.raises(BlockingIOError):
         lock()
     os.close(held)
-    assert len(marked(mark)) == 1
+    wait_until(lambda: len(marked(mark)) == 1)  # the server may be in its `exec`
     os.close(lock())
     os.kill(int((tmp_path / "server").read_text("utf-8")), signal.SIGKILL)
     wait_until(lambda: marked(mark) == [])
@@ -719,6 +771,36 @@ def test_the_handlers_are_put_back() -> None:
                 for number, handler in zip(REQUESTS, before, strict=True)
             )
         assert [signal.getsignal(number) for number in REQUESTS] == before
+
+
+@pytest.fixture
+def handlers() -> Iterator[None]:
+    """Put back the handlers of signals, which a stop leaves as ignored."""
+    before = {number: signal.getsignal(number) for number in REQUESTS}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+@pytest.mark.usefixtures("handlers")
+def test_a_stop_ends_what_runs_inside_and_is_then_forgotten() -> None:
+    with requests_heard():
+        went_on: list[bool] = []
+
+        def stop() -> None:
+            with stop_by_signals():
+                signal.raise_signal(signal.SIGTERM)
+                went_on.append(True)  # nothing has looked for the signal
+
+        with pytest.raises(Stopped) as stopped:
+            stop()
+        assert (went_on, stopped.value.signal) == ([True], signal.SIGTERM)
+        # Another Ctrl-C cannot disturb the end of the tool.
+        assert {signal.getsignal(number) for number in REQUESTS} == {signal.SIG_IGN}
+        with stop_by_signals():
+            stop_if_asked()
 
 
 COMMAND_LINE = """

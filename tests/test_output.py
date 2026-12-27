@@ -1,8 +1,10 @@
 """What the tool writes itself, and where."""
 
+import contextlib
 import os
 import pty
 import signal
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -12,10 +14,34 @@ from typing import TextIO
 import pytest
 
 from devflow4qt import output
-from devflow4qt.output import Output, Status, Stopped, ToolError, limit_writing
+from devflow4qt.output import (
+    Output,
+    Status,
+    Stopped,
+    ToolError,
+    limit_writing,
+    shown,
+)
 from tests.processes import LIMIT_S
 
 NULL: int = Path(os.devnull).stat().st_rdev
+
+# Says something on both streams, lets a program do the same, and writes the
+# descriptors that are open and the status of the program into the file `open`.
+OPENED = """
+import os
+import subprocess
+
+from devflow4qt.output import Output, open_streams
+
+open_streams()
+Output().last("told")
+Output(dry_run=True).command("line")
+status = subprocess.call(["sh", "-c", "echo out && echo err >&2"])
+there = [n for n in range(1024) if os.path.exists(f"/proc/self/fd/{n}")]
+with open("open", "w") as file:
+    file.write(f"{there} {status}")
+"""
 
 
 def pipe() -> tuple[int, TextIO]:
@@ -60,9 +86,9 @@ def test_notices_and_details_go_to_standard_error(
 def test_a_failed_question_goes_to_standard_error(
     dry_run: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    Output(dry_run=dry_run).failure("uv export", "error: one\n  two\n\n")
+    Output(dry_run=dry_run).failure("uv export", "  error: one\n  two\n\n")
     Output(dry_run=dry_run).failure("uv lock", "")
-    assert capsys.readouterr() == ("", "uv export\nerror: one\n  two\nuv lock\n")
+    assert capsys.readouterr() == ("", "uv export\n  error: one\n  two\nuv lock\n")
 
 
 def test_a_line_is_written_out_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -156,3 +182,69 @@ def test_a_stream_that_takes_no_more_is_given_up_when_the_tool_has_to_stop(
         limit_writing(limited=False)
         os.close(reader)  # or closing the stream could block, when it was not given up
         stream.close()
+
+
+@pytest.mark.parametrize(
+    ("closed", "out", "err"),
+    [
+        ("<&-", "line\nout\n", "devflow4qt: told\nerr\n"),
+        (">&-", "", "devflow4qt: told\nerr\n"),
+        ("2>&-", "line\nout\n", ""),
+        ("<&- >&- 2>&-", "", ""),
+    ],
+    ids=["input", "output", "errors", "all"],
+)
+def test_streams_that_the_caller_has_closed(
+    closed: str, out: str, err: str, tmp_path: Path
+) -> None:
+    """Each leads to nothing, for the tool and for a program that it starts."""
+    result = subprocess.run(
+        ["sh", "-c", f'exec "$0" "$@" {closed}', sys.executable, "-c", OPENED],
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=LIMIT_S,
+        check=False,
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (0, out, err)
+    # Nothing else is left open.
+    assert (tmp_path / "open").read_text("utf-8") == "[0, 1, 2] 0"
+
+
+def test_the_bytes_of_a_path(tmp_path: Path) -> None:
+    """They are written as they are; a letter without an encoding is escaped."""
+    # A name with a byte that is no text, and a letter that ASCII does not have.
+    script = """
+from devflow4qt.output import Output, open_streams
+
+open_streams()
+Output().command("errors \\udcff \\xfc")
+Output(dry_run=True).command("output \\udcff \\xfc")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONIOENCODING": "ascii"},
+        capture_output=True,
+        timeout=LIMIT_S,
+        check=True,
+    )
+    assert (result.stdout, result.stderr) == (
+        b"output \xff \\xfc\n",
+        b"errors \xff \\xfc\n",
+    )
+
+
+def test_a_stop_is_no_ordinary_error() -> None:
+    with pytest.raises(Stopped), contextlib.suppress(Exception):
+        raise Stopped(signal.SIGINT)
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [("a b/it's \xfc", "a b/it's \xfc"), ("a\tb", "'a\\tb'")],
+    ids=["as it is", "one line"],
+)
+def test_a_path_in_a_message(path: str, text: str) -> None:
+    assert (shown(path), shown(Path(path))) == (text, text)
