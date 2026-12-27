@@ -327,8 +327,11 @@ def git(folder: Path, *arguments: str) -> None:
         name: value for name, value in os.environ.items() if not name.startswith("GIT_")
     }
     identity = ("-c", "user.name=test", "-c", "user.email=test@example.com")
+    # After a commit a newer git tidies up in the background, where a look at all files of
+    # the project would meet its lock.
+    quiet = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
     subprocess.run(
-        ["git", *identity, *arguments],
+        ["git", *identity, *quiet, *arguments],
         cwd=folder,
         env={**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
         capture_output=True,
