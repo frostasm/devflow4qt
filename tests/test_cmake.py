@@ -348,7 +348,7 @@ def test_model(tmp_path: Path) -> None:
         generator="Unix Makefiles",
         several=False,
         flags={
-            ("app", "CXX"): ('-fsanitize=address -DAPP_NAME="demo"',),
+            ("app", "CXX"): ('-DAPP_NAME="demo" -fsanitize=address',),
             ("core", "C"): ("-Wall",),
             ("core", "CXX"): ("-fsanitize=address -Wall",),
         },
@@ -372,7 +372,7 @@ def test_the_flags_of_each_compile_group(tmp_path: Path) -> None:
     unchecked = {"language": "CXX"}
     target["compileGroups"] = [checked, unchecked, checked]
     path.write_text(json.dumps(target), encoding="utf-8")
-    assert read_model(tmp_path).flags["app", "CXX"] == ("-fsanitize=address -DA", "")
+    assert read_model(tmp_path).flags["app", "CXX"] == ("-DA -fsanitize=address", "")
 
 
 def test_the_newest_reply_counts(tmp_path: Path) -> None:

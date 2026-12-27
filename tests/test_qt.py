@@ -524,23 +524,24 @@ def test_is_module(package: str, version: str, module: bool, tmp_path: Path) -> 
     assert is_module(tmp_path / package / f"{package}Config.cmake") is module
 
 
-def test_the_packages_of_the_installed_qts() -> None:
-    qts = installed_qts(Path.home())
-    if not qts:
-        pytest.skip("no Qt kit in ~/Qt")
-    for qt in qts:
-        folders = qt.cmake_folder.parent.glob("Qt6*Tools")
-        packages = {
-            folder.name: (folder / f"{folder.name}Targets.cmake").read_text("utf-8")
-            for folder in folders
-        }
-        libraries = {name for name, text in packages.items() if "add_library(" in text}
-        modules = {
-            name
-            for name in packages
-            if is_module(qt.cmake_folder.parent / name / f"{name}Config.cmake")
-        }
-        assert modules == libraries, qt.folder
+def test_the_libraries_among_the_packages_of_tools(tmp_path: Path) -> None:
+    """The packages of Qt 6.10.1 with such a name; `test_real_qt.py` looks at a real one."""
+    libraries = {"Qt6Tools", "Qt6UiTools", "Qt6ShaderTools"}
+    of_tools = {
+        *("Qt6CoreTools", "Qt6DBusTools", "Qt6GrpcTools", "Qt6GuiTools"),
+        *("Qt6LinguistTools", "Qt6LottieTools", "Qt6ProtobufTools", "Qt6QmlTools"),
+        *("Qt6Quick3DTools", "Qt6QuickTools", "Qt6RemoteObjectsTools"),
+        *("Qt6ScxmlTools", "Qt6ShaderToolsTools", "Qt6ToolsTools"),
+        *("Qt6WaylandScannerTools", "Qt6WebEngineCoreTools", "Qt6WidgetsTools"),
+    }
+    for package in ("Qt6", *libraries, *of_tools):
+        make_config(tmp_path / package, "6.10.1", package)
+    modules = {
+        package.name
+        for package in tmp_path.glob("Qt6?*")
+        if is_module(package / f"{package.name}Config.cmake")
+    }
+    assert modules == libraries
 
 
 def test_no_module_without_a_qt_beside_it(tmp_path: Path) -> None:

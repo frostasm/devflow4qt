@@ -5,14 +5,18 @@ import errno
 import os
 import signal
 import sys
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
 from io import TextIOWrapper
 from pathlib import Path
 from signal import Signals
+from types import FrameType
 from typing import Any, Final, TextIO
 
 COMMAND: Final = "devflow4qt"
+PATIENCE: Final = 1.0  # seconds
 _MARK: Final = f"{COMMAND}: "
 _LAST_STREAM: Final = 2  # the number of standard error
 _KEEP_BYTES: Final = f"{COMMAND}-keep-bytes"  # an error handler of codecs
@@ -154,6 +158,49 @@ def open_streams() -> None:
             stream.reconfigure(errors=_KEEP_BYTES)
 
 
+class _StuckError(Exception):
+    """A stream has not taken a text, and the tool has to stop."""
+
+
+class _Patience:
+    """Whether a stream gets only `PATIENCE` for a text, or as long as it wants."""
+
+    is_limited = False
+
+
+def limit_writing(*, limited: bool) -> None:
+    """Say whether the tool has to stop, so that no stream may hold it up any more.
+
+    A pipe that nobody empties, or a terminal that is held, blocks a write for ever. A
+    handler of signals can call this at any time, also in the middle of a write.
+    """
+    _Patience.is_limited = limited
+
+
+def _look(_number: int, _frame: FrameType | None) -> None:
+    """Give up a write that has to end; the handler for the timer of `_watched()`."""
+    if _Patience.is_limited:
+        signal.setitimer(signal.ITIMER_REAL, 0)  # or it could raise once more later
+        raise _StuckError
+
+
+@contextmanager
+def _watched() -> Generator[None]:
+    """Wake a write from time to time, and end it with `_StuckError` when it has to.
+
+    Only a timer reaches every write that blocks. `poll()` calls a terminal ready that
+    does not take a whole line, and a request to stop that comes just before the system
+    begins to write does not interrupt it. A write that goes on loses nothing.
+    """
+    handler = signal.signal(signal.SIGALRM, _look)
+    signal.setitimer(signal.ITIMER_REAL, PATIENCE, PATIENCE)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, handler)
+
+
 def flush() -> None:
     """Write out what the standard streams still hold, as `write()` does."""
     for stream in (sys.stdout, sys.stderr):
@@ -163,14 +210,20 @@ def flush() -> None:
 def write(stream: TextIO, text: str) -> None:
     """Write a text out at once.
 
+    After a request to stop, a stream that does not take the text within `PATIENCE` leads
+    to nothing from then on.
+
     Raises:
         Stopped: Nobody reads the output any more.
         ToolError: The stream cannot be written for another reason, such as a full disk.
             From then on standard error leads to where it can still be told.
     """
     try:
-        stream.write(text)
-        stream.flush()
+        with _watched():
+            stream.write(text)
+            stream.flush()
+    except _StuckError:
+        _discard(stream)
     except OSError as error:
         if error.errno in (errno.EPIPE, errno.EIO):
             # A closed pipe, or a terminal that is gone: stop as after a signal.

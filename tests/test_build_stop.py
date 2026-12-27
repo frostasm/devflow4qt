@@ -23,6 +23,7 @@ from tests.processes import marked, started, unique_mark, wait_until
 from tests.support import BUILT, write_project
 
 MINUTE_S: Final = 60.0  # the scenarios give the tool this long
+SOON_S: Final = 15.0  # enough for a second of patience, also on a busy computer
 SHORT_GRACE_S: Final = 1.0  # instead of the half minute of the tool
 
 TOOL: Final = (sys.executable, "-m", "devflow4qt", "build")
@@ -53,6 +54,13 @@ until [ -e go ]; do sleep 0.01; done
 echo > "done-$2"
 """
 STUBBORN: Final = f"trap '' TERM INT HUP\n{WAIT}"
+# Stands before each call of a compiler and waits in a process of its own, as GCC does
+# while it compiles. The first two arguments are those of `WAIT`.
+LAUNCHER: Final = """\
+(cd "$(dirname "$0")" && sh wait.sh "$1" "$2")
+shift 2
+exec "$@"
+"""
 
 
 class Moment(Enum):
@@ -60,14 +68,14 @@ class Moment(Enum):
 
     CONFIGURING = "configuring"  # CMake waits for a program of CMakeLists.txt
     BUILDING = "building"  # Ninja waits for two build steps
-    COMPILING = "compiling"  # Ninja waits for two compilers
+    COMPILING = "compiling"  # Ninja waits for two calls of a compiler
 
 
 # The programs that are running at each moment, besides the tool and its keeper.
 RUNNING: Final = {
     Moment.CONFIGURING: {"cmake", "sh"},
     Moment.BUILDING: {"cmake", "ninja", "sh"},
-    Moment.COMPILING: {"cmake", "ninja", "cc1"},
+    Moment.COMPILING: {"cmake", "ninja", "sh"},
 }
 
 
@@ -207,29 +215,23 @@ def waiting_project(
             for job in (1, 2)
         )
         return write_project(folder, body, files={"wait.sh": script})
-    # A compiler waits for a header that is a pipe into which nobody writes.
-    sources = [f"{name}-{mark}.c" for name in ("first", "second")]
-    write_project(
-        folder,
-        f"add_library(demo OBJECT {' '.join(sources)})\n",
-        languages="C",
-        files=dict.fromkeys(sources, '#include "gate.h"\n'),
+    body = "".join(
+        f"add_library(demo{job} OBJECT demo.c)\n"
+        f"set_target_properties(demo{job} PROPERTIES C_COMPILER_LAUNCHER\n"
+        f'    "sh;${{CMAKE_SOURCE_DIR}}/launcher.sh;{mark};{job}")\n'
+        for job in (1, 2)
     )
-    os.mkfifo(folder / "gate.h")
-    return folder
+    files = {"wait.sh": script, "launcher.sh": LAUNCHER, "demo.c": "int demo;\n"}
+    return write_project(folder, body, languages="C", files=files)
 
 
 def wait_for(moment: Moment, project: Path, mark: str, below: Below) -> None:
     """Wait until the build of a `waiting_project()` waits, and remember its processes."""
-
-    def is_waiting() -> bool:
-        if moment is Moment.COMPILING:
-            found = below.look()
-            return sum(found[n].name == "cc1" for n in marked(mark) if n in found) == 2
-        ends = ("configure",) if moment is Moment.CONFIGURING else ("1", "2")
-        return all((project / f"waiting-{end}").exists() for end in ends)
-
-    wait_until(is_waiting, limit_s=MINUTE_S)
+    ends = ("configure",) if moment is Moment.CONFIGURING else ("1", "2")
+    wait_until(
+        lambda: all((project / f"waiting-{end}").exists() for end in ends),
+        limit_s=MINUTE_S,
+    )
     names = {process.name for process in below.look().values()}
     assert RUNNING[moment] <= names
 
@@ -296,6 +298,100 @@ def test_such_a_command_gets_half_a_minute(mark: str, tmp_path: Path) -> None:
         assert arguments[script + 2] == "30.0"
         (project / "go").touch()
         assert process.wait(MINUTE_S) == 0
+
+
+# A project whose build prints more than a pipe takes, to standard output by Ninja and to
+# standard error by CMake.
+MUCH: Final = "seq 100000"
+LOUD_NINJA: Final = f"add_custom_target(step ALL COMMAND {MUCH})\n"
+LOUD_CMAKE: Final = (
+    f"execute_process(COMMAND {MUCH} OUTPUT_VARIABLE text)\nmessage(NOTICE ${{text}})\n"
+)
+
+
+@contextmanager
+def pipe_without_reading(path: Path) -> Generator[int]:
+    """Make a pipe that stays open and that nobody empties; give its number."""
+    os.mkfifo(path)
+    pipe = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        yield pipe
+    finally:
+        os.close(pipe)
+
+
+def is_full(pipe: int) -> bool:
+    return not select.select([], [pipe], [], 0)[1]
+
+
+def fill(pipe: int) -> None:
+    with suppress(BlockingIOError):
+        while True:
+            os.write(pipe, b"x" * select.PIPE_BUF)
+
+
+def hears_and_waits(number: int) -> bool:
+    """Whether a process has a handler for SIGTERM and waits for something."""
+    text = Path("/proc", str(number), "status").read_text("utf-8")
+    status = dict(line.split(":\t", 1) for line in text.splitlines())
+    has_handler = int(status["SigCgt"], 16) >> (signal.SIGTERM - 1) & 1
+    return bool(has_handler) and status["State"].startswith("S")
+
+
+@pytest.mark.scenario("cli", "Reader that has stopped")
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize(
+    ("options", "into"),
+    [("", "2>full"), ("--dry-run", ">full"), ("--dry-run", ">full 2>&1")],
+    ids=["errors", "output", "both"],
+)
+def test_nobody_empties_the_pipe_of_the_tool(
+    options: str, into: str, number: signal.Signals, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "project")
+    command = ("sh", "-c", f'exec "$0" "$@" {options} {into}', *TOOL)
+    with pipe_without_reading(project / "full") as pipe:
+        fill(pipe)
+        with running_tool(project, *command) as (process, _):
+            wait_until(lambda: hears_and_waits(process.pid))
+            process.send_signal(number)
+            assert process.wait(SOON_S) == 1
+            assert process.stderr is not None
+            errors = process.stderr.read()
+    if into == ">full":  # standard error still has a reader
+        assert_stopped(errors, number.name)
+    else:
+        assert errors == ""
+
+
+@pytest.mark.scenario("cli", "Reader that has stopped")
+@pytest.mark.parametrize(
+    ("body", "into", "writer"),
+    [
+        (LOUD_CMAKE, "2>full", "cmake"),
+        (LOUD_NINJA, ">full", "ninja"),
+        (LOUD_NINJA, ">full 2>&1", "ninja"),
+    ],
+    ids=["CMake", "Ninja", "Ninja, both"],
+)
+def test_nobody_empties_the_pipe_of_the_programs(
+    body: str, into: str, writer: str, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "project", body)
+    # Ninja only notes the request while it writes, so the end by force stops it.
+    command = ("sh", "-c", f'exec "$0" "$@" {into}', *IMPATIENT_TOOL)
+    with (
+        pipe_without_reading(project / "full") as pipe,
+        running_tool(project, *command) as (process, below),
+    ):
+        wait_until(lambda: is_full(pipe))
+        assert writer in {found.name for found in below.look().values()}
+        process.terminate()
+        assert process.wait(SOON_S) == 1
+        assert below.running() == {}
+        assert process.stderr is not None
+        if into == ">full":
+            assert_stopped(process.stderr.read(), "SIGTERM")
 
 
 @pytest.mark.scenario("cli", "Closed terminal")

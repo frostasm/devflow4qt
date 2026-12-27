@@ -4,13 +4,18 @@ import os
 import pty
 import signal
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TextIO
 
 import pytest
 
-from devflow4qt.output import Output, Status, Stopped, ToolError
+from devflow4qt import output
+from devflow4qt.output import Output, Status, Stopped, ToolError, limit_writing
+from tests.processes import LIMIT_S
+
+NULL: int = Path(os.devnull).stat().st_rdev
 
 
 def pipe() -> tuple[int, TextIO]:
@@ -66,6 +71,9 @@ def test_a_line_is_written_out_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     Output(dry_run=True).command("cmake --version")
     os.set_blocking(reader, False)
     assert os.read(reader, 100) == b"cmake --version\n"
+    # The timer that watches a write is gone, with its handler.
+    assert signal.getitimer(signal.ITIMER_REAL) == (0, 0)
+    assert signal.getsignal(signal.SIGALRM) == signal.SIG_DFL
     stream.close()
     os.close(reader)
 
@@ -100,8 +108,7 @@ def test_a_reader_that_is_gone_stops_the_tool(
     with pytest.raises(Stopped) as stopped:
         Output().notice("a")
     assert stopped.value.signal == signal.SIGPIPE
-    null = Path(os.devnull).stat().st_rdev
-    assert [os.fstat(stream.fileno()).st_rdev for stream in streams] == [null, null]
+    assert [os.fstat(stream.fileno()).st_rdev for stream in streams] == [NULL, NULL]
     for stream in streams:
         stream.close()
 
@@ -127,3 +134,25 @@ def test_a_full_disk_is_told_on_the_other_stream(
         "make room, or lead it to another place\n"
     )
     assert capsys.readouterr() == (("", told) if full == "stdout" else (told, ""))
+
+
+@pytest.mark.parametrize("open_stream", [pipe, terminal])
+def test_a_stream_that_takes_no_more_is_given_up_when_the_tool_has_to_stop(
+    open_stream: Callable[[], tuple[int, TextIO]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A terminal can say that it is ready, and then take only a part of a line.
+    reader, stream = open_stream()
+    monkeypatch.setattr(sys, "stderr", stream)
+    monkeypatch.setattr(output, "PATIENCE", 0.2)
+    limit_writing(limited=True)
+    try:
+        lines, begin = 0, time.monotonic()
+        while os.fstat(stream.fileno()).st_rdev != NULL:
+            assert time.monotonic() - begin < LIMIT_S
+            Output().last("stopped by SIGTERM")
+            lines += 1
+        assert lines > 1  # those before were taken
+    finally:
+        limit_writing(limited=False)
+        os.close(reader)  # or closing the stream could block, when it was not given up
+        stream.close()

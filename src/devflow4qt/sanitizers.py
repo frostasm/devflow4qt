@@ -1,5 +1,6 @@
 """The sanitizers of the build `asan`: how it gets them, and what it lacks."""
 
+import itertools
 import os
 import shutil
 from collections.abc import Sequence
@@ -14,7 +15,8 @@ from devflow4qt.process import Value, Variable
 # What a new cache of `asan` gets, and what each of its targets is searched for.
 _SANITIZE: Final = "-fsanitize"
 _SANITIZERS: Final = ("address", "undefined")
-_ASSERTIONS: Final = "-D_GLIBCXX_ASSERTIONS"  # of the standard library of C++
+_ASSERTIONS_MACRO: Final = "_GLIBCXX_ASSERTIONS"  # of the standard library of C++
+_ASSERTIONS: Final = f"-D{_ASSERTIONS_MACRO}"
 _CXX_LANGUAGE: Final = "CXX"
 _CHECKED_LANGUAGES: Final = ("C", _CXX_LANGUAGE)  # as CMake names them
 # The compilers that `asan` takes, by the variables with which a caller names others.
@@ -96,7 +98,20 @@ def _lacking(flags: str, language: str) -> set[str]:
             off = value.split(",")
             sanitizers = set() if "all" in off else sanitizers.difference(off)
     lacking = set(_SANITIZERS) - sanitizers
-    names = {word.partition("=")[0] for word in words}
-    if language == _CXX_LANGUAGE and _ASSERTIONS not in names:
+    if language == _CXX_LANGUAGE and not _defines_assertions(words):
         lacking.add(_ASSERTIONS)
     return lacking
+
+
+def _defines_assertions(words: Sequence[str]) -> bool:
+    """Whether the macro of the assertions is defined after all options.
+
+    Its value does not matter: the library only looks whether it is defined.
+    """
+    is_defined = False
+    # The name can also be a word of its own.
+    for option, following in itertools.pairwise([*words, ""]):
+        kind, name = option[:2], option[2:] or following
+        if kind in ("-D", "-U") and name.partition("=")[0] == _ASSERTIONS_MACRO:
+            is_defined = kind == "-D"
+    return is_defined

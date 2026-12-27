@@ -16,6 +16,7 @@ import pytest
 
 from devflow4qt.cmake import read_cache
 from devflow4qt.programs import Program
+from devflow4qt.qt import is_module
 from tests.support import (
     BROKEN,
     KIT,
@@ -435,3 +436,21 @@ def test_the_tools_in_an_old_project(
     command = result.last.partition("below 3.12, run: ")[2]
     run_as_user(command, project, programs_home, env)
     assert_built(tool("build", cwd=project, env=env), project, qts.old)
+
+
+def test_the_packages_with_the_name_of_tools(qts: Pair) -> None:
+    """Three of them are libraries, which the tool knows by name."""
+    for qt in qts:
+        texts = {
+            folder.name: (folder / f"{folder.name}Targets.cmake").read_text("utf-8")
+            for folder in qt.packages.glob("Qt6*Tools")
+        }
+        assert "Qt6CoreTools" in texts
+        modules = {
+            name
+            for name in texts
+            if is_module(qt.packages / name / f"{name}Config.cmake")
+        }
+        assert modules == {
+            name for name, text in texts.items() if "add_library(" in text
+        }

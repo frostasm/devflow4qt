@@ -228,7 +228,7 @@ def _install(
         )
         uv = "uv"
     data = folder.parents[1]
-    temporary = folder.with_name(f"{folder.name}.{os.getpid()}.tmp")
+    temporary = _temporary(folder)
     command = _Installation(
         (
             *(uv, "pip", "install", "--directory", str(data)),
@@ -277,10 +277,21 @@ def _cannot_make(folder: Path, error: OSError) -> ToolError:
     )
 
 
+def _temporary(folder: Path) -> Path:
+    """Return where this process installs what is `folder` when it is complete."""
+    return folder.with_name(f"{folder.name}.{os.getpid()}.tmp")
+
+
+# The names that `_temporary()` makes, for any program and in any process.
+_TEMPORARY_NAME: Final = re.compile(rf"(?:{'|'.join(_PLACES)})-.+\.\d+\.tmp")
+
+
 def _remove_left_overs(programs: Path) -> None:
     """Remove what interrupted installations have left, once it is old."""
     oldest = time.time() - _LEFT_OVER_AGE
     for folder in programs.glob("*.tmp"):
+        if not _TEMPORARY_NAME.fullmatch(folder.name):
+            continue  # not from the tool
         with contextlib.suppress(OSError):  # another run removes it too
             if folder.stat().st_mtime < oldest:
                 shutil.rmtree(folder)
@@ -441,7 +452,7 @@ def _names_in_group(pyproject: dict[str, Any]) -> set[str]:
 
 def _name_of(requirement: str) -> str:
     """Return the package of a requirement; empty for a line without one."""
-    found = _NAME.match(requirement)
+    found = _NAME.match(requirement.lstrip())
     return _normalized(found[0]) if found else ""
 
 

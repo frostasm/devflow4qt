@@ -8,11 +8,13 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import suppress
 from pathlib import Path
+from threading import Event, Thread
 
 import pytest
 
-from devflow4qt import process
+from devflow4qt import output, process
 from devflow4qt.output import Output, Status, Stopped, ToolError
 from devflow4qt.process import Command, Value, Variable, ask, run, stop_by_signals
 from tests.processes import (
@@ -52,6 +54,8 @@ except Stopped as stopped:
 """
 # Two jobs in process groups of their own, as Ninja starts them. The mark is `$0`.
 JOBS = 'set -m; sleep "$0" & sleep "$0" & echo > ready; wait'
+# A job that goes on after the shell, with its output still open.
+LEFT = 'sleep "$0" & echo > ready'
 STUBBORN = 'trap "" TERM; echo > ready; sleep "$0"; sleep "$0"'
 # One text of an argument or a variable may have 32 pages, with its end (`man execve`).
 TOO_LONG = "x" * (32 * os.sysconf("SC_PAGE_SIZE"))
@@ -503,6 +507,61 @@ def test_nobody_reads_the_command(
     assert not (tmp_path / "file").exists()
 
 
+def test_a_slow_reader_gets_everything(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A write is woken often, and loses nothing, also after an earlier stop."""
+    monkeypatch.setattr(output, "PATIENCE", 0.01)
+    with requests_heard(), suppress(Stopped), stop_by_signals():
+        signal.raise_signal(signal.SIGTERM)
+    reader, writer = os.pipe()
+    received = []
+
+    def read_slowly() -> None:
+        time.sleep(0.1)  # the pipe is full meanwhile
+        while data := os.read(reader, 20_000):
+            received.append(data)
+            time.sleep(0.002)
+
+    thread = Thread(target=read_slowly)
+    thread.start()
+    text = "".join(f"{number}\n" for number in range(100_000))
+    with open(writer, "w", encoding="utf-8") as stream:  # noqa: PTH123 - a pipe
+        monkeypatch.setattr(sys, "stderr", stream)
+        with stop_by_signals():
+            Output().last(text)
+    thread.join()
+    os.close(reader)
+    assert b"".join(received).decode() == f"devflow4qt: {text}\n"
+
+
+def test_a_request_to_stop_ends_a_write_that_has_waited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(output, "PATIENCE", 0.01)
+    reader, writer = os.pipe()
+    has_ended = Event()
+
+    def ask_to_stop() -> None:
+        time.sleep(0.2)
+        os.kill(os.getpid(), signal.SIGTERM)
+        if not has_ended.wait(LIMIT_S / 10):
+            os.read(reader, 100_000)  # or a tool that fails this test would wait on
+
+    def write_until_stopped() -> None:
+        with stop_by_signals():
+            thread.start()
+            Output().last("x" * 100_000)
+
+    thread = Thread(target=ask_to_stop)
+    with open(writer, "w", encoding="utf-8") as stream:  # noqa: PTH123 - a pipe
+        monkeypatch.setattr(sys, "stderr", stream)
+        with requests_heard(), pytest.raises(Stopped):
+            write_until_stopped()
+        has_ended.set()
+        thread.join()
+        assert os.path.samestat(os.fstat(stream.fileno()), Path(os.devnull).stat())
+    os.close(reader)
+
+
 def test_the_lock_is_kept_by_the_keeper_only(mark: str, tmp_path: Path) -> None:
     def lock() -> int:
         folder = os.open(tmp_path, os.O_RDONLY)
@@ -577,16 +636,21 @@ def test_a_question(capfd: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     assert capfd.readouterr() == ("", "")
 
 
+@pytest.mark.parametrize(
+    "script",
+    ['exec sleep "$0"', JOBS, LEFT, STUBBORN],
+    ids=["program", "jobs", "left", "stubborn"],
+)
 def test_a_question_without_an_answer(
-    mark: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    script: str, mark: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     assert process.QUESTION_LIMIT == 60
     monkeypatch.setattr(process, "QUESTION_LIMIT", 0.2)
-    program = shutil.which("sleep")
+    program = shutil.which("bash")
     assert program is not None
     with pytest.raises(ToolError) as error:
-        ask(Command((program, mark), tmp_path))
-    assert str(error.value) == "sleep gave no answer within 0.2 seconds; try it again"
+        ask(Command((program, "-c", script, mark), tmp_path))
+    assert str(error.value) == "bash gave no answer within 0.2 seconds; try it again"
     assert error.value.status == Status.FAILED
     assert marked(mark) == []
 
@@ -610,8 +674,17 @@ def test_a_question_that_cannot_start(
     assert error.value.status == Status.FAILED
 
 
-def test_a_question_ends_before_the_tool_stops(mark: str, tmp_path: Path) -> None:
-    script = """
+@pytest.mark.parametrize(
+    "script",
+    # The last one ends itself at the moment of the request, which wins all the same.
+    [JOBS, LEFT, STUBBORN, 'kill -TERM "$PPID"; echo > ready'],
+    ids=["jobs", "left", "stubborn", "answer"],
+)
+def test_a_request_to_stop_ends_a_question(
+    script: str, mark: str, tmp_path: Path
+) -> None:
+    # A question changes nothing, so nothing of it has to come to its end.
+    tool = """
 import sys
 from pathlib import Path
 
@@ -623,16 +696,15 @@ try:
         ask(Command(tuple(sys.argv[1:]), Path.cwd()))
         print("went on")
 except Stopped as stopped:
-    print("stopped by", stopped.signal.name, Path("end").exists())
+    print("stopped by", stopped.signal.name)
 """
-    question = "echo > ready; until [ -e go ]; do sleep 0.01; done; echo > end"
-    arguments = (sys.executable, "-c", script, "sh", "-c", question, mark)
+    arguments = (sys.executable, "-c", tool, "bash", "-c", script, mark)
     with started(*arguments, cwd=tmp_path) as process:
         wait_until((tmp_path / "ready").exists)
         process.terminate()
-        (tmp_path / "go").touch()
         out, err = process.communicate(timeout=LIMIT_S)
-    assert (out, err) == ("stopped by SIGTERM True\n", "")
+        assert marked(mark) == []
+    assert (out, err) == ("stopped by SIGTERM\n", "")
 
 
 # --- The whole tool
@@ -717,6 +789,34 @@ def test_a_signal_after_the_last_program(
         assert process.communicate(timeout=LIMIT_S) == (
             "",
             "devflow4qt: stopped by SIGINT\n",
+        )
+    assert process.returncode == 1
+
+
+def test_a_signal_while_a_line_is_written(tmp_path: Path) -> None:
+    # There is room for the line, so it is written to its end, and the last one follows.
+    script = """
+import signal, sys
+from io import TextIOWrapper
+
+from devflow4qt import cli
+
+
+class Interrupted(TextIOWrapper):
+    def write(self, text):
+        super().write(text)
+        signal.raise_signal(signal.SIGTERM)
+
+
+sys.stderr = Interrupted(sys.stderr.detach(), encoding="utf-8")
+cli.COMMANDS = {"build": lambda arguments, project, output: output.notice("a") or "b"}
+cli.find_project = lambda start, named: start
+raise SystemExit(cli.main(["build"]))
+"""
+    with started(sys.executable, "-c", script, cwd=tmp_path) as process:
+        assert process.communicate(timeout=LIMIT_S) == (
+            "",
+            "devflow4qt: notice: a\ndevflow4qt: stopped by SIGTERM\n",
         )
     assert process.returncode == 1
 

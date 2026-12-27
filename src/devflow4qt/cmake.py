@@ -260,9 +260,10 @@ def _flags(reply: Path, targets: list[Any]) -> dict[tuple[str, str], tuple[str, 
     for entry in targets:
         target = _read_json(reply / entry["jsonFile"])
         for group in target.get("compileGroups", []):
+            # In the order of the command line, where a flag can undo a definition.
+            parts = [f"-D{define['define']}" for define in group.get("defines", [])]
             fragments = group.get("compileCommandFragments", [])
-            parts = [fragment["fragment"] for fragment in fragments]
-            parts += [f"-D{define['define']}" for define in group.get("defines", [])]
+            parts += [fragment["fragment"] for fragment in fragments]
             texts = flags.setdefault((target["name"], group["language"]), {})
             texts[" ".join(parts)] = None
     return {key: tuple(texts) for key, texts in flags.items()}

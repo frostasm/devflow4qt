@@ -196,7 +196,9 @@ def qt_of_a_failed_run(at: Place) -> tuple[list[str], str]:
 
 
 def made_by_plain_cmake(at: Place) -> tuple[list[str], str]:
-    at.plain("-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={at.programs['ninja'].path}")
+    # With the Ninja of the tool: a dry run does not ask another one what it can do.
+    (ninja,) = at.data.glob("programs/ninja-*/bin/ninja")
+    at.plain("-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja}")
     return [], " -B build/dev --log-level"
 
 
@@ -368,6 +370,35 @@ def test_the_generator_of_a_preset_is_not_known(*, retry: bool, place: Place) ->
     configure, build = commands(place.run("--preset", "mine"))
     assert dry.out.splitlines() == [configure, build.removesuffix(QUIET)]
     assert build.endswith(QUIET)
+
+
+@pytest.mark.scenario("cli", "Dry run with a program of the project")
+@pytest.mark.parametrize("named_by", ["an option", "the cache", "a preset"])
+def test_a_build_program_of_the_project_is_not_started(
+    named_by: str, place: Place
+) -> None:
+    """Not even for its version: nobody knows what such a program does."""
+    started, own = place.root / "started", place.root / "own-ninja"
+    ninja = place.programs["ninja"].path
+    own.write_text(f'#!/bin/sh\ntouch {started}\nexec {ninja} "$@"\n', "utf-8")
+    own.chmod(0o755)
+    options, folder = [f"-DCMAKE_MAKE_PROGRAM={own}"], "build/dev"
+    if named_by == "the cache":
+        place.plain("-G", "Ninja", *options)
+        started.unlink()
+        options = []
+    if named_by == "a preset":
+        values = {"CMAKE_MAKE_PROGRAM": str(own)}
+        preset = {"name": "mine", "generator": "Ninja", "cacheVariables": values}
+        write_presets(place.project, preset)
+        options, folder = ["--preset", "mine"], "build/mine"
+    dry = place.run(*options, DRY)
+    assert (dry.status, started.exists()) == (0, False)
+    assert notices(dry.err) == [which_qt(folder), WHETHER_QUIET]
+    *others, build = commands(place.run(*options))
+    assert started.exists()
+    assert build.endswith(QUIET)
+    assert dry.out.splitlines() == [*others, build.removesuffix(QUIET)]
 
 
 def test_the_version_of_ninja_is_not_known(place: Place) -> None:

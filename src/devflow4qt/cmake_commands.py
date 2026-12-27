@@ -290,6 +290,9 @@ def _can_be_quiet(
         return False
     version = ninja.version
     if not is_ours:
+        if output.dry_run:  # nobody knows what this program does when it starts
+            tell_unknown_program(output)
+            return False
         version = ask(Command((program.path, "--version"), project)).stdout
     # A version begins with two numbers, and can go on with letters.
     numbers = re.findall(r"\d+", version)[:2]

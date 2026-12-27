@@ -17,10 +17,18 @@ from types import FrameType
 from typing import Final
 
 from devflow4qt.keeper import REQUESTS, end_session, shell_status
-from devflow4qt.output import Output, Stopped, ToolError, flush, shown
+from devflow4qt.output import (
+    Output,
+    Stopped,
+    ToolError,
+    flush,
+    limit_writing,
+    shown,
+)
 
 GRACE: Final = 30.0  # seconds
 QUESTION_LIMIT: Final = 60.0  # seconds
+_NEXT_LOOK: Final = 0.1  # seconds
 _KEEPER: Final = Path(__file__).with_name("keeper.py")
 
 
@@ -101,6 +109,7 @@ class _Request:
     def note(self, number: int, _frame: FrameType | None) -> None:
         """Keep the signal and let the running keeper stop; a handler of signals."""
         self.signal = self.signal or Signals(number)
+        limit_writing(limited=True)
         if self.pipe is not None:
             self.pipe.close()
 
@@ -120,6 +129,7 @@ def stop_by_signals() -> Generator[None]:
     A signal that was ignored before, as SIGHUP under `nohup`, stays ignored. After a stop
     they all are: the tool is about to end, and another Ctrl-C must not disturb that.
     """
+    limit_writing(limited=False)
     # Ignored by the caller, it would turn every status of a program into 0.
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     handlers = {
@@ -207,7 +217,8 @@ def run(
 def ask(command: Command) -> subprocess.CompletedProcess[str]:
     """Run a short program that changes nothing, and return its answer.
 
-    The user sees neither the command nor its output. A request to stop waits for its end.
+    The user sees neither the command nor its output. It has a session of its own. When
+    it takes too long or the tool has to stop, everything in this session is killed.
 
     Raises:
         Stopped: A signal has asked the tool to stop.
@@ -215,26 +226,43 @@ def ask(command: Command) -> subprocess.CompletedProcess[str]:
     """
     _request.check()
     try:
-        answer = subprocess.run(
+        program = subprocess.Popen(
             command.args,
-            check=False,
             cwd=command.folder,
             env=command.environment(os.environ),
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             encoding="utf-8",
             errors="replace",
-            timeout=QUESTION_LIMIT,
+            start_new_session=True,
         )
     except OSError as error:
         raise _cannot_start(command, error) from error
-    except subprocess.TimeoutExpired as error:
-        raise ToolError(
-            f"{Path(command.args[0]).name} gave no answer within {QUESTION_LIMIT:g} seconds; "
-            "try it again"
-        ) from error
+    with program:
+        try:
+            answer = _answer_of(program, Path(command.args[0]).name)
+        finally:
+            if program.returncode is None:
+                os.kill(program.pid, signal.SIGKILL)
+                end_session(program.pid, grace=0)
     _request.check()
-    return answer
+    return subprocess.CompletedProcess(command.args, program.returncode, *answer)
+
+
+def _answer_of(program: subprocess.Popen[str], name: str) -> tuple[str, str]:
+    """Wait for the end of a question, and return its output and its errors."""
+    deadline = time.monotonic() + QUESTION_LIMIT
+    while True:
+        try:
+            return program.communicate(timeout=_NEXT_LOOK)
+        except subprocess.TimeoutExpired:
+            _request.check()
+            if time.monotonic() >= deadline:
+                raise ToolError(
+                    f"{name} gave no answer within {QUESTION_LIMIT:g} seconds; "
+                    "try it again"
+                ) from None
 
 
 def _cannot_start(command: Command, error: OSError) -> ToolError:

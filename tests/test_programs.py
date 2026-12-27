@@ -187,17 +187,22 @@ def test_a_second_call_starts_nothing(
 
 
 def test_left_overs(data: Path, project: Path) -> None:
-    old = data / "programs/cmake-4.4.5.1.tmp"
-    new = data / "programs/cmake-4.4.5.2.tmp"
-    for folder in (old, new):
-        (folder / "bin").mkdir(parents=True)
-    day_ago = time.time() - 25 * 60 * 60
-    os.utime(old, (day_ago, day_ago))
-    find_programs(("ninja",), project, Output())
-    assert sorted(path.name for path in (data / "programs").iterdir()) == [
-        "cmake-4.4.5.2.tmp",
-        "ninja-1.13.0",
+    old = ("cmake-4.4.5.1.tmp", "ninja-0123456789abcdef.22.tmp")
+    new = "cmake-4.4.5.2.tmp"
+    # Nothing that has another name is from an installation, however old it is.
+    of_others = [
+        *("cmake-.1.tmp", "cmake-4.4.5.old.tmp", "clang-format-1.1.tmp"),
+        *("my-cmake-4.4.5.1.tmp", "ninja-1.13.0.1.tmp.tmp", "work.tmp"),
     ]
+    day_ago = time.time() - 25 * 60 * 60
+    for name in (*old, new, *of_others):
+        folder = data / "programs" / name
+        (folder / "bin").mkdir(parents=True)
+        if name != new:
+            os.utime(folder, (day_ago, day_ago))
+    find_programs(("ninja",), project, Output())
+    left = {path.name for path in (data / "programs").iterdir()}
+    assert left == {new, *of_others, "ninja-1.13.0"}
 
 
 def test_a_left_over_of_the_same_process_is_not_used(data: Path, project: Path) -> None:
@@ -411,18 +416,32 @@ def test_a_dry_run_without_uv(
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "requirement"),
+    [
+        ("ninja", "ninja==1.13.0 ; sys_platform == 'linux'"),
+        ("cmake", "cmake==4.4.4 ; sys_platform == 'win32'"),
+    ],
+)
 def test_a_dry_run_cannot_tell_which_line_counts(
-    data: Path, project: Path, capsys: pytest.CaptureFixture[str]
+    name: str,
+    requirement: str,
+    data: Path,
+    project: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    write_pyproject(project, "\"ninja==1.13.0 ; sys_platform == 'linux'\"")
+    write_pyproject(project, f'"{requirement}"')
     lock(project)
-    ninja = find_programs(("ninja",), project, Output(dry_run=True))["ninja"]
-    assert (ninja.version, ninja.origin) == ("", "uv.lock")
-    assert re.fullmatch(r"ninja-[0-9a-f]{16}", ninja.path.parent.parent.name)
+    program = find_programs((name,), project, Output(dry_run=True))[name]
+    assert (program.version, program.origin) == ("", "uv.lock")
+    folder = program.path
+    while folder.parent != data / "programs":
+        folder = folder.parent
+    assert re.fullmatch(rf"{name}-[0-9a-f]{{16}}", folder.name)
     out, err = capsys.readouterr()
-    assert out.endswith(f" {ninja.path.parent.parent}\n")
+    assert out.endswith(f" {folder}\n")
     assert err == (
-        "devflow4qt: notice: only a real run can find out which version of ninja "
+        f"devflow4qt: notice: only a real run can find out which version of {name} "
         "is for this computer\n"
     )
     assert not data.parent.exists()
@@ -504,6 +523,17 @@ def test_a_pyproject_that_cannot_be_read(
 
 
 # --- Versions of the project
+
+
+@pytest.mark.parametrize("space", [" ", "\\t ", "\\n"], ids=["space", "tab", "line"])
+def test_white_space_before_a_requirement(
+    space: str, data: Path, project: Path
+) -> None:
+    """Uv takes it, so the version of the project counts."""
+    write_pyproject(project, f'"{space}cmake==4.4.4"')
+    lock(project)
+    cmake = find_programs(("cmake",), project, Output(dry_run=True))["cmake"]
+    assert (cmake.version, cmake.origin) == ("4.4.4", "uv.lock")
 
 
 def test_version_of_a_project(data: Path, project: Path) -> None:

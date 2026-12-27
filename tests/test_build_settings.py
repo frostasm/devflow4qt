@@ -12,8 +12,11 @@ from typing import Final
 
 import pytest
 
-from devflow4qt.cmake import read_cache
+from devflow4qt.build_choice import Build
+from devflow4qt.cmake import Model, read_cache
+from devflow4qt.output import Output
 from devflow4qt.programs import Program
+from devflow4qt.sanitizers import report_lacking_checks
 from tests.support import (
     BROKEN,
     NEW,
@@ -421,6 +424,18 @@ set_source_files_properties(other.cpp PROPERTIES {properties})
         ),
         (
             "CXX",
+            "add_compile_options(-U_GLIBCXX_ASSERTIONS)\n",
+            "-D_GLIBCXX_ASSERTIONS",
+        ),
+        (
+            "CXX",
+            "set(CMAKE_CXX_FLAGS -fsanitize=address,undefined)\n"
+            "add_compile_definitions(_GLIBCXX_ASSERTIONS)\n"
+            'add_compile_options("SHELL:-U _GLIBCXX_ASSERTIONS")\n',
+            "-D_GLIBCXX_ASSERTIONS",
+        ),
+        (
+            "CXX",
             "add_compile_options(-fno-sanitize=vptr -fno-sanitize-recover=undefined)\n",
             "",
         ),
@@ -439,6 +454,8 @@ set_source_files_properties(other.cpp PROPERTIES {properties})
         "no assertions",
         "two options and a value",
         "assertions as a definition",
+        "assertions are removed again",
+        "an option removes a definition",
         "single checks of undefined",
         "the later option counts",
         "C needs no assertions",
@@ -460,6 +477,41 @@ def test_what_is_missing_is_named(
     result = tool("build", "--preset", "asan", cwd=project)
     expected = [lacks("demo", missing)] if missing else []
     assert (result.status, notices(result.err)) == (0, expected)
+
+
+@pytest.mark.parametrize(
+    ("flags", "are_there"),
+    [
+        ("-D_GLIBCXX_ASSERTIONS -O2", True),
+        ("-O2 -D _GLIBCXX_ASSERTIONS", True),
+        ("-D_GLIBCXX_ASSERTIONS -U_GLIBCXX_ASSERTIONS", False),
+        ("-D_GLIBCXX_ASSERTIONS -U _GLIBCXX_ASSERTIONS", False),
+        ("-U_GLIBCXX_ASSERTIONS -D_GLIBCXX_ASSERTIONS=1", True),
+        ("-U _GLIBCXX_ASSERTIONS -D _GLIBCXX_ASSERTIONS=1", True),
+        # The library only looks whether it is defined, also with this value.
+        ("-D_GLIBCXX_ASSERTIONS=0", True),
+        ("-D_GLIBCXX_ASSERTIONS -U_GLIBCXX_ASSERTIONS_OF_MINE", True),
+        ("-D _GLIBCXX_ASSERTIONS -U NDEBUG", True),
+        ("-D_GLIBCXX_ASSERTIONS_OF_MINE", False),
+        ("-I _GLIBCXX_ASSERTIONS -D", False),
+        ("-D_GLIBCXX_ASSERTIONS -I _GLIBCXX_ASSERTIONS", True),
+    ],
+)
+def test_the_last_word_about_the_assertions_counts(
+    flags: str,
+    are_there: bool,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """As GCC 13 takes it."""
+    text = f"-fsanitize=address,undefined {flags}"
+    model = Model(
+        "Debug", "Ninja", several=False, flags={("demo", "CXX"): (text,)}, files=()
+    )
+    asan = Build(tmp_path, Path("build/asan"), tool_build="asan")
+    report_lacking_checks(asan, model, Output())
+    expected = [] if are_there else [lacks("demo", "-D_GLIBCXX_ASSERTIONS")]
+    assert notices(capsys.readouterr().err) == expected
 
 
 def test_one_target_is_named_with_what_it_lacks(tool: Tool, tmp_path: Path) -> None:
