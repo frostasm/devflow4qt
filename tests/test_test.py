@@ -293,7 +293,8 @@ add_test(NAME speed COMMAND sh -c "echo speed >>ran" CONFIGURATIONS Release)
     result = tool("test", "speed", cwd=project)
     assert end(result) == (
         2,
-        "devflow4qt: no test has the name 'speed'; the project has 'always'",
+        "devflow4qt: for the build type Debug, no test has the name 'speed'; "
+        "the project has 'always'",
     )
     assert ran(project / "build/dev") == []
 
@@ -476,7 +477,7 @@ def test_a_report_that_cannot_be_removed(tool: Tool, tmp_path: Path) -> None:
     report.mkdir()
     result = tool("test", cwd=project)
     assert end(result) == (
-        2,
+        1,
         f"devflow4qt: cannot remove {report}: Is a directory; "
         "remove it yourself, or allow writing in its folder",
     )
@@ -508,25 +509,6 @@ def test_after_configuring_has_failed(tool: Tool, tmp_path: Path) -> None:
     assert ctest_lines(result.err) == []
     write_project(project, TWO)
     assert end(tool("test", cwd=project)) == (0, TWO_PASSED)
-
-
-def test_a_test_without_a_result(tool: Tool, tmp_path: Path) -> None:
-    """A file that CTest includes can say something else in every run."""
-    body = r"""
-enable_testing()
-file(WRITE ${CMAKE_BINARY_DIR}/more.cmake "
-add_test(io true)
-if(NOT EXISTS \"${CMAKE_BINARY_DIR}/asked\")
-    file(TOUCH \"${CMAKE_BINARY_DIR}/asked\")
-    add_test(net true)
-endif()
-")
-set_property(DIRECTORY PROPERTY TEST_INCLUDE_FILES ${CMAKE_BINARY_DIR}/more.cmake)
-"""
-    project = write_project(tmp_path / "demo", body)
-    result = tool("test", cwd=project)
-    assert "100% tests passed" in result.out
-    assert result.status == 1
 
 
 def test_only_tests_that_do_not_pass(tool: Tool, tmp_path: Path) -> None:

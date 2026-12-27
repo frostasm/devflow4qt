@@ -20,6 +20,7 @@ from devflow4qt.testing_variables import (
     platform_variables,
     sanitizer_options,
     switched_off_by,
+    tell_who_goes_on,
 )
 from tests.support import configure, write_presets, write_project
 
@@ -347,6 +348,31 @@ def test_a_caller_that_goes_on_after_a_finding_gets_no_notice(
     command = building(dict(sanitizer_options(building({}))))
     options = command.environment(os.environ)["UBSAN_OPTIONS"]
     assert switched_off_by([with_options("")], options) == []
+
+
+@pytest.mark.parametrize(
+    ("second", "named"),
+    [
+        pytest.param({}, None, id="one of them keeps it"),
+        pytest.param(
+            {"ENVIRONMENT": sets("")}, "'io' and 1 more", id="both take it away"
+        ),
+    ],
+)
+def test_a_name_of_two_tests_counts_only_when_both_switch_it_off(
+    second: dict[str, object], named: str | None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The report does not tell them apart, and only the second one may have run."""
+    first = {"ENVIRONMENT": sets("halt_on_error=0")}
+    tests = [ctest.Test(1, "io", (), first), ctest.Test(2, "io", (), second)]
+    passed = [ctest.Entry("io", ctest.Outcome.PASSED, "", "")]
+    tell_who_goes_on(tests, passed, RUN, Output())
+    notice = (
+        f"devflow4qt: notice: UBSAN_OPTIONS is changed by the test {named}, so "
+        "undefined behavior there is only a message in LastTest.log and no failure; "
+        "halt_on_error=1 in this variable makes it one\n"
+    )
+    assert capsys.readouterr().err == (notice if named else "")
 
 
 # --- The targets with the sanitizer

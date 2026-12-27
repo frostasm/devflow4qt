@@ -70,12 +70,6 @@ def overflows(tmp_path_factory: pytest.TempPathFactory) -> Path:
     )
 
 
-@pytest.fixture(autouse=True)
-def no_options(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A caller without options of its own for the sanitizer."""
-    monkeypatch.delenv("UBSAN_OPTIONS", raising=False)
-
-
 def goes_on(who: str) -> str:
     """Return the notice about tests that go on after a finding."""
     return (

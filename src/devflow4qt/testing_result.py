@@ -7,9 +7,16 @@ from pathlib import Path
 from typing import Final
 
 from devflow4qt.build import Ready
-from devflow4qt.ctest import Entry, Outcome, Test, read_report, same_name
+from devflow4qt.ctest import (
+    Entry,
+    Outcome,
+    Test,
+    check_size,
+    read_report,
+    same_name,
+)
 from devflow4qt.output import ToolError, shown
-from devflow4qt.suggest import Arguments, suggest
+from devflow4qt.suggest import offered, suggest
 
 # Nobody reads more names of failed tests in a command.
 _MOST_NAMED: Final = 10
@@ -147,9 +154,10 @@ def _tests_failed(
     them = "it" if len(failed) == 1 else "them"
     if names := _names_to_offer(failed, tests):
         # A failed fixture can be without the labels of this run.
-        again = f"{them} again{_offered(replace(ready.given, names=names, labels=()))}"
+        line = suggest(replace(ready.given, names=names, labels=()))
+        again = f"{them} again{offered(line)}"
     else:
-        again = f"the command again{_offered(ready.given)}"
+        again = f"the command again{offered(suggest(ready.given))}"
     return ToolError(f"{text}; correct {them} and run {again}")
 
 
@@ -161,8 +169,9 @@ def _names_to_offer(failed: Sequence[Entry], tests: Sequence[Test]) -> list[str]
         tests: All tests; only here are their names complete.
 
     Returns:
-        The names in the order of all tests; none when they are too many, when one cannot
-        stand in one line, or when a failed test is not among all tests.
+        The names in the order of all tests; none when they are too many for a reader or
+        for CTest, when one cannot stand in one line, or when a failed test is not among
+        all tests.
     """
     in_report = {entry.name for entry in failed}
     names = [
@@ -172,15 +181,13 @@ def _names_to_offer(failed: Sequence[Entry], tests: Sequence[Test]) -> list[str]
     ]
     is_complete = len(names) >= len(in_report)
     is_short = len(failed) <= _MOST_NAMED
-    if is_complete and is_short and all(map(str.isprintable, names)):
-        return names
-    return []
-
-
-def _offered(arguments: Arguments) -> str:
-    """Return the command of a run for the end of a message, unless it has more lines."""
-    command = suggest(arguments)
-    return f": {command}" if command.isprintable() else ""
+    if not (is_complete and is_short and all(map(str.isprintable, names))):
+        return []
+    try:
+        check_size(names)  # the offered command would be refused
+    except ToolError:
+        return []
+    return names
 
 
 def _none_passed(ready: Ready, counts: Counter[Outcome]) -> ToolError:
@@ -194,7 +201,7 @@ def _none_passed(ready: Ready, counts: Counter[Outcome]) -> ToolError:
         helps = "see above why a test is skipped"
     else:
         helps = "run the command with --verbose to see why a test is skipped"
-        helps += _offered(replace(ready.given, verbose=True))
+        helps += offered(suggest(replace(ready.given, verbose=True)))
     return ToolError(
         f"no chosen test has passed in {ready.described}: {', '.join(told)}; {helps}"
     )

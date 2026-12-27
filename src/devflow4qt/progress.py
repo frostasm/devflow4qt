@@ -48,15 +48,22 @@ class Progress:
     def _note_start(self, number: int, text: str) -> bool:
         """Note the start of a test, and return whether the line is left out."""
         name = self._waiting.get(number)
-        if name is None or text != name.partition("\n")[0]:
+        if name is None or text != name.partition("\n")[0] or self._all_have_started():
             return False
         self._running[number] = self._waiting.pop(number)
         return text == name  # or the rest of the name follows in the next line
 
+    def _all_have_started(self) -> bool:
+        """Whether as many tests have ended or are running as the run has."""
+        if self._total is None:
+            return False
+        return self._results + len(self._running) >= self._total
+
     def _note_end(self, count: int, total: int, number: int, text: str) -> bool:
         """Note the end of a test, and return whether the line is left out."""
         name = self._running.get(number)
-        if name is None or (count, total) != (self._results + 1, self._total or total):
+        is_next = (count, total) == (self._results + 1, self._total or total)
+        if name is None or not is_next or count > total:
             return False
         first, *more = name.split("\n")
         status = _STATUS.fullmatch(text, len(first))

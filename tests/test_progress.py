@@ -210,6 +210,48 @@ def test_the_first_result_says_the_total(status: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "result",
+    [
+        "***Failed    0.01 sec",
+        "   Passed    0.01 sec",
+    ],
+    ids=["failed", "passed"],
+)
+def test_no_test_starts_when_all_have_started(result: str) -> None:
+    """A failed test can print the lines of a CTest of its own."""
+    progress = Progress({1: "outer", 2: "inner"})
+    progress("    Start 1: outer")
+    progress(f"1/1 Test #1: outer ....{result}")
+    lines = ["    Start 2: inner", "2/1 Test #2: inner ....   Passed    0.01 sec"]
+    assert left(progress, lines) == lines
+    assert progress.running == []
+
+
+def test_those_that_run_count_like_those_that_have_ended() -> None:
+    progress = Progress({1: "a", 2: "b", 3: "c"})
+    begin = [
+        "    Start 1: a",
+        "    Start 2: b",
+        "1/2 Test #1: a ...   Passed    0.00 sec",
+    ]
+    assert left(progress, begin) == []
+    assert progress("    Start 3: c")
+    assert progress.running == ["b"]
+
+
+def test_no_result_has_a_count_above_the_total() -> None:
+    progress = Progress({1: "a", 2: "b"})
+    begin = [
+        "    Start 1: a",
+        "    Start 2: b",
+        "1/1 Test #1: a ...   Passed    0.00 sec",
+    ]
+    assert left(progress, begin) == []
+    assert progress("2/1 Test #2: b ...   Passed    0.00 sec")
+    assert progress.running == ["b"]
+
+
+@pytest.mark.parametrize(
     "status",
     [
         "***Failed    0.00 sec",

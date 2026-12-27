@@ -115,6 +115,7 @@ def test_nothing_is_left_out(
         ("test", "NAME", "the whole name of a test"),
         ("test", "NAME", "(default: all tests)"),
         ("test", "--label", "with exactly this label"),
+        ("test", "--label", "one that begins with a dash as --label=-x"),
     ],
 )
 def test_the_allowed_values(

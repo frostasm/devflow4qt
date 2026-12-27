@@ -5,7 +5,7 @@ import json
 import os
 import re
 import time
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import Enum, auto
@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Final
 from xml.etree import ElementTree
 
+from devflow4qt.cmake import CACHE
 from devflow4qt.output import Output, Status, ToolError, shown
 from devflow4qt.process import Command, ask
 
@@ -34,6 +35,8 @@ _SHOW_ONLY: Final = "--show-only=json-v1"
 # The log that also a question writes anew, and where it waits meanwhile.
 _LAST_LOG: Final = Path("Testing/Temporary/LastTest.log")
 _ASIDE: Final = ".devflow4qt"
+# How the part of a test begins in the log of a run; a question names no test there.
+_OF_A_TEST: Final = re.compile(rb" *\d+/\d+ Testing: ")
 
 # What CTest writes into its report, of a test that it has not run.
 _NOT_RUN: Final = "notrun"
@@ -49,38 +52,60 @@ _CUSTOM_SCRIPTS: Final = ("CTestCustom.cmake", "CTestCustom.ctest")
 # The tool adds this line before configuring. CMake writes a marked file anew where
 # testing is still on; below CMake 4.0 it leaves a file with the same content alone.
 _MARK: Final = "# devflow4qt: from an earlier run"
-# An argument in brackets ends at the first closing bracket of its own length.
+# What a folder of its own build or repository has.
+_OF_ANOTHER: Final = frozenset((CACHE, ".git"))
+
+_SPACE: Final = r"[ \t\r\n]"
+# A text in brackets ends at the first closing bracket of its own length. The atomic
+# groups below keep a text from reaching past its end.
 _BRACKET: Final = r"\[(?P<level>=*)\[(?P<bracketed>.*?)\](?P=level)\]"
-_QUOTED: Final = r'"(?:[^"\\]|\\.)*+"'
-_WORD: Final = r'(?!\[=*\[)[^ \t()#"\\]+'
-# `$` stands for a variable, whose value nobody knows here.
-_NAME: Final = r'"(?P<quoted>(?:[^"\\$]|\\.)*+)"'
-# A line with the whole `subdirs()`, and one of the names in it. The atomic groups keep
-# an argument from reaching past its end.
-_SUBDIRS: Final = re.compile(
-    rf"[ \t]*subdirs\((?P<names>(?>[ \t]*(?:{_NAME}|{_BRACKET}))+)[ \t]*\)"
+_QUOTED: Final = r'"(?:[^"\\]++|\\.)*+"'
+_WORD: Final = r'(?!\[=*\[)[^ \t\r\n()#"\\]++'
+_COMMENT: Final = r"#(?!\[=*\[)[^\n]*"  # one to the end of its line
+# What can stand between two commands: space, or a comment.
+_GAP: Final = re.compile(rf"{_SPACE}++|{_COMMENT}|#{_BRACKET}", re.DOTALL)
+# CTest wants every command in lines of its own.
+_COMMAND: Final = re.compile(
+    rf"(?P<name>\w++)[ \t]*\((?P<arguments>(?>{_SPACE}++|{_QUOTED}|{_BRACKET}|{_WORD})*)"
+    rf"\)(?=[ \t\r]*(?:{_COMMENT})?(?:\n|\Z))",
+    re.DOTALL,
 )
-_A_NAME: Final = re.compile(rf"{_NAME}|{_BRACKET}")
-_ESCAPED: Final = re.compile(r"\\(.)")
+_SUBDIRS: Final = "subdirs"
+# The arguments of a whole `subdirs()`, and one of them. `$` stands for a variable, whose
+# value nobody knows here.
+_FOLDER: Final = re.compile(rf'"(?P<quoted>(?:[^"\\$]++|\\.)*+)"|{_BRACKET}', re.DOTALL)
+_FOLDERS: Final = re.compile(
+    rf"(?>{_SPACE}*(?:{_FOLDER.pattern}))+{_SPACE}*", re.DOTALL
+)
+_ESCAPED: Final = re.compile(r"\\(.)", re.DOTALL)
 _ESCAPES: Final = {"t": "\t", "n": "\n", "r": "\r"}
-# Empty, or a comment that is not one in brackets, which could end before a command.
-_COMMENT: Final = re.compile(r"[ \t]*(?:#(?!\[=*\[).*)?")
-_WITHOUT_A_TEST: Final = (_SUBDIRS, _COMMENT)
-# All that CMake writes into a test file.
-_WRITTEN: Final = (
-    *_WITHOUT_A_TEST,
-    re.compile(
-        r"[ \t]*(?:add_test|set_tests_properties|set_directory_properties)\("
-        rf"(?>[ \t]*(?:{_QUOTED}|{_BRACKET}|{_WORD}))*[ \t]*\)"
-    ),
-    re.compile(
-        r"[ \t]*(?:if|elseif)\(CTEST_CONFIGURATION_TYPE MATCHES "
-        r'"\^\((?:[^"\\]|\\.)*\)\$"\)'
-    ),
-    re.compile(r"[ \t]*(?:else|endif)\(\)"),
+# The other commands that CMake writes into a test file, and the ones that it writes only
+# with these arguments.
+_WRITTEN: Final = frozenset(
+    ("add_test", "set_tests_properties", "set_directory_properties", "else", "endif")
+)
+_CONDITIONS: Final = frozenset(("if", "elseif"))
+_OF_A_BUILD_TYPE: Final = re.compile(
+    r'CTEST_CONFIGURATION_TYPE MATCHES "\^\((?:[^"\\]|\\.)*\)\$"'
 )
 
 type TestFiles = Mapping[Path, tuple[int, int]]
+# The name of each command and its arguments as they are written.
+type Commands = Sequence[tuple[str, str]]
+
+
+@dataclass(frozen=True)
+class Marking:
+    """What was there before configuring, by which `old_files()` tells an old file.
+
+    Attributes:
+        files: The test files that were known; each one that CMake has written has the
+            mark.
+        begun: When the marking began, as the time of change of a file.
+    """
+
+    files: frozenset[Path]
+    begun: int
 
 
 @dataclass(frozen=True)
@@ -168,67 +193,98 @@ def _reached(starts: Sequence[Path]) -> dict[Path, tuple[int, int]]:
             continue
         seen.add((status.st_dev, status.st_ino))
         files[file] = (status.st_ino, status.st_mtime_ns)
-        folders += [current / name for name in _subfolders(_lines(file) or [])]
+        folders += [current / name for name in _subfolders(_commands_of(file))]
     return files
 
 
-def mark_test_files(folder: Path) -> None:
+def mark_test_files(folder: Path) -> Marking:
     """Mark the test files of a build folder before it is configured.
 
-    Marked are all that stand below it, also in a folder that is left out just now, and
-    those that they name elsewhere. Only files that CMake has written get the mark.
+    Marked are all that stand below it, also in a folder that is left out just now, but
+    not in one with a build or a repository of its own, where another run can be at work.
+    Those that they name are marked too, wherever they stand. Only files that CMake has
+    written get the mark.
 
     Args:
         folder: The build folder.
 
+    Returns:
+        What `old_files()` needs after configuring.
+
     Raises:
         ToolError: A file cannot be read or written.
     """
-    below = [current for current, _, names in folder.walk() if _TEST_FILE in names]
-    for file in _reached([folder, *below]):
+    try:
+        # The time of the file system: a folder of another computer has its own clock.
+        os.utime(folder)
+        begun = folder.stat().st_mtime_ns
+    except OSError as error:
+        raise _cannot_mark(folder, error) from error
+    files = _reached([folder, *_folders_with_tests(folder)])
+    for file in files:
         _mark(file)
+    return Marking(frozenset(files), begun)
+
+
+def _folders_with_tests(build: Path) -> Iterator[Path]:
+    """Yield the folders below a build folder that have a test file and belong to it."""
+    for current, folders, files in build.walk():
+        if current != build and not _OF_ANOTHER.isdisjoint((*folders, *files)):
+            folders.clear()  # so `walk()` leaves out what is below too
+        elif _TEST_FILE in files:
+            yield current
 
 
 def _mark(file: Path) -> None:
     try:
-        text = file.read_bytes().decode(errors="surrogateescape")
-        if text.startswith(_GENERATED) and not _is_marked(text.split("\n")):
+        text = _decoded(file.read_bytes())
+        if text.startswith(_GENERATED) and not _is_marked(text):
             start = "" if text.endswith("\n") else "\n"
             with file.open("ab") as added:
                 added.write(f"{start}{_MARK}\n".encode())
     except OSError as error:
-        raise ToolError(
-            f"cannot mark {shown(file)}: {error.strerror}; allow reading and writing it",
-            Status.WRONG,
-        ) from error
+        raise _cannot_mark(file, error) from error
 
 
-def _is_marked(lines: list[str]) -> bool:
-    return lines[-2:] == [_MARK, ""]
+def _cannot_mark(path: Path, error: OSError) -> ToolError:
+    return ToolError(
+        f"cannot mark {shown(path)}: {error.strerror}; allow reading and writing it",
+        Status.WRONG,
+    )
 
 
-def old_files(files: TestFiles) -> list[Path]:
+def _is_marked(text: str) -> bool:
+    return text.endswith(f"\n{_MARK}\n")
+
+
+def old_files(files: TestFiles, marking: Marking) -> list[Path]:
     """Return the test files that configuring has not written since they were marked.
 
-    A file below the build folder that only names folders registers no test and is left
-    out; that of the build folder itself always counts.
+    A file of CMake that nobody knew then is old when it was changed last before. One
+    below the build folder that only names folders registers no test and is left out;
+    that of the build folder itself always counts.
 
     Args:
         files: What `test_files()` returns now.
+        marking: What `mark_test_files()` has returned.
     """
     root = next(iter(files), None)
-    return [
-        file
-        for file in files
-        if (lines := _lines(file)) is not None
-        and _is_marked(lines)
-        and (file == root or not _all_of(lines, _WITHOUT_A_TEST))
-    ]
+    old = []
+    for file, (_, changed) in files.items():
+        text = _text(file)
+        if text is None:
+            continue
+        is_unknown = file not in marking.files and text.startswith(_GENERATED)
+        if _is_marked(text) or (is_unknown and changed < marking.begun):
+            commands = _commands(text)
+            if file == root or commands is None or _has_tests(commands):
+                old.append(file)
+    return old
 
 
-def _all_of(lines: list[str], forms: Sequence[re.Pattern[str]]) -> bool:
-    """Whether each line has one of these forms."""
-    return all(any(form.fullmatch(line) for form in forms) for line in lines)
+def _has_tests(commands: Commands) -> bool:
+    """Whether a test file has more than folders."""
+    return any(name != _SUBDIRS for name, _ in commands)
 
 
 def is_decided(files: TestFiles) -> bool:
@@ -244,8 +300,8 @@ def is_decided(files: TestFiles) -> bool:
         False also when a file cannot be read.
     """
     for file in files:
-        lines = _lines(file)
-        if lines is None or not _all_of(lines, _WRITTEN):
+        commands = _commands_of(file)
+        if commands is None or not all(itertools.starmap(_is_written, commands)):
             return False
     build = next(iter(files), None)  # the file of the build folder
     return build is None or not any(
@@ -253,26 +309,61 @@ def is_decided(files: TestFiles) -> bool:
     )
 
 
-def _lines(file: Path) -> list[str] | None:
-    """Return the lines of a test file; None when it cannot be read."""
+def _is_written(name: str, arguments: str) -> bool:
+    """Whether CMake writes such a command into a test file."""
+    if name == _SUBDIRS:
+        return _FOLDERS.fullmatch(arguments) is not None
+    if name in _CONDITIONS:
+        return _OF_A_BUILD_TYPE.fullmatch(arguments) is not None
+    return name in _WRITTEN
+
+
+def _decoded(data: bytes) -> str:
+    return data.decode(errors="surrogateescape")
+
+
+def _text(file: Path) -> str | None:
+    """Return the text of a test file; None when it cannot be read."""
     try:
-        data = file.read_bytes()
+        return _decoded(file.read_bytes())
     except OSError:
         return None
-    return data.decode(errors="surrogateescape").split("\n")
 
 
-def _subfolders(lines: list[str]) -> list[str]:
+def _commands_of(file: Path) -> Commands | None:
+    """Return the commands of a test file; None when it cannot be read as such."""
+    text = _text(file)
+    return None if text is None else _commands(text)
+
+
+def _commands(text: str) -> Commands | None:
+    """Return the commands in a text of CMake.
+
+    Returns:
+        None when a part of it is none, or one that CMake does not write into a test
+        file, such as brackets in the arguments. CMake runs nothing of a text with an
+        error.
+    """
+    commands = []
+    place = 0
+    while place < len(text):
+        part = _GAP.match(text, place) or _COMMAND.match(text, place)
+        if part is None:
+            return None
+        if part.re is _COMMAND:
+            commands.append((part["name"], part["arguments"]))
+        place = part.end()
+    return commands
+
+
+def _subfolders(commands: Commands | None) -> list[str]:
     """Return the folders that the `subdirs()` of a test file name."""
-    names = []
-    for line in lines:
-        if command := _SUBDIRS.fullmatch(line):
-            for name in _A_NAME.finditer(command["names"]):
-                if name["quoted"] is None:
-                    names.append(name["bracketed"])
-                else:
-                    names.append(_unescaped(name["quoted"]))
-    return names
+    return [
+        _unescaped(name["quoted"]) if name["bracketed"] is None else name["bracketed"]
+        for command, arguments in commands or ()
+        if command == _SUBDIRS and _FOLDERS.fullmatch(arguments)
+        for name in _FOLDER.finditer(arguments)
+    ]
 
 
 def _unescaped(text: str) -> str:
@@ -318,7 +409,11 @@ def list_tests(
         ToolError: CTest has failed or takes too long, or the log cannot be kept.
     """
     with _log_kept(folder):
-        answer = ask(asking, limit=LIST_LIMIT, lock=lock)
+        try:
+            answer = ask(asking, limit=LIST_LIMIT, lock=lock)
+        except ToolError:
+            output.failure(asking.text(), "")
+            raise
     if answer.returncode == 0:
         try:
             return _tests(answer.stdout)
@@ -332,27 +427,48 @@ def list_tests(
 
 @contextmanager
 def _log_kept(folder: Path) -> Generator[None]:
-    """Move the log of the last run aside, and put it back, or remove a new one."""
+    """Move the log of the last run aside, and put it back, or remove a new one.
+
+    A question that was killed has left it aside, where it stays now.
+    """
     log = folder / _LAST_LOG
     aside = log.with_name(log.name + _ASIDE)
     try:
-        log.replace(aside)
+        if not aside.exists() or _is_of_a_run(log):
+            log.replace(aside)
         was_there = True
     except FileNotFoundError:
         was_there = False
     except OSError as error:
         raise ToolError(
             f"cannot move {shown(log)} aside: {error.strerror}; "
-            "allow writing in its folder",
-            Status.WRONG,
+            "allow writing in its folder"
         ) from error
     try:
         yield
     finally:
-        if was_there:
-            aside.replace(log)
-        else:
-            log.unlink(missing_ok=True)
+        try:
+            if was_there:
+                aside.replace(log)
+            else:
+                log.unlink(missing_ok=True)
+        except OSError as error:
+            text = (
+                f"cannot put {shown(log)} back as it was: {error.strerror}; "
+                "allow writing in its folder"
+            )
+            if was_there:
+                text += f", and move {shown(aside)} there, the log of the last run"
+            raise ToolError(text) from error
+
+
+def _is_of_a_run(log: Path) -> bool:
+    """Whether a log is there and is that of a run of tests, not of a question."""
+    try:
+        with log.open("rb") as lines:
+            return any(map(_OF_A_TEST.match, lines))
+    except FileNotFoundError:
+        return False
 
 
 def _tests(answer: str) -> list[Test]:

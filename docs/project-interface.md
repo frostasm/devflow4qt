@@ -100,7 +100,7 @@ Python package keeps its own arrangement and adds `devflow4qt` to a group.
 | `build/check` | builds and logs of `check`, which never uses the folder of a preset; every build starts from an empty folder |
 | `build/pre-push` | the build folder of the hook for a push, made anew after a change of Qt |
 | `devflow4qt-info.txt` in each of these folders | the version and the folder of the Qt of this build, and the path of the project |
-| `CTestTestfile.cmake` in each folder of a build | CMake writes these lists of tests, and `test` adds a comment at their end before it configures. CMake writes each list anew where testing is on. One that still has the comment is from an earlier run: `test` then ends with 2 instead of running old tests, and says what helps |
+| `CTestTestfile.cmake` in each folder of a build | CMake writes these lists of tests, and `test` adds a comment at their end before it configures. CMake writes each list anew where testing is on. One that still has the comment, or that was not known and is older, is from an earlier run: `test` then ends with 2, or with 1 after the build, instead of running old tests, and says what helps. The lists of another build or repository in the folder stay as they are |
 | `Testing/Temporary/devflow4qt.xml` in the build folder | the report of the last `test` in the format of JUnit, beside the log of CTest |
 | `.qt` | a link to the Qt that `setup qt` has chosen |
 | `.venv/` | made by uv, not by the tool: for a start through `uv run` |

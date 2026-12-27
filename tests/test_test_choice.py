@@ -11,6 +11,7 @@ import pytest
 from devflow4qt import cli, ctest
 from devflow4qt.output import Output
 from devflow4qt.process import Command, ask
+from devflow4qt.programs import Program
 from tests.support import (
     ISOLATED,
     NOTED_TESTS,
@@ -20,10 +21,14 @@ from tests.support import (
     ctest_lines,
     end,
     fake_qt,
+    git,
     paste,
+    plain_cmake,
     ran,
     removes,
     run_as_user,
+    snapshot,
+    write_presets,
     write_project,
 )
 
@@ -32,9 +37,12 @@ type Tool = Callable[..., Result]
 DEV: Final = "build/dev"
 IN_DEV: Final = f"in {DEV} (Debug) without Qt 6"
 NO_TESTS: Final = (
-    f"devflow4qt: there is no test in {DEV}; the CMakeLists.txt of the project folder "
-    "has to call enable_testing(), and an option of the project can switch its tests off"
+    f"devflow4qt: there is no test for the build type Debug in {DEV}; the "
+    "CMakeLists.txt of the project folder has to call enable_testing(), and an option "
+    "of the project can switch its tests off"
 )
+# How the message about a name or a label begins that no test has.
+OF_DEBUG: Final = "devflow4qt: for the build type Debug, "
 # Two tests with labels, one without.
 LABELED: Final = f"""{NOTED_TESTS}\
 noted_test(io LABELS quick)
@@ -312,7 +320,7 @@ def test_a_misspelled_name(tool: Tool, tmp_path: Path) -> None:
     result = tool("test", "io", "parsr", cwd=project)
     assert end(result) == (
         2,
-        "devflow4qt: no test has the name 'parsr' (similar: 'parser')",
+        f"{OF_DEBUG}no test has the name 'parsr' (similar: 'parser')",
     )
     assert len(cmake_lines(result.err)) == 1
     assert ctest_lines(result.err) == []
@@ -340,7 +348,7 @@ def test_a_test_that_was_removed(tool: Tool, tmp_path: Path) -> None:
     result = tool("test", "Parser.Empty", cwd=project)
     assert end(result) == (
         1,
-        "devflow4qt: no test has the name 'Parser.Empty'; "
+        f"{OF_DEBUG}no test has the name 'Parser.Empty'; "
         "the project has 'Parser.Reads'",
     )
     found = (project / DEV / "found.cmake").read_text(encoding="utf-8")
@@ -367,7 +375,7 @@ def test_an_unknown_label(more: list[str], tool: Tool, tmp_path: Path) -> None:
     result = tool("test", *more, "--label", "fast", cwd=project)
     assert end(result) == (
         2,
-        "devflow4qt: no test has the label 'fast'; the project has 'quick' and 'slow'",
+        f"{OF_DEBUG}no test has the label 'fast'; the project has 'quick' and 'slow'",
     )
     assert ran(project / DEV) == []
 
@@ -424,6 +432,23 @@ def test_a_name_without_this_label(tool: Tool, tmp_path: Path) -> None:
             id="name without the labels",
         ),
         pytest.param(
+            [f"other{number:02}-zzzzzzzzzzzzzzzzzzzz" for number in range(12)],
+            "no test has the names "
+            + ", ".join(
+                f"'other{number:02}-zzzzzzzzzzzzzzzzzzzz'" for number in range(10)
+            )
+            + " and 2 more; the project has 'io', 'net', 'parser' and "
+            "'parser.numbers'",
+            id="more than ten names",
+        ),
+        pytest.param(
+            [f"--label=x{number:02}" for number in range(12)],
+            "no test has the labels "
+            + ", ".join(f"'x{number:02}'" for number in range(10))
+            + " and 2 more; the project has 'quick' and 'slow'",
+            id="more than ten labels",
+        ),
+        pytest.param(
             ["a\nb"],
             "no test has the name 'a\\nb'; "
             "the project has 'io', 'net', 'parser' and 'parser.numbers'",
@@ -436,14 +461,15 @@ def test_what_does_not_fit(
 ) -> None:
     body = f"{LABELED}noted_test(parser.numbers)\n"
     project = write_project(tmp_path / "demo", body)
-    assert end(tool("test", *words, cwd=project)) == (2, f"devflow4qt: {said}")
+    start = OF_DEBUG if said.startswith("no test") else "devflow4qt: "
+    assert end(tool("test", *words, cwd=project)) == (2, f"{start}{said}")
 
 
 def test_a_label_in_a_project_without_labels(tool: Tool, tmp_path: Path) -> None:
     project = write_project(tmp_path / "demo", f"{NOTED_TESTS}noted_test(io)\n")
     assert end(tool("test", "-L", "quick", cwd=project)) == (
         2,
-        "devflow4qt: no test has the label 'quick' or any other; leave out --label",
+        f"{OF_DEBUG}no test has the label 'quick' or any other; leave out --label",
     )
 
 
@@ -470,7 +496,42 @@ def test_many_names_and_labels(tool: Tool, tmp_path: Path) -> None:
             f"no test has the label 'x'; the project has {ten.format('l')} and 2 more",
         ),
     ):
-        assert end(tool("test", *words, cwd=project)) == (2, f"devflow4qt: {said}")
+        assert end(tool("test", *words, cwd=project)) == (2, f"{OF_DEBUG}{said}")
+
+
+def test_tests_for_another_build_type(
+    tool: Tool, programs: dict[str, Program], tmp_path: Path
+) -> None:
+    """CTest does not list them, so the messages name the build type of the folder."""
+    body = f"""\
+enable_testing()
+add_test(NAME io COMMAND true CONFIGURATIONS Release)
+set_tests_properties(io PROPERTIES LABELS quick)
+{STEP}"""
+    project = write_project(tmp_path / "demo", body)
+    assert end(tool("test", cwd=project)) == (2, NO_TESTS)
+    assert not (project / DEV / "built").exists()
+    write_project(project, f"{body}add_test(NAME net COMMAND true)\n")
+    for words, said in (
+        (["io"], "no test has the name 'io'; the project has 'net'"),
+        (
+            ["-L", "quick"],
+            "no test has the label 'quick' or any other; leave out --label",
+        ),
+    ):
+        assert end(tool("test", *words, cwd=project)) == (2, f"{OF_DEBUG}{said}")
+    # A folder of plain CMake can have none.
+    plain = write_project(tmp_path / "plain", body)
+    assert plain_cmake(programs, plain, "-G", "Ninja").returncode == 0
+    assert end(tool("test", cwd=plain)) == (
+        2,
+        NO_TESTS.replace(" for the build type Debug", ""),
+    )
+    write_project(plain, f"{body}add_test(NAME net COMMAND true)\n")
+    assert end(tool("test", "io", cwd=plain)) == (
+        2,
+        "devflow4qt: no test has the name 'io'; the project has 'net'",
+    )
 
 
 def test_thousands_of_names_that_are_not_there(tool: Tool, tmp_path: Path) -> None:
@@ -480,8 +541,10 @@ def test_thousands_of_names_that_are_not_there(tool: Tool, tmp_path: Path) -> No
     names = [f"case{number:04}x" for number in range(2000)]
     result = tool("test", *names, cwd=project)
     assert result.status == 2
-    assert all(repr(name) in result.last for name in names)
+    assert all(repr(name) in result.last for name in names[:10])
+    assert repr(names[10]) not in result.last
     assert result.last.count("similar: ") == 10
+    assert result.last.endswith(") and 1990 more")
 
 
 # When CTest is asked.
@@ -503,8 +566,8 @@ def test_a_list_from_before_the_build_is_not_asked_again(
 @pytest.mark.parametrize(
     ("words", "status", "last"),
     [
-        ([], 0, f"1 test passed {IN_DEV}"),
-        (["io"], 1, "no test has the name 'io'; the project has 'late'"),
+        ([], 0, f"devflow4qt: 1 test passed {IN_DEV}"),
+        (["io"], 1, f"{OF_DEBUG}no test has the name 'io'; the project has 'late'"),
     ],
 )
 def test_a_list_that_changes_during_the_build(
@@ -524,7 +587,7 @@ add_custom_target(change ALL
     change = "echo 'add_test(late sh -c \"echo late >>ran\")' >CTestTestfile.cmake\n"
     project = write_project(tmp_path / "demo", body, files={"change.sh": change})
     result = tool("test", *words, cwd=project)
-    assert end(result) == (status, f"devflow4qt: {last}")
+    assert end(result) == (status, last)
     assert len(asked) == 2
     assert ran(project / DEV) == ([] if status else ["late"])
 
@@ -607,6 +670,13 @@ def test_the_offered_command_keeps_the_rest(
     assert ran(project / DEV) == ["io"]
 
 
+def test_a_command_of_more_lines_is_not_offered(tool: Tool, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo")
+    result = tool("test", "a\nb", "-DBUILD_TESTING=OFF", cwd=project)
+    said = f"{NO_TESTS}; if it uses BUILD_TESTING, which is off there, switch it on"
+    assert end(result) == (2, said)
+
+
 @pytest.mark.parametrize(
     ("value", "is_off"),
     [
@@ -642,9 +712,9 @@ if(CHILD_TESTS)
 endif()
 """
 OLD_LISTS: Final = (
-    "devflow4qt: testing is switched off in {}, but the tests of an earlier run are "
-    "still registered there, and CTest would run them; remove the old lists and run "
-    "the command again: "
+    "devflow4qt: CMake has left the tests of an earlier run registered in {}, as it "
+    "does where testing is switched off, and CTest would run them; remove the old lists "
+    "and run the command again: "
 )
 
 
@@ -706,6 +776,25 @@ def test_several_folders_that_have_switched_their_tests_off(
     assert ran(project / DEV) == ["io"]
 
 
+def test_old_lists_in_a_folder_that_does_not_fit_in_one_line(
+    tool: Tool, tmp_path: Path
+) -> None:
+    # A line separator of Unicode, which Ninja takes in a path, unlike a newline.
+    body = f"""\
+option(CHILD_TESTS "" ON)
+add_subdirectory(child "${{CMAKE_SOURCE_DIR}}/out\u2028side")
+{NOTED_TESTS}
+noted_test(io)
+"""
+    project = write_project(
+        tmp_path / "demo", body, files={"child/CMakeLists.txt": CHILD}
+    )
+    assert tool("test", cwd=project).status == 0
+    result = tool("test", "-DCHILD_TESTS=OFF", cwd=project)
+    said = OLD_LISTS.format("'out\\u2028side'").removesuffix(": ")
+    assert end(result) == (2, said)
+
+
 def test_a_folder_whose_name_looks_like_an_option(tool: Tool, tmp_path: Path) -> None:
     body = f"""\
 option(CHILD_TESTS "" ON)
@@ -722,6 +811,128 @@ noted_test(io)
     assert line == f"rm {project}/-r/CTestTestfile.cmake"
     paste([line], project)
     assert tool("test", "-DCHILD_TESTS=OFF", cwd=project).status == 0
+
+
+# A child whose build folder can be anywhere. With the variable AGAIN of the caller, a
+# build step configures the project once more, with the child.
+LATER_CHILD: Final = f"""\
+option(WITH_CHILD "" ON)
+option(CHILD_TESTS "" ON)
+set(PLACE child CACHE STRING "")
+if(WITH_CHILD)
+    add_subdirectory(child "${{PLACE}}")
+endif()
+{NOTED_TESTS}
+noted_test(io)
+if(DEFINED ENV{{AGAIN}})
+    add_custom_target(again ALL
+        COMMAND ${{CMAKE_COMMAND}} -DWITH_CHILD=ON ${{CMAKE_BINARY_DIR}})
+endif()
+{STEP}"""
+
+
+@pytest.fixture
+def later_child(tmp_path: Path) -> Path:
+    """The project `LATER_CHILD`."""
+    files = {"child/CMakeLists.txt": CHILD}
+    return write_project(tmp_path / "demo", LATER_CHILD, files=files)
+
+
+@pytest.mark.scenario("test", "Folder that comes back during the build")
+@pytest.mark.parametrize("command", ["test", "build"])
+@pytest.mark.parametrize("place", ["child", "outside"])
+def test_a_folder_that_comes_back_during_the_build(
+    *,
+    place: str,
+    command: str,
+    tool: Tool,
+    asked: list[Command],
+    later_child: Path,
+) -> None:
+    """Its file is an old one, also when the list from before the build was right."""
+    folder = later_child / DEV
+    where = f"{DEV}/child" if place == "child" else "outside"
+    options = (f"-DPLACE={later_child / where}", "-DCHILD_TESTS=ON")
+    assert tool("test", *options, cwd=later_child).status == 0
+    assert ran(folder) == [f"in {later_child / where}", "io"]
+    # What leaves the child out for one run can mark its file or not.
+    assert tool(command, "-DWITH_CHILD=OFF", cwd=later_child).status == 0
+    ran(folder)
+    asked.clear()
+    (folder / "built").unlink()
+    words = ("test", "-DWITH_CHILD=OFF", "-DCHILD_TESTS=OFF")
+    result = tool(*words, cwd=later_child, env={"AGAIN": "1"})
+    line = f"rm {where}/CTestTestfile.cmake"
+    assert end(result) == (1, OLD_LISTS.format(where) + line)
+    assert (folder / "built").exists()
+    assert (len(asked), ctest_lines(result.err), ran(folder)) == (1, [], [])
+    paste([line], later_child)
+    result = tool(*words, cwd=later_child, env={"AGAIN": "1"})
+    assert end(result) == (0, f"devflow4qt: 1 test passed {IN_DEV}")
+    assert ran(folder) == ["io"]
+
+
+def test_a_list_that_goes_during_the_build(tool: Tool, tmp_path: Path) -> None:
+    step = "add_custom_target(gone ALL COMMAND rm CTestTestfile.cmake)\n"
+    project = write_project(tmp_path / "demo", f"{NOTED_TESTS}noted_test(io)\n{step}")
+    assert end(tool("test", cwd=project)) == (1, NO_TESTS)
+
+
+def test_a_folder_outside_that_comes_back_without_its_tests(
+    tool: Tool, later_child: Path
+) -> None:
+    """Without the mark of `test`, only the time tells that its list is an old one."""
+    place = f"-DPLACE={later_child}/outside"
+    assert tool("build", place, cwd=later_child).status == 0
+    assert tool("build", "-DWITH_CHILD=OFF", cwd=later_child).status == 0
+    ran(later_child / DEV)
+    back = ("-DWITH_CHILD=ON", "-DCHILD_TESTS=OFF")
+    result = tool("test", *back, cwd=later_child)
+    line = "rm outside/CTestTestfile.cmake"
+    assert end(result) == (2, OLD_LISTS.format("outside") + line)
+    assert ran(later_child / DEV) == []
+    # With its tests CMake writes the list anew, and they run.
+    back = ("-DWITH_CHILD=ON", "-DCHILD_TESTS=ON")
+    assert tool("test", *back, cwd=later_child).status == 0
+    assert ran(later_child / DEV) == [f"in {later_child}/outside", "io"]
+
+
+@pytest.mark.scenario("build", "Folder around other builds")
+def test_a_folder_around_other_builds(tool: Tool, tmp_path: Path) -> None:
+    """Another run can be at work there, and it would take a marked list for an old one."""
+    project = write_project(tmp_path / "demo", f"{NOTED_TESTS}noted_test(io)\n")
+    write_presets(project, {"name": "all", "binaryDir": "${sourceDir}/build"})
+    all_in_build = (
+        0,
+        "devflow4qt: 1 test passed in build (no build type) without Qt 6",
+    )
+    assert tool("test", cwd=project).status == 0
+    ran(project / DEV)
+    before = snapshot(project / DEV)
+    assert end(tool("test", "--preset", "all", cwd=project)) == all_in_build
+    assert snapshot(project / DEV) == before
+    # Something that the project has loaded, whose files git knows.
+    files = {"CTestTestfile.cmake": "# CMake generated Testfile for \n"}
+    loaded = write_project(project / "build/loaded", files=files)
+    git(loaded, "init", "--quiet")
+    others = {folder: snapshot(folder) for folder in (project / DEV, loaded)}
+    assert end(tool("test", "--preset", "all", cwd=project)) == all_in_build
+    assert {folder: snapshot(folder) for folder in others} == others
+    assert end(tool("test", cwd=project)) == (0, f"devflow4qt: 1 test passed {IN_DEV}")
+
+
+def test_the_list_of_another_project_in_an_argument(tool: Tool, tmp_path: Path) -> None:
+    """A test can print the text of a list; nothing of it is a command."""
+    other = write_project(tmp_path / "other", f"{NOTED_TESTS}noted_test(io)\n")
+    assert tool("test", cwd=other).status == 0
+    before = snapshot(other)
+    text = f"prefix\nsubdirs([[{other / DEV}]])\nsuffix"
+    body = f'enable_testing()\nadd_test(NAME echo COMMAND echo "{text}")\n'
+    project = write_project(tmp_path / "demo", body)
+    for _ in range(2):
+        result = tool("test", cwd=project)
+        assert end(result) == (0, f"devflow4qt: 1 test passed {IN_DEV}")
+    assert snapshot(other) == before
 
 
 # The lines that `build` offers.

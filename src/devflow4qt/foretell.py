@@ -56,8 +56,9 @@ def tell_unknown_preset(name: str, commands: Sequence[Command], output: Output) 
         output: Where the notice goes.
     """
     output.unknown(
-        f"whether the project has a preset {name!r} for this computer, and its folder, "
-        "because CMake is not installed yet; with this folder in the place of "
+        f"whether the project has a preset {name!r} for this computer, and its folder "
+        "and variables, because CMake is not installed yet; with this folder in the "
+        "place of "
         f"{UNKNOWN_FOLDER}, a real run then starts: "
         f"{' && '.join(command.text() for command in commands)}"
     )

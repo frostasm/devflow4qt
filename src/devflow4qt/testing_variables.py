@@ -138,8 +138,16 @@ def tell_who_goes_on(
         output: Where the notice goes.
     """
     passed = {entry.name for entry in entries if entry.outcome is ctest.Outcome.PASSED}
+    # The report does not tell two tests of one name apart, so a name counts only when
+    # each of them takes halt_on_error away.
+    keeping = {
+        ctest.same_name(test.name)
+        for test in tests
+        if not switched_off_by([test], options)
+    }
+    counting = passed - keeping
     names = switched_off_by(
-        [test for test in tests if ctest.same_name(test.name) in passed], options
+        [test for test in tests if ctest.same_name(test.name) in counting], options
     )
     if not names:
         return

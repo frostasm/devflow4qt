@@ -5,7 +5,7 @@ import difflib
 import os
 import re
 import shlex
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Final, override
@@ -29,7 +29,7 @@ from devflow4qt.presets import Preset
 from devflow4qt.process import Command, Value, run
 from devflow4qt.programs import Program
 from devflow4qt.progress import Progress
-from devflow4qt.suggest import Arguments, suggest
+from devflow4qt.suggest import Arguments, offered, suggest
 from devflow4qt.testing_result import last_line, read_results
 from devflow4qt.testing_variables import (
     HALT,
@@ -46,10 +46,12 @@ SUMMARY: Final = "build the project and run its tests"
 DESCRIPTION: Final = """\
 Build a Qt 6 project as "build" does, and run its tests with CTest.
 
-It configures and builds the project first, in every run, so no test checks an
-old program: in the folder build/NAME of the project, or in the binaryDir of
-its preset NAME. When this fails, no test runs. The options for it are those
-of "build", whose help says more about build folders and the choice of a Qt.
+It configures the project and builds its default target first, in every run, in
+the folder build/NAME of the project, or in the binaryDir of its preset NAME.
+When this fails, no test runs. A test of a program outside of this target
+(EXCLUDE_FROM_ALL), or of an installation, runs what is there, which can be
+old. The options for the build are those of "build", whose help says more
+about build folders and the choice of a Qt.
 
 A NAME is the whole name of a test, as the project gives it to add_test() in
 CMake and as the output shows it, and a LABEL is a whole label of it: neither
@@ -82,9 +84,9 @@ the tests get QT_QPA_PLATFORM=offscreen, so most tests with windows need no
 display.
 
 The exit status is 0 only when a chosen test has passed and none has failed,
-not even a fixture. It is 1 when a test or the build has failed, and when only
-the build has shown that a test is not there; what is wrong before the build
-ends with 2."""
+not even a fixture. It is 1 when configuring, the build or a test has failed,
+and when only the build has shown that a test is not there; a wrong name, label
+or setting that is found before the build ends with 2."""
 EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
   {COMMAND} test
@@ -130,8 +132,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="LABEL",
         action="append",
         default=[],
-        help="run only tests with exactly this label; can be given several times "
-        "(default: none)",
+        help="run only tests with exactly this label, one that begins with a dash "
+        "as --label=-x; can be given several times (default: none)",
     )
     build.add_arguments(parser)
 
@@ -179,6 +181,8 @@ class _Steps(Steps):
         self._output = output
         # The tests that were there before the build, and the files that say so.
         self._asked: tuple[ctest.TestFiles, list[ctest.Test]] | None = None
+        # What was there before configuring; a dry run marks nothing.
+        self._marking = ctest.Marking(frozenset(), 0)
 
     @override
     def check_cmake(self, cmake: Program) -> None:
@@ -195,7 +199,7 @@ class _Steps(Steps):
 
     @override
     def before_configuring(self, chosen: Build) -> None:
-        ctest.mark_test_files(chosen.folder)
+        self._marking = ctest.mark_test_files(chosen.folder)
 
     @override
     def variables(self, preset: Preset | None) -> Mapping[str, Value]:
@@ -203,13 +207,7 @@ class _Steps(Steps):
 
     @override
     def before_building(self, ready: Ready) -> None:
-        files = ctest.test_files(ready.chosen.folder)
-        old = ctest.old_files(files)
-        of_the_folder = next(iter(files), None)
-        if of_the_folder is None or of_the_folder in old:
-            raise _no_test(ready, Status.WRONG)
-        if old:
-            raise _old_tests(sorted(old))
+        files = self._current_files(ready, Status.WRONG)
         if ctest.is_decided(files):
             self._asked = files, self._ask(ready, Status.WRONG)
 
@@ -290,12 +288,30 @@ class _Steps(Steps):
         program = Path(building.args[0]).with_name("ctest")
         return replace(building, args=(str(program), *options, *self._choice))
 
+    def _current_files(self, ready: Ready, status: Status) -> ctest.TestFiles:
+        """Return the test files of the folder, and refuse those of an earlier run.
+
+        Args:
+            ready: The configured folder.
+            status: The exit status of a refusal.
+        """
+        files = ctest.test_files(ready.chosen.folder)
+        old = ctest.old_files(files, self._marking)
+        of_the_folder = next(iter(files), None)
+        if of_the_folder is None or of_the_folder in old:
+            raise _no_test(ready, status)
+        if old:
+            raise _old_tests(sorted(old), status)
+        return files
+
     def _tests_after_building(self, ready: Ready) -> list[ctest.Test]:
-        """Return all tests; CTest is asked again only when a build step can matter."""
-        if self._asked:
-            files, tests = self._asked
-            if files == ctest.test_files(ready.chosen.folder):
-                return tests
+        """Return all tests; CTest is asked again only when a build step can matter.
+
+        Such a step can also have configured the project again, with other folders.
+        """
+        files = self._current_files(ready, Status.FAILED)
+        if self._asked and self._asked[0] == files:
+            return self._asked[1]
         return self._ask(ready, Status.FAILED)
 
     def _ask(self, ready: Ready, status: Status) -> list[ctest.Test]:
@@ -310,7 +326,7 @@ class _Steps(Steps):
         tests = ctest.list_tests(asking, folder, self._output, ready.lock)
         if not tests:
             raise _no_test(ready, status)
-        if problem := _what_does_not_fit(tests, self._given):
+        if problem := _what_does_not_fit(tests, self._given, ready.build_type):
             raise ToolError(problem, status)
         return tests
 
@@ -338,8 +354,7 @@ def _run_ctest(
     except OSError as error:
         raise ToolError(
             f"cannot remove {shown(report)}: {error.strerror}; "
-            "remove it yourself, or allow writing in its folder",
-            Status.WRONG,
+            "remove it yourself, or allow writing in its folder"
         ) from error
     what = f"testing {shown(ready.chosen.place)} with CTest"
     progress = Progress({test.number: test.name for test in tests})
@@ -363,10 +378,11 @@ def _shown_names(names: Sequence[str]) -> str:
 def _no_test(ready: Ready, status: Status) -> ToolError:
     """Return the end of a run in a project without tests."""
     chosen, given = ready.chosen, ready.given
+    of_type = f" {_for_the(ready.build_type)}" if ready.build_type else ""
     text = (
-        f"there is no test in {shown(chosen.place)}; the CMakeLists.txt of the project "
-        "folder has to call enable_testing(), and an option of the project can switch "
-        "its tests off"
+        f"there is no test{of_type} in {shown(chosen.place)}; the CMakeLists.txt of the "
+        "project folder has to call enable_testing(), and an option of the project can "
+        "switch its tests off"
     )
     value = read_cache(chosen.folder).get(_BUILD_TESTING)
     if value is not None and _is_off(value):
@@ -377,10 +393,15 @@ def _no_test(ready: Ready, status: Status) -> ToolError:
         ]
         again = replace(given, defines=[*others, f"{_BUILD_TESTING}=ON"])
         text += (
-            f"; if it uses {_BUILD_TESTING}, which is off there, switch it on: "
-            f"{suggest(again)}"
+            f"; if it uses {_BUILD_TESTING}, which is off there, switch it on"
+            f"{offered(suggest(again))}"
         )
     return ToolError(text, status)
+
+
+def _for_the(build_type: str) -> str:
+    """Name the build type, because a test can be registered for another one."""
+    return f"for the build type {shown(build_type)}"
 
 
 def _is_off(value: str) -> bool:
@@ -389,21 +410,25 @@ def _is_off(value: str) -> bool:
     return value in _OFF or is_not_found(value)
 
 
-def _old_tests(files: Sequence[Path]) -> ToolError:
+def _old_tests(files: Sequence[Path], status: Status) -> ToolError:
     """Return the end of a run in which CTest would also run tests of an earlier one.
+
+    Testing need not be off there: below 4.0, CMake leaves a file that would stay the same
+    alone, and one that nobody knew has no mark that would make it differ.
 
     Args:
         files: The test files that this configuring has not written.
+        status: The exit status.
     """
     folders = shown(_typed(files[0].parent))
     if more := len(files) - 1:
         folders += f" and {more} more"
     line = shlex.join(["rm", *(str(_typed(file)) for file in files)])
     return ToolError(
-        f"testing is switched off in {folders}, but the tests of an earlier run are "
-        "still registered there, and CTest would run them; remove the old lists and run "
-        f"the command again: {line}",
-        Status.WRONG,
+        f"CMake has left the tests of an earlier run registered in {folders}, as it "
+        "does where testing is switched off, and CTest would run them; remove the old "
+        f"lists and run the command again{offered(line)}",
+        status,
     )
 
 
@@ -417,12 +442,15 @@ def _typed(path: Path) -> Path:
     return path if str(relative).startswith("-") else relative
 
 
-def _what_does_not_fit(tests: Sequence[ctest.Test], given: Arguments) -> str:
+def _what_does_not_fit(
+    tests: Sequence[ctest.Test], given: Arguments, build_type: str | None
+) -> str:
     """Say which names and labels no test has, or that they do not fit together.
 
     Args:
         tests: All tests.
         given: The arguments of the run.
+        build_type: The build type for which CTest has listed them.
 
     Returns:
         The text; empty when there is a chosen test.
@@ -433,7 +461,9 @@ def _what_does_not_fit(tests: Sequence[ctest.Test], given: Arguments) -> str:
         problems.append(_unknown_names(names, tests))
     if labels:
         problems.append(_unknown_labels(labels, tests))
-    if not problems and not ctest.chosen(tests, given.names, given.labels):
+    if problems and build_type:
+        problems[0] = f"{_for_the(build_type)}, {problems[0]}"
+    elif not problems and not ctest.chosen(tests, given.names, given.labels):
         problems.append(_names_without_labels(given))
     return "; ".join(problems)
 
@@ -442,13 +472,14 @@ def _unknown_names(names: Sequence[str], tests: Sequence[ctest.Test]) -> str:
     known = list(dict.fromkeys(test.name for test in tests))
     # Looking through thousands of names for each of thousands would take minutes.
     similar = {name: _similar(name, known) for name in names[:_MOST_LISTED]}
-    said = [
-        f"{name!r} (similar: {', '.join(map(repr, similar[name]))})"
-        if similar.get(name)
-        else repr(name)
-        for name in names
-    ]
-    text = f"no test has the name{'s' if len(names) > 1 else ''} {listed(said)}"
+
+    def with_similar(name: str) -> str:
+        if not similar[name]:
+            return repr(name)
+        return f"{name!r} (similar: {', '.join(map(repr, similar[name]))})"
+
+    said = _some(names, with_similar)
+    text = f"no test has the name{'s' if len(names) > 1 else ''} {said}"
     if all(similar.values()):
         return text
     return f"{text}; the project has {_some(known)}"
@@ -462,7 +493,7 @@ def _similar(name: str, known: Sequence[str]) -> list[str]:
 
 def _unknown_labels(labels: Sequence[str], tests: Sequence[ctest.Test]) -> str:
     known = sorted({label for test in tests for label in test.labels})
-    title = f"label{'s' if len(labels) > 1 else ''} {listed(list(map(repr, labels)))}"
+    title = f"label{'s' if len(labels) > 1 else ''} {_some(labels)}"
     if not known:
         return f"no test has the {title} or any other; leave out --label"
     return f"no test has the {title}; the project has {_some(known)}"
@@ -480,9 +511,9 @@ def _names_without_labels(given: Arguments) -> str:
     )
 
 
-def _some(words: Sequence[str]) -> str:
+def _some(words: Sequence[str], say: Callable[[str], str] = repr) -> str:
     """Return names or labels for a message, not more than anybody reads."""
-    said = [repr(word) for word in words[:_MOST_LISTED]]
+    said = [say(word) for word in words[:_MOST_LISTED]]
     if more := len(words) - len(said):
         said.append(f"{more} more")
     return listed(said)

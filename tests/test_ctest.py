@@ -37,6 +37,10 @@ add_test(NAME cfg COMMAND true CONFIGURATIONS Release Debug)
 add_test(NAME odd COMMAND true CONFIGURATIONS "My (odd)+ Config.1")
 add_test(NAME built COMMAND echo $<CONFIG>)
 add_test(old true "a b" "c\"d")
+add_test(NAME "two
+lines" COMMAND echo "#[[ no comment
+subdirs([[early]]) )" "\"
+\\")
 set_tests_properties(plain PROPERTIES
     LABELS "a;b" ENVIRONMENT "X=1;Y=\"q\"" WILL_FAIL TRUE)
 set_directory_properties(PROPERTIES LABELS dirlabel)
@@ -188,10 +192,18 @@ def test_the_names_of_folders_are_texts_of_cmake(
         f"  elseif({CONFIGURATION})",
         "else()",
         "  endif()",
+        'else("x")',
+        'add_test("a\nb" "true")',
+        'add_test("a"\n    [[x\ny]]\r\n\tword\n)',
+        'add_test("a" "true") # more',
+        '#[==[\ninclude("x")\n#]==]',
+        '#[[a]] add_test("a" "true")',
     ],
 )
-def test_a_line_of_cmake_is_certain(line: str, tmp_path: Path) -> None:
+def test_text_of_cmake_is_certain(line: str, tmp_path: Path) -> None:
     written(tmp_path, f"{line}\n")
+    assert is_certain(tmp_path)
+    written(tmp_path, line)
     assert is_certain(tmp_path)
 
 
@@ -203,23 +215,23 @@ def test_a_line_of_cmake_is_certain(line: str, tmp_path: Path) -> None:
         "execute_process(COMMAND true)",
         'add_test_more("a" "true")',
         'ADD_TEST ("a" "true")',
-        'add_test("a\nb" "true")',
         'add_test("a" "true"',
         'add_test("a" "true\\")',
         'add_test("a" [[true)',
         'add_test("a" "true") include("x")',
         'add_test([[a]]) include("x" [[b]])',
         '#[[a]] include("x")',
-        '#[==[\ninclude("x")\n#]==]',
+        '#[==[\ninclude("x")\n#]=]',
+        'add_test("a" "true") add_test("b" "true")',
         'if(CTEST_CONFIGURATION_TYPE OR EXISTS "x")',
         f'if({CONFIGURATION} OR EXISTS "x")',
         'if(CTEST_CONFIGURATION_TYPE MATCHES "Debug")',
         f"while({CONFIGURATION})",
-        'else("x")',
         "subdirs(a)",
         'subdirs("${a}")',
         'subdirs("a") include("x")',
         "add_test",
+        "word",
     ],
 )
 def test_anything_else_is_not_certain(text: str, tmp_path: Path) -> None:
@@ -246,19 +258,57 @@ def test_a_script_that_ctest_runs_when_it_lists(script: str, tmp_path: Path) -> 
     assert not ctest.is_decided(files)
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
-        'set_property(DIRECTORY PROPERTY TEST_INCLUDE_FILES "other.cmake")\n',
-        'add_test(NAME "two\nlines" COMMAND true)\n',
-    ],
-    ids=["include", "newline"],
-)
 def test_a_project_whose_list_only_ctest_knows(
-    body: str, programs: dict[str, Program], tmp_path: Path
+    programs: dict[str, Program], tmp_path: Path
 ) -> None:
+    body = 'set_property(DIRECTORY PROPERTY TEST_INCLUDE_FILES "other.cmake")\n'
     project = write_project(tmp_path, f"enable_testing()\n{body}")
     assert not is_certain(configured(programs, project))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'add_test("echo" "/bin/echo" "prefix\nsubdirs([[{0}]])\nsuffix")\n',
+        "add_test([=[echo]=] [=[prefix\nsubdirs([[{0}]])\nsuffix]=])\n",
+        'add_test("echo" "say \\"\nsubdirs([[{0}]])\n")\n',
+        '#[[\nsubdirs("{0}")\n]]\n',
+        "#[==[ ]] ]=]\nsubdirs([[{0}]])\n]==]\n",
+        '# subdirs("{0}")\n',
+        # CTest cannot read these, and then it runs none of their commands.
+        'subdirs("{0}")\n#[[\n',
+        'subdirs("{0}")\nadd_test("a\n',
+        'subdirs("{0}") subdirs("{0}")\n',
+        'add_test("a" "true") #[[x]] subdirs("{0}")\n',
+    ],
+    ids=[
+        *("argument", "argument in brackets", "after a quotation mark"),
+        *("comment in brackets", "longer brackets", "comment"),
+        *("open comment", "open argument", "one line", "comment in one line"),
+    ],
+)
+def test_a_folder_that_only_seems_to_be_named(text: str, tmp_path: Path) -> None:
+    """The file in it can be that of another project."""
+    other = f'{HEADER}add_test("a" "true")\n'
+    file = written(tmp_path / "other", other) / TEST_FILE
+    build = tmp_path / "build"
+    written(build, HEADER + text.replace("{0}", str(file.parent)))
+    ctest.mark_test_files(build)
+    assert file.read_bytes() == other.encode()
+    assert list(ctest.test_files(build)) == [build / TEST_FILE]
+
+
+def test_a_folder_that_only_an_argument_of_a_test_names(
+    programs: dict[str, Program], tmp_path: Path
+) -> None:
+    other = f'{HEADER}add_test("a" "true")\n'
+    file = written(tmp_path / "other", other) / TEST_FILE
+    argument = f"prefix\nsubdirs([[{file.parent}]])\nsuffix"
+    body = f'enable_testing()\nadd_test(NAME echo COMMAND echo "{argument}")\n'
+    build = configured(programs, write_project(tmp_path / "project", body))
+    assert is_certain(build)
+    assert configured_again(programs, build) == []
+    assert file.read_bytes() == other.encode()
 
 
 @not_as_root
@@ -292,12 +342,14 @@ def test_a_folder_that_cannot_be_searched(tmp_path: Path) -> None:
 
 MARK: Final = b"# devflow4qt: from an earlier run\n"
 HEADER: Final = "# CMake generated Testfile for \n"
-# Its two lists of tests can be switched off, and the folder below can be left out.
+# Its two lists of tests can be switched off, and the child, which can have its build
+# folder at any place, can be left out.
 AGES: Final = """
 option(ROOT_TESTS "" ON)
 option(WITH_CHILD "" ON)
+set(PLACE child CACHE STRING "")
 if(WITH_CHILD)
-    add_subdirectory(child)
+    add_subdirectory(child "${PLACE}")
 endif()
 if(ROOT_TESTS)
     enable_testing()
@@ -306,19 +358,19 @@ endif()
 """
 
 
-def ages(programs: Mapping[str, Program], folder: Path) -> Path:
+def ages(programs: Mapping[str, Program], folder: Path, *options: str) -> Path:
     """Configure the project `AGES` with all its tests and return its build folder."""
     write_project(folder, AGES, files={"child/CMakeLists.txt": CHILD})
-    return configured(programs, folder)
+    return configured(programs, folder, *options)
 
 
 def configured_again(
     programs: Mapping[str, Program], build: Path, *options: str
 ) -> list[Path]:
     """Mark the test files, configure, and return those that are old then."""
-    ctest.mark_test_files(build)
+    marking = ctest.mark_test_files(build)
     configured(programs, build.parent, *options)
-    return ctest.old_files(ctest.test_files(build))
+    return ctest.old_files(ctest.test_files(build), marking)
 
 
 def test_nothing_is_old_after_the_same_configuring(
@@ -343,13 +395,23 @@ def test_a_folder_that_is_switched_off(
     assert configured_again(programs, build, "-DCHILD_TESTS=ON") == []
 
 
+@pytest.mark.parametrize("place", ["child", "outside", "build/repository"])
+@pytest.mark.parametrize("with_mark", [True, False], ids=["test", "build"])
 def test_a_folder_that_comes_back_with_its_testing_off(
-    programs: dict[str, Program], tmp_path: Path
+    with_mark: bool, place: str, programs: dict[str, Program], tmp_path: Path
 ) -> None:
-    build = ages(programs, tmp_path)
-    assert configured_again(programs, build, "-DWITH_CHILD=OFF") == []
+    """`devflow4qt build` can have left it out, and nobody knows its file then."""
+    (tmp_path / "build/repository/.git").mkdir(parents=True)
+    build = ages(programs, tmp_path, f"-DPLACE={tmp_path / place}")
+    if with_mark:
+        assert configured_again(programs, build, "-DWITH_CHILD=OFF") == []
+    else:
+        configured(programs, tmp_path, "-DWITH_CHILD=OFF")
+    child = tmp_path / place / TEST_FILE
     back = ("-DWITH_CHILD=ON", "-DCHILD_TESTS=OFF")
-    assert configured_again(programs, build, *back) == [build / "child" / TEST_FILE]
+    assert configured_again(programs, build, *back) == [child]
+    assert configured_again(programs, build) == [child]  # and as long as it is off
+    assert configured_again(programs, build, "-DCHILD_TESTS=ON") == []
 
 
 def test_a_build_folder_that_is_switched_off(
@@ -364,18 +426,55 @@ def test_a_cmake_that_writes_only_what_differs(tmp_path: Path) -> None:
     # CMake below 4.0 leaves a file alone when its content would be the same.
     new = f'{HEADER}add_test("a" "true")\n'.encode()
     file = written(tmp_path, new.decode()) / TEST_FILE
-    ctest.mark_test_files(tmp_path)
+    marking = ctest.mark_test_files(tmp_path)
     if file.read_bytes() != new:
         file.write_bytes(new)
-    assert ctest.old_files(ctest.test_files(tmp_path)) == []
+    assert ctest.old_files(ctest.test_files(tmp_path), marking) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds", "is_old"),
+    [
+        (f'{HEADER}add_test("a" "true")\n', -1, True),
+        (f'{HEADER}add_test("a" "true")\n', 0, False),
+        (f'{HEADER}add_test("a\n', -1, True),  # nobody can say what it registers
+        (f'{HEADER}subdirs("deeper")\n', -1, False),
+        ('add_test("a" "true")\n', -1, False),  # by hand, as one that was there
+    ],
+    ids=["old", "new", "unreadable", "only folders", "by hand"],
+)
+def test_a_file_that_nobody_knew(
+    text: str, seconds: int, is_old: bool, tmp_path: Path
+) -> None:
+    build, outside = tmp_path / "build", tmp_path / "outside"
+    written(build, HEADER)
+    marking = ctest.mark_test_files(build)
+    written(build, f'{HEADER}subdirs("{outside}")\n')
+    file = written(outside, text) / TEST_FILE
+    changed = marking.begun + seconds * 10**9
+    os.utime(file, ns=(changed, changed))
+    old = [file] if is_old else []
+    assert ctest.old_files(ctest.test_files(build), marking) == old
+
+
+def test_a_new_file_at_a_place_with_another_clock(tmp_path: Path) -> None:
+    """The mark is enough for a file that was there, whatever its time says."""
+    new = f'{HEADER}add_test("a" "true")\n'
+    file = written(tmp_path, new) / TEST_FILE
+    marking = ctest.mark_test_files(tmp_path)
+    file.write_text(new, encoding="utf-8")
+    os.utime(file, ns=(0, 0))
+    assert ctest.old_files(ctest.test_files(tmp_path), marking) == []
 
 
 def test_which_files_get_the_mark(tmp_path: Path) -> None:
     build, outside = tmp_path / "build", tmp_path / "outside"
     test = f'{HEADER}add_test("a" "true")\n'
     marked_files = {
-        build: f'{HEADER}subdirs("reached")\nsubdirs("{outside}")\n',
+        build: f'{HEADER}subdirs("reached")\nsubdirs("{outside}")\n'
+        'subdirs("named repository")\n',
         build / "reached": test,
+        build / "named repository": test,
         build / "left out": f'{HEADER}subdirs("{tmp_path / "named by it"}")\n',
         build / "left out/deeper": test,
         outside: test,
@@ -383,12 +482,21 @@ def test_which_files_get_the_mark(tmp_path: Path) -> None:
     }
     other_files = {
         build / "by hand": 'add_test("a" "true")\n',
+        build / "another build": test,
+        build / "another build/below": test,
+        build / "deeper/repository": test,
+        build / "work tree/below": test,
         tmp_path / "not named": test,
         tmp_path / "linked": test,
     }
     for folder, text in (marked_files | other_files).items():
         written(folder, text)
     (build / "link").symlink_to(tmp_path / "linked")
+    (build / "CMakeCache.txt").touch()
+    (build / "another build/CMakeCache.txt").touch()
+    (build / "work tree/.git").touch()
+    for repository in ("named repository", "deeper/repository"):
+        (build / repository / ".git").mkdir()
     ctest.mark_test_files(build)
     ctest.mark_test_files(build)  # once is enough
     for folder, text in marked_files.items():
@@ -403,10 +511,21 @@ def test_a_mark_is_a_line_of_its_own(tmp_path: Path) -> None:
     assert file.read_bytes() == f"{HEADER}# cut off\n".encode() + MARK
 
 
-def test_no_folder_has_nothing_to_mark(tmp_path: Path) -> None:
-    ctest.mark_test_files(tmp_path / "build")
-    assert ctest.old_files({}) == []
+def test_a_new_folder_has_nothing_to_mark(tmp_path: Path) -> None:
+    marking = ctest.mark_test_files(tmp_path)
+    assert marking.files == frozenset()
+    assert ctest.old_files({}, marking) == []
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_build_folder_that_has_gone(tmp_path: Path) -> None:
+    folder = tmp_path / "build"
+    with pytest.raises(ToolError) as error:
+        ctest.mark_test_files(folder)
+    assert str(error.value) == (
+        f"cannot mark {folder}: No such file or directory; allow reading and writing it"
+    )
+    assert error.value.status == Status.WRONG
 
 
 def test_which_marked_files_are_old(tmp_path: Path) -> None:
@@ -424,7 +543,8 @@ def test_which_marked_files_are_old(tmp_path: Path) -> None:
         f'{HEADER}include("more.cmake")\n{mark}',
     )
     written(tmp_path / "new", f'{HEADER}{mark}add_test("a" "true")\n')
-    assert ctest.old_files(ctest.test_files(tmp_path)) == [
+    marking = ctest.Marking(frozenset(), 0)
+    assert ctest.old_files(ctest.test_files(tmp_path), marking) == [
         tmp_path / TEST_FILE,
         tmp_path / "between/labels" / TEST_FILE,
         tmp_path / "between/labels/included" / TEST_FILE,
@@ -448,9 +568,9 @@ def test_bytes_that_are_no_text_stay(tmp_path: Path) -> None:
     text = f"{HEADER}".encode() + b'add_test("\xff\xfe" "true")\n'
     file = tmp_path / TEST_FILE
     file.write_bytes(text)
-    ctest.mark_test_files(tmp_path)
+    marking = ctest.mark_test_files(tmp_path)
     assert file.read_bytes() == text + MARK
-    assert ctest.old_files(ctest.test_files(tmp_path)) == [file]
+    assert ctest.old_files(ctest.test_files(tmp_path), marking) == [file]
 
 
 def test_a_test_file_that_is_a_folder(tmp_path: Path) -> None:
@@ -481,8 +601,10 @@ def test_a_file_that_cannot_be_read_is_not_taken_for_old(tmp_path: Path) -> None
     mark = MARK.decode()
     written(tmp_path, f'{HEADER}subdirs("a")\n{mark}')
     file = written(tmp_path / "a", f'{HEADER}add_test("a" "true")\n{mark}') / TEST_FILE
+    marking = ctest.Marking(frozenset(), 0)
     file.chmod(0)
-    assert ctest.old_files(ctest.test_files(tmp_path)) == [tmp_path / TEST_FILE]
+    old = ctest.old_files(ctest.test_files(tmp_path), marking)
+    assert old == [tmp_path / TEST_FILE]
 
 
 # --- The question
@@ -699,22 +821,26 @@ def test_ctest_that_fails_to_list(
 @pytest.mark.parametrize("there", [True, False], ids=["log", "no log"])
 def test_a_list_that_takes_too_long(
     there: bool,
+    *,
     programs: dict[str, Program],
     lock: int,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
 ) -> None:
     assert ctest.LIST_LIMIT == 600
     monkeypatch.setattr(ctest, "LIST_LIMIT", 0.5)
     with unique_mark() as mark:
         text = f'execute_process(COMMAND sleep "{mark}")\n'
         build = with_log(written(tmp_path, text), there=there)
+        command = asking(programs, build)
         with pytest.raises(ToolError) as error:
-            ctest.list_tests(asking(programs, build), build, Output(), lock)
+            ctest.list_tests(command, build, Output(), lock)
         assert str(error.value) == (
             "ctest gave no answer within 0.5 seconds; try it again"
         )
         assert marked(mark) == []
+    assert capfd.readouterr() == ("", f"{command.text()}\n")
     assert_log_as_before(build, there=there)
 
 
@@ -812,8 +938,93 @@ def test_a_log_that_cannot_be_kept(
         f"cannot move {build / LOG} aside: Permission denied; "
         "allow writing in its folder"
     )
-    assert error.value.status == Status.WRONG
+    assert error.value.status == Status.FAILED
     assert_log_as_before(build, there=True)
+
+
+@pytest.mark.parametrize(
+    ("newer", "kept"),
+    [("", b"the last run"), ("question", b"the last run"), ("run", None)],
+    ids=["no log", "log of a question", "log of a later run"],
+)
+def test_the_log_after_a_question_that_was_killed(
+    newer: str, kept: bytes | None, programs: dict[str, Program], tmp_path: Path
+) -> None:
+    """The log of the last run still lies beside its place."""
+    tests = "".join(f'add_test("t{number}" "true")\n' for number in range(12))
+    build = written(tmp_path, tests)
+    log = build / LOG
+    command = asking(programs, build)
+    if newer:
+        words = command.args if newer == "question" else command.args[:1]
+        subprocess.run(words, cwd=build, capture_output=True, check=True)
+        kept = kept or log.read_bytes()
+        assert (b"\n12/12 Testing: t11\n" in kept) == (newer == "run")
+    log.parent.mkdir(parents=True, exist_ok=True)
+    aside = log.with_name(f"{log.name}.devflow4qt")
+    aside.write_bytes(b"the last run")
+    for _ in range(2):
+        assert len(ctest.list_tests(command, build, Output(), None)) == 12
+        assert log.read_bytes() == kept
+        assert not aside.exists()
+
+
+def test_a_question_that_is_killed_with_the_tool(
+    programs: dict[str, Program], tmp_path: Path
+) -> None:
+    """The next one puts the log back."""
+    tool = """
+import os
+import sys
+from pathlib import Path
+
+from devflow4qt.ctest import list_tests
+from devflow4qt.output import Output
+from devflow4qt.process import Command
+
+build = Path(sys.argv[1])
+command = Command((sys.argv[2], "--test-dir", str(build), "--show-only=json-v1"), build)
+list_tests(command, build, Output(), os.open(build, os.O_RDONLY))
+"""
+    with unique_mark() as mark:
+        text = (
+            "execute_process(COMMAND sh -c "
+            f'"echo > ready; exec sleep $1" sh "{mark}")\n'
+        )
+        build = with_log(written(tmp_path, text), there=True)
+        arguments = (sys.executable, "-c", tool, str(build), ctest_of(programs))
+        with started(*arguments, cwd=tmp_path) as process:
+            wait_until((build / "ready").exists)
+            process.kill()
+            process.wait(LIMIT_S)
+            wait_until(lambda: marked(mark) == [])
+    assert not (build / LOG).exists()
+    written(build, 'add_test("a" "true")\n')
+    assert len(ctest.list_tests(asking(programs, build), build, Output(), None)) == 1
+    assert_log_as_before(build, there=True)
+
+
+@not_as_root
+@pytest.mark.parametrize("there", [True, False], ids=["log", "no log"])
+def test_a_log_that_cannot_be_put_back(there: bool, tmp_path: Path) -> None:
+    build = with_log(tmp_path, there=there)
+    log = build / LOG
+    log.parent.mkdir(parents=True, exist_ok=True)
+    script = f"touch {LOG}; chmod 555 {LOG.parent}; printf '{{\n\"tests\": []\n}}'"
+    try:
+        with pytest.raises(ToolError) as error:
+            ctest.list_tests(
+                Command(("sh", "-c", script), build), build, Output(), None
+            )
+    finally:
+        log.parent.chmod(0o755)
+    aside = log.with_name(f"{log.name}.devflow4qt")
+    said = f"cannot put {log} back as it was: Permission denied; allow writing in its folder"
+    more = f", and move {aside} there, the log of the last run" if there else ""
+    assert str(error.value) == said + more
+    assert error.value.status == Status.FAILED
+    if there:
+        assert aside.read_bytes() == b"the last run"
 
 
 # --- The choice of tests

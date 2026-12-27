@@ -29,7 +29,7 @@ same lock.
 | Method | When | What `test` does |
 |---|---|---|
 | `check_cmake(cmake)` | when the programs are found, also in a dry run | refuses a CMake that is known to be below 3.21, which has no `ctest --output-junit` |
-| `before_configuring(chosen)` | behind the lock, not in a dry run | marks the test files that are there (2) |
+| `before_configuring(chosen)` | behind the lock, not in a dry run | marks the test files that are there, and keeps which ones and when (2) |
 | `variables(preset)` | before the command that builds is made | `QT_QPA_PLATFORM` |
 | `before_building(ready)` | after configuring, not in a dry run | refuses names, labels and a project without tests, when that is certain |
 | `after_building(ready)` | after building, behind the lock, also in a dry run | runs the tests or prints how, and returns the last line |
@@ -44,24 +44,27 @@ Rejected: `test` calls `build()` and then CTest. The lock would be free in betwe
 
 - **Certain** is the list when the test files hold only what CMake writes for `add_test()`. Then it is asked before the build, also without names, and the answer still counts after the build when the test files are the same. Asking starts nothing of the project then.
 - Otherwise it is asked after the build.
-- It gets the same `--test-dir`, `-C`, `-j` and variables as the run, and ten minutes instead of one. It is not printed, because the printed run does all that it does. When it fails, or its answer cannot be read, its command and its error output are shown, and the run ends with 1: CTest has failed. The answer begins at the first line `{`: an included file can print something before it.
-- It writes `Testing/Temporary/LastTest.log` anew, and changes no other file there (tried). So this file is moved aside before and put back in a `finally`; when there was none, the new one is removed. When the tool is killed just then, the log of the last run lies beside it under the other name.
+- It gets the same `--test-dir`, `-C`, `-j` and variables as the run, and ten minutes instead of one. It is not printed, because the printed run does all that it does. When it fails, takes too long, or its answer cannot be read, its command is shown, and its error output as far as there is one, and the run ends with 1: CTest has failed. The answer begins at the first line `{`: an included file can print something before it.
+- It writes `Testing/Temporary/LastTest.log` anew, and changes no other file there (tried). So this file is moved aside before and put back in a `finally`; when there was none, the new one is removed. When the tool is killed just then, the log of the last run lies beside it under the other name. The next question leaves it there and puts it back, unless `LastTest.log` is from a later run: only then it has a line `N/M Testing: NAME` (tried with 3.21.4 and 4.4.5).
 - It runs below the keeper as every other program, and only the keeper has the lock. So nothing goes on when the tool is killed, and no other run can begin meanwhile.
 
-**Only what CMake writes** means: each line of each test file is empty, a comment, begins with `add_test(`, `set_tests_properties(`, `subdirs(` or `set_directory_properties(`, with or without spaces before it, or is one of `else()`, `endif()` and `if(CTEST_CONFIGURATION_TYPE MATCHES "^(…)$")` with its
-`elseif`, as a whole. Everything else, such as an `include()`, a text over several lines or a file that is there and cannot be read, leads to a build first. A folder of `subdirs()` without a test file has no tests: CTest goes on without a word (tried), and every
+**Only what CMake writes** means: each test file can be read as commands and comments of CMake, and the commands are `add_test()`, `set_tests_properties()`, `set_directory_properties()`, `subdirs()` with names that hold no variable, `else()`, `endif()`, and `if(CTEST_CONFIGURATION_TYPE MATCHES "^(…)$")` with its `elseif()`.
+Everything else, such as an `include()` or a file that is there and cannot be read, leads to a build first. No folder of a text that cannot be read is followed: CTest runs nothing of a text with an error (tried). A folder of `subdirs()` without a test file has no tests: CTest goes on without a word (tried), and every
 project has such a folder that calls `add_subdirectory()` before `enable_testing()`.
 
 A `CTestCustom.cmake` or `CTestCustom.ctest` in the build folder leads to a build first too: CTest runs it as a script also for the question (tried), so it can start anything.
 
 **What an earlier run has left.** CMake writes the test file of a folder where testing is switched on, and leaves the old one where it is not. There CTest goes on running the old tests (tried, for the project and for a folder below it). The time of the file does not tell which case it is: CMake below 4.0 does not touch a file that
-would stay the same (tried with 3.21, 3.28, 3.31 and 4.0 to 4.4). So before configuring the tool adds a line to every test file of CMake in the build folder, a comment that marks it. CMake writes the file anew when testing is on (tried with 3.28 and 4.4), and what still has the mark afterwards is old. All files are marked, because one that no other
-names now can be named again after configuring. When configuring fails, the comment does no harm. A file without the first line of CMake is not marked.
+would stay the same (tried with 3.21, 3.28, 3.31 and 4.0 to 4.4). So before configuring the tool adds a line to every test file of CMake in the build folder and in those that its files name, a comment that marks it. CMake writes the file anew when testing is on (tried with 3.28 and 4.4), and what still has the mark afterwards is old. One that no other names now can be named
+again after configuring, so all are marked, but none in a folder with a `CMakeCache.txt` or a `.git` of its own that nothing names: another run can be at work there. A file that was not known then, such as one outside of the build folder that was left out for a run, is old when it was changed last before the marking, by the clock of the file system.
+Below 4.0 that can also be a list that would only stay the same; the run then ends once without need, and the next one passes. When configuring fails, the comment does no harm. A file without the first line of CMake is not marked.
 
-- in the build folder itself: the project has no tests, and that is certain;
-- in folders below it: when they register tests, the run ends with 2 before the build and offers the line that removes these files. The tool does not remove them itself, and running the old tests would tell something wrong about the project.
+- in the build folder itself: the project has no tests;
+- in other folders: when they register tests, the run ends and offers the line that removes these files. The tool does not remove them itself, and running the old tests would tell something wrong about the project.
 
-**Names and labels.** Each given name and each given label has to belong to a test of the list; one that does not is named, a name with those that are similar, a label with all that there are. Then a test counts as chosen when it has one of the names and one of the labels, as far as they are given; when none does, the message says that they do not fit together.
+This is looked at before the build, with status 2, and again after it, with status 1 and before CTest is asked, because a build step can configure the project once more.
+
+**Names and labels.** Each given name and each given label has to belong to a test of the list; one that does not is named, a name with those that are similar, a label with those that there are, at most ten of each. Then a test counts as chosen when it has one of the names and one of the labels, as far as they are given; when none does, the message says that they do not fit together. The messages name the build type, because CTest leaves out the tests of another one (`CONFIGURATIONS`).
 
 ### 3. The run of CTest
 
@@ -103,15 +106,16 @@ Last lines, each behind `devflow4qt: `:
 no chosen test has passed in build/dev (Debug) …: 1 skipped; …
 ```
 
-The offered command after a failure has the failed names in the place of all names and labels of this run, because a failed fixture can be without the label. The names come from the list, where a tab is still a tab. After more than ten failed tests, and when a name has a sign that cannot stand in one line, it is the command of this run. When `BUILD_TESTING` has a value that CMake takes for off, each `-D` for it, also `-DBUILD_TESTING:BOOL=OFF`, gives way to one
+The offered command after a failure has the failed names in the place of all names and labels of this run, because a failed fixture can be without the label. The names come from the list, where a tab is still a tab. After more than ten failed tests, when a name has a sign that cannot stand in one line, and when CTest would call the names too big, it is the command of this run. A line that does not fit in one line is never offered. When `BUILD_TESTING` has a value that CMake takes for off, each `-D` for it, also `-DBUILD_TESTING:BOOL=OFF`, gives way to one
 `-DBUILD_TESTING=ON`.
 
 ### 5. Output in a pipe
 
-Only when standard output is no terminal and there is no `--verbose`, `run()` reads the output of the program through a pipe and asks a function for each line whether it is printed. In all other cases the program writes itself, as before.
+Only when standard output is no terminal and there is no `--verbose`, `run()` reads the output of the program through a pipe and asks a function for each line whether it is printed. In all other cases the program writes itself, as before. The tool gives its own streams a buffer when Python has none (`python -u`), because a write into a raw stream can take only a part.
 
 - The function sees a text, read as the answers of programs are, but what is printed are the bytes that have come. A line ends only at `\n`; a last one without an end counts too. All lines of one read are written at once.
 - `run()` reads until the keeper has ended, and then only what is in the pipe at this moment: a program in a session of its own can hold the pipe open and go on writing. `ask()` below the keeper does the same.
+- Then it looks at how the keeper has ended without collecting it, ends what is left of the session when the lines could not be shown, the keeper was killed or a signal has asked to stop, and only then collects it, so that its number cannot belong to another session meanwhile. A signal after this look concerns a program that has succeeded: what that has left behind stays. Python 3.12 on macOS cannot look without collecting; there the keeper is collected first.
 - After a request to stop, the pipe of the keeper closes as before, and `run()` reads on, so that CTest cannot hang while writing.
 - After a request to stop, an output whose reader has gone leads to nothing, and the other one stays: Ctrl-C in `devflow4qt test | tee log` ends `tee` too, and the last line still comes.
 - When writing fails, because the reader has gone or the disk is full, `run()` closes the pipe of the keeper too, reads on without printing, waits for the keeper, and raises only then. Nothing is running any more when it returns.
@@ -120,8 +124,8 @@ Only when standard output is no terminal and there is no `--verbose`, `run()` re
 
 | Line | Left out when |
 |---|---|
-| `    Start  7: NAME` | the test 7 has this name and has not started yet |
-| ` 12/100 Test  #7: NAME ....   Passed    0.01 sec` | the test 7 has this name, has started and not ended, 12 is the number after that of the last result, and 100 is the total |
+| `    Start  7: NAME` | the test 7 has this name and has not started yet, and fewer tests have ended or are running than the total, once it is known |
+| ` 12/100 Test  #7: NAME ....   Passed    0.01 sec` | the test 7 has this name, has started and not ended, 12 is the number after that of the last result and not above the total, and 100 is the total |
 
 The total is that of the first result, `1/100`: the output of a test comes only after its own result, so this line is from CTest. It can be the result of any kind, also of a test that is switched off. The line of a test that has not passed is always printed, and ends this test too. A test that has started and not ended is running. After a stop, `Stopped` carries these names as a text to
 the last line; `stop_by_signals()` passes it on.
@@ -133,7 +137,7 @@ They are those of the command that builds, with the values that `process.Command
 - `QT_QPA_PLATFORM=offscreen` when `DISPLAY`, `WAYLAND_DISPLAY` and `QT_QPA_PLATFORM` are empty or missing after the preset. The command that builds gets it too.
 - `UBSAN_OPTIONS=halt_on_error=1:` followed by the value of the preset, or else of the caller. The later option wins (tried by a reviewer). It is added when a target is compiled with a sanitizer that this variable belongs to, after all `-fsanitize=` and `-fno-sanitize=` in their order, as the file API of CMake says: `undefined`, or one of its checks such as `signed-integer-overflow`. These are all but the other known ones (`address`, `leak`, `thread`, `memory` and their like).
 
-A notice after the run names the first test that has passed and switches this off, and how many there are; so fixtures count, and tests that did not run do not. For each of them, its `ENVIRONMENT` and then its `ENVIRONMENT_MODIFICATION` are applied to the value of the run, in their order; `reset:` leads back to the value after `ENVIRONMENT`. The notice comes when `halt_on_error` was on before and
+A notice after the run names the first test that has passed and switches this off, and how many there are; so fixtures count, and tests that did not run do not. The report does not tell tests of one name apart, so such a name counts only when each of them switches it off. For each of them, its `ENVIRONMENT` and then its `ENVIRONMENT_MODIFICATION` are applied to the value of the run, in their order; `reset:` leads back to the value after `ENVIRONMENT`. The notice comes when `halt_on_error` was on before and
 is not afterwards.
 
 ### 7. Arguments
@@ -149,7 +153,7 @@ It takes the same way and asks CTest nothing. `after_building()` prints the comm
 - the build type for `-C`, when nothing names one. A `-D` does, then the preset, then the cache of a folder that keeps its settings, also by having none, and only in another folder the build of the tool;
 - whether the tests get `UBSAN_OPTIONS`. That is certain only for a new folder of `asan`, and for a folder that was configured with the file API when the run has no `-D`. A new folder of `asan` whose project has no C or C++, or replaces the flags, does not get them in the real run after all: there the variable has no reader and changes nothing.
 
-When CMake is not installed yet and a preset is named, the folder is unknown, as for `build`. Then the notice with the commands of a real run gets the one of CTest too, and nothing is printed that could be pasted. The texts of `foretell.py` say "the command that builds" instead of "the last command".
+When CMake is not installed yet and a preset is named, its folder and its variables are unknown, as for `build`. Then the notice with the commands of a real run gets the one of CTest too, and nothing is printed that could be pasted. The texts of `foretell.py` say "the command that builds" instead of "the last command".
 
 ## Tests
 
@@ -166,4 +170,5 @@ When CMake is not installed yet and a preset is named, the folder is unknown, as
 - **A program that outlives CTest and writes to its output** gets a closed pipe. Tests are not concerned, because CTest gives them pipes of its own; a program that a file of `TEST_INCLUDE_FILES` leaves behind could be.
 - **The order of the two streams.** The output of CTest goes through the tool, its errors do not. In one file with `2>&1`, an error can stand a few lines too early.
 - **Other tests in the run than in the list**, because an included file says something else each time. Only a chosen test without a result is noticed.
-- **An answer that was asked before the build** counts afterwards as long as no test file has changed since. A build step that changes how tests are found, and no test file, is not noticed.
+- **An answer that was asked before the build** counts afterwards as long as no test file has changed since. A build step that changes how tests are found, and no test file, is not noticed. The same holds for one that configures the project again, switches off tests of the first configuring and leaves their list.
+- **A dry run after a change of the project.** It takes the last configuring for true, so it can be wrong about `UBSAN_OPTIONS` when the flags of a target have changed since.

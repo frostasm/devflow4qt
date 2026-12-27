@@ -76,7 +76,7 @@ line SHALL say what helps.
 - **THEN** nothing is configured, the exit status is 2, and the last line names both versions and `uv.lock`
 
 ### Requirement: No such test
-When a given name or label belongs to no test, or no test fits all that was given, the tool SHALL start no test and name what does not fit, with similar names or the labels that there are. It
+When a given name or label belongs to no test, or no test fits all that was given, the tool SHALL start no test and name the build type and what does not fit, with similar names or the labels that there are, at most ten of each. It
 SHALL end with 2 before the build when it can see that configuring alone has decided which tests there are. When it is not certain, it SHALL build first and then end with 1. What an earlier
 run has left SHALL NOT count.
 
@@ -103,7 +103,7 @@ run has left SHALL NOT count.
 
 ### Requirement: Project without tests
 When there is no test at all, the tool SHALL say so and not end with 0, because somebody who asks for tests would take this for success. The exit status follows the rule of "No such test".
-The last line SHALL name `enable_testing()` in the `CMakeLists.txt` of the project folder, and say that an option of the project can switch its tests off. When `BUILD_TESTING` is off in
+The last line SHALL name the build type and `enable_testing()` in the `CMakeLists.txt` of the project folder, and say that an option of the project can switch its tests off. When `BUILD_TESTING` is off in
 the build folder, it SHALL have the command that switches it on, for a project that uses it.
 
 #### Scenario: No test
@@ -115,13 +115,17 @@ the build folder, it SHALL have the command that switches it on, for a project t
 - **THEN** no test runs, the exit status is 2, and the command of the last line runs the tests
 
 ### Requirement: Tests of an earlier run
-When testing is switched off for a folder of the project, CMake leaves the list of its tests in the build folder, and CTest goes on running them. When the tool finds such lists in folders below the build folder, it SHALL
-neither build nor start a test, end with 2, name the first folder, and offer the line that removes these files.
+When testing is switched off for a folder of the project, CMake leaves the list of its tests in the build folder, and CTest goes on running them. When the tool finds such lists beside that of the build folder, it SHALL
+start no test, name the first folder, and offer the line that removes these files. It SHALL end with 2 before the build, or with 1 when only the build has brought them back.
 
 #### Scenario: Folder that has switched its tests off
 - **WHEN** a folder of a project calls `enable_testing()` for its own tests only with the option `CHILD_TESTS`, the project has other tests, `devflow4qt test` has passed, and `devflow4qt test -DCHILD_TESTS=OFF` runs
 - **THEN** nothing is built, no test runs, and the exit status is 2
 - **AND** after the line of the message was pasted, the same command runs the other tests and none of this folder
+
+#### Scenario: Folder that comes back during the build
+- **WHEN** a folder of the project has had tests and is left out now, a build step configures the project again with this folder and without its tests, and `devflow4qt test` runs
+- **THEN** no test runs, the exit status is 1, and the last line has the line that removes the old list
 
 ### Requirement: Result of the tests
 The exit status SHALL be 0 only when at least one chosen test has passed, none has failed, and CTest has a result for each and reports no error; otherwise 1. A test fails too when it crashes,
@@ -145,8 +149,8 @@ type and the Qt, or say that CTest itself has failed.
 - **THEN** the exit status is 1, the message of CTest is shown, and the last line says that CTest failed
 
 ### Requirement: Failed tests again
-After a failure the last line SHALL have the command that builds the project and runs the tests with the failed names again. When more than ten have failed, it SHALL have the command of this run
-instead and no list of names. When CTest has not found the programs of tests, the last line SHALL name the first one and the number of the others, and what to check: the command of the
+After a failure the last line SHALL have the command that builds the project and runs the tests with the failed names again. When more than ten have failed, or their names are too long for CTest, it SHALL have the command of
+this run instead and no list of names. When CTest has not found the programs of tests, the last line SHALL name the first one and the number of the others, and what to check: the command of the
 test, and whether the default target builds the program.
 
 #### Scenario: Two failures
@@ -181,7 +185,7 @@ stay, because it is from a test.
 ### Requirement: Findings of the sanitizers
 When a target of the build is compiled with the sanitizer for undefined behavior, as in `asan`, the tool SHALL let the tests end with an error at the first finding, which would only be a message
 in a test that passes. The options in the `UBSAN_OPTIONS` that the build gets SHALL stay and win. When tests change this variable themselves, so that they go on after a finding, one notice SHALL
-name the first of them and their number.
+name the first of them and their number; of tests with one name only when all of them do.
 
 #### Scenario: Undefined behavior
 - **WHEN** a test lets a signed number overflow and would pass otherwise, and `devflow4qt test --preset asan` runs, also with `UBSAN_OPTIONS=print_stacktrace=1`

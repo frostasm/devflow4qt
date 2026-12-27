@@ -671,8 +671,7 @@ def test_the_rules_of_test(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    for name in ("WAYLAND_DISPLAY", "UBSAN_OPTIONS"):
-        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     setting = Setting(tmp_path, row)
     (tmp_path / "work").mkdir()
     if row["PRESET"] == "mine":

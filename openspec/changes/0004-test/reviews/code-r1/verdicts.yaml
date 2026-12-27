@@ -1,0 +1,32 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "fix: keep the end of a program and its output complete"
+  - "fix: never run the tests of an earlier configuring"
+note: >-
+  Each finding that was taken over began with a test that failed for its reason. The two reports have 28 findings; three pairs are the same, and one is a part of another.
+findings: 28
+taken_over: all others
+same:
+  - [claude-opus-5-6 1, gpt-6.3-astra I7]
+  - [claude-opus-5-6 3, gpt-6.3-astra M3]
+  - [claude-opus-5-6 10, gpt-6.3-astra M5 in part]
+  - [claude-opus-5-6 5 in part, gpt-6.3-astra M6 in part]
+rejected:
+  - finding: claude-opus-5-6 1 and gpt-6.3-astra I7, in part
+    reason: >-
+      The help was wrong and is corrected. There is no notice for a test whose program is outside of the default target: the file API of CMake does not say which targets are left out of it (tried with 3.21.4, 3.28.3 and 4.4.5).
+  - finding: claude-opus-5-6 7
+    reason: >-
+      A dry run tells what a real run would do with the project as it was configured last. To look for changed files would be a second build system. The design names it as a risk now.
+  - finding: gpt-6.3-astra C1, in part
+    reason: >-
+      Not covered: a build step that configures the project a second time, switches all tests off with it, and leaves the test file of the build folder as it is. Nothing in the folder tells this case from a build that has not configured again. The design names it as a risk now.
+  - finding: gpt-6.3-astra I8, in part
+    reason: >-
+      A name with a tab or a newline is still not offered. The message says what to do, and a line of the shell with `$'\n'` in it would not be read by anybody.
+  - finding: gpt-6.3-astra M6, in part
+    reason: >-
+      The help is long already. An old CMake and a name that nobody has looked for are told at the moment when they matter, and `docs/project-interface.md` tells of the comment in the test files.
+  - finding: gpt-6.3-astra, additional observations
+    reason: >-
+      Two registered names that are the same but for a tab, a build type that looks like an option, and a second look at the model of CMake, for which nobody has seen a cost.

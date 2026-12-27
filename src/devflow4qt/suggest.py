@@ -85,6 +85,19 @@ def suggest(arguments: Arguments) -> str:
     return shlex.join([*words, *arguments.names])
 
 
+def offered(line: str) -> str:
+    """Return a command line for the end of a message, unless it does not fit in one line.
+
+    Args:
+        line: The line, such as that of `suggest()`.
+
+    Returns:
+        The line behind a colon; empty when a sign of it, such as a newline, cannot stand
+        in the line of a message.
+    """
+    return f": {line}" if line.isprintable() else ""
+
+
 def remove_and(chosen: Build, arguments: Arguments) -> str | None:
     """Return the line that removes a build folder and then runs the tool.
 

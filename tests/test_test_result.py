@@ -1,6 +1,7 @@
 """How `devflow4qt test` ends: its status, its last line and the command in it."""
 
 import re
+import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
@@ -8,6 +9,7 @@ from typing import Final
 import pytest
 
 from devflow4qt import ctest
+from devflow4qt.programs import Program
 from devflow4qt.testing_result import chosen_passed
 from tests.support import (
     NOTED_TESTS,
@@ -346,6 +348,38 @@ add_test(NAME answer COMMAND check)
     )
 
 
+def test_an_old_program_outside_of_the_default_target(
+    tool: Tool, programs: dict[str, Program], tmp_path: Path
+) -> None:
+    """Nobody builds it again, so the help must not say that no old program is tested."""
+    body = """\
+enable_testing()
+add_executable(check EXCLUDE_FROM_ALL check.c)
+add_test(NAME answer COMMAND check)
+"""
+    source = "int main(void) { return 0; }\n"
+    project = write_project(
+        tmp_path / "demo", body, languages="C", files={"check.c": source}
+    )
+    assert tool("test", cwd=project).status == 1  # the program is not there yet
+    subprocess.run(
+        [programs["cmake"].path, "--build", "build/dev", "--target", "check"],
+        cwd=project,
+        capture_output=True,
+        check=True,
+    )
+    (project / "check.c").write_text(source.replace("0", "1"), encoding="utf-8")
+    assert end(tool("test", cwd=project)) == (0, f"{MARK}1 test passed {IN_DEV}")
+    said = " ".join(tool("test", "--help", cwd=project).out.split())
+    assert (
+        "It configures the project and builds its default target first, in every run"
+    ) in said
+    assert (
+        "A test of a program outside of this target (EXCLUDE_FROM_ALL), or of an "
+        "installation, runs what is there, which can be old."
+    ) in said
+
+
 # Names in the offered command.
 
 
@@ -367,6 +401,23 @@ ends(eleventh 1)
         1,
         f"{MARK}11 tests failed {IN_DEV}; "
         "correct them and run the command again: devflow4qt test",
+    )
+
+
+@pytest.mark.parametrize(("length", "offered"), [(6665, True), (6666, False)])
+def test_the_offered_names_are_not_too_many_for_ctest(
+    length: int, offered: bool, tool: Tool, tmp_path: Path
+) -> None:
+    """A dot costs 9 of the 60 000 that CTest takes in one expression."""
+    name = "." * length
+    body = f"enable_testing()\nadd_test(NAME {name} COMMAND false)\n"
+    project = write_project(tmp_path / "demo", body)
+    again = f"it again: devflow4qt test {name}"
+    if not offered:
+        again = "the command again: devflow4qt test"
+    assert end(tool("test", cwd=project)) == (
+        1,
+        f"{MARK}1 test failed {IN_DEV}; correct it and run {again}",
     )
 
 

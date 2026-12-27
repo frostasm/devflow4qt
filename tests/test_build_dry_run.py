@@ -782,7 +782,8 @@ def which_folder(
     changed = f"env CMAKE_GENERATOR=Ninja CMAKE_PROGRAM_PATH={ninja} {variables}"
     return (
         f"{ONLY}whether the project has a preset {name!r} for this computer, and its "
-        "folder, because CMake is not installed yet; with this folder in the place of "
+        "folder and variables, because CMake is not installed yet; with this folder "
+        "in the place of "
         f"FOLDER, a real run then starts: {changed}{cmake} --preset {name} -B FOLDER"
         f"{options} && {cmake} --build FOLDER{jobs}"
     )
