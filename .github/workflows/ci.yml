@@ -22,8 +22,11 @@ jobs:
             run: >-
               uv run --locked betterleaks git . --include=merges,commit-messages
               --redact --no-allow-signatures --no-color
+          # The tool brings its own CMake and Ninja, so no test may need those of the computer.
           - group: full check
-            run: ./scripts/check
+            run: |
+              sudo rm -f /usr/bin/{cmake,ninja} /usr/local/bin/{cmake,ninja}
+              ./scripts/check
           # Two hooks would pass without a check: here is nothing staged and no private list.
           - group: hooks on all files
             run: SKIP=secrets,private-text uv run --locked prek run --all-files

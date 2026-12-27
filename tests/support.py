@@ -141,11 +141,16 @@ def plain_cmake(
     env: Mapping[str, str] = {},
     folder: str = "build/dev",
 ) -> subprocess.CompletedProcess[str]:
-    """Configure a build folder as a developer does without the tool."""
+    """Configure a build folder as a developer does without the tool.
+
+    The developer has a Ninja too, when this computer has none that of the tool.
+    """
+    env = {**os.environ, **env}
+    path = f"{env['PATH']}{os.pathsep}{programs['ninja'].path.parent}"
     return subprocess.run(
         [programs["cmake"].path, "-B", folder, *options],
         cwd=project,
-        env={**os.environ, **env},
+        env={**env, "PATH": path},
         capture_output=True,
         text=True,
         check=False,

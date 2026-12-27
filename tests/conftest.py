@@ -23,33 +23,42 @@ _OF_THE_TEST: Final = re.compile(r"CMAKE_.*|Qt.*|QT.*|CC|CXX|.*FLAGS|XDG_\w+_HOM
 
 
 @pytest.fixture(scope="session")
-def uv_cache() -> str:
-    """The real cache of uv, so that no test loads the same package again."""
-    return (
-        os.environ.get("UV_CACHE_DIR")
-        or subprocess.run(
-            [os.environ.get("UV", "uv"), "cache", "dir"],
+def folders_of_uv() -> dict[str, str]:
+    """The variables that lead uv to its real cache and Pythons, whatever HOME is.
+
+    So no test loads the same package again, or needs a Python of the system.
+    """
+    commands = {"UV_CACHE_DIR": "cache", "UV_PYTHON_INSTALL_DIR": "python"}
+    return {
+        variable: subprocess.run(
+            [os.environ.get("UV", "uv"), command, "dir"],
             capture_output=True,
             text=True,
             check=True,
         ).stdout.strip()
-    )
+        for variable, command in commands.items()
+    }
 
 
 @pytest.fixture
-def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uv_cache: str) -> Path:
+def home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folders_of_uv: dict[str, str]
+) -> Path:
     """An empty HOME, without the variables of the caller that would change a result."""
     folder = tmp_path / "home"
     folder.mkdir()
     for name in [name for name in os.environ if _OF_THE_TEST.fullmatch(name)]:
         monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(folder))
-    monkeypatch.setenv("UV_CACHE_DIR", uv_cache)
+    for name, value in folders_of_uv.items():
+        monkeypatch.setenv(name, value)
     return folder
 
 
 @pytest.fixture(scope="session")
-def programs_home(tmp_path_factory: pytest.TempPathFactory, uv_cache: str) -> Path:
+def programs_home(
+    tmp_path_factory: pytest.TempPathFactory, folders_of_uv: dict[str, str]
+) -> Path:
     """A XDG_DATA_HOME in which the tool has installed CMake and Ninja, once."""
     root = tmp_path_factory.getbasetemp()
     if "PYTEST_XDIST_WORKER" in os.environ:
@@ -62,7 +71,8 @@ def programs_home(tmp_path_factory: pytest.TempPathFactory, uv_cache: str) -> Pa
     ):
         fcntl.flock(lock, fcntl.LOCK_EX)
         patch.setenv("XDG_DATA_HOME", str(folder))
-        patch.setenv("UV_CACHE_DIR", uv_cache)
+        for name, value in folders_of_uv.items():
+            patch.setenv(name, value)
         find_programs(PROGRAMS, folder, Output())
     return folder
 
