@@ -44,6 +44,55 @@ with open("open", "w") as file:
     file.write(f"{there} {status}")
 """
 
+# Keeps its standard output, lets everything write that writes before a program, and then
+# a program. The last step runs when the system has refused the program.
+KEPT = """
+import subprocess
+import sys
+
+from devflow4qt.output import Output, keep_output, open_streams, output_of_caller, write
+
+open_streams()
+keep_output()
+Output().last("told")
+write(sys.stdout, b"line\\n")
+subprocess.call(["sh", "-c", "echo step && echo err >&2"])
+with output_of_caller():
+    subprocess.call(["echo", "program"])
+Output().last("refused")
+subprocess.call(["echo", "after"])
+"""
+# Is ready to start a program, and ends as `cli.main()` when a line cannot be written.
+UNWRITABLE = """
+import contextlib
+import sys
+
+from devflow4qt.output import Output, Stopped, ToolError, keep_output, open_streams, write
+
+open_streams()
+keep_output()
+try:
+    LINE
+    status = 0
+except Stopped as stopped:
+    last, status = f"stopped by {stopped.signal.name}", 3
+except ToolError as error:
+    last, status = str(error), 4
+with contextlib.suppress(Stopped, ToolError):
+    Output().last(last)
+raise SystemExit(status)
+"""
+# A line for the script above: only the three standard streams can be open meanwhile.
+TOO_MANY_FILES = """
+    import resource
+    allowed, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (3, most))
+    try:
+        keep_output()
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (allowed, most))
+"""
+
 
 @pytest.fixture(autouse=True)
 def no_limit() -> Iterator[None]:
@@ -138,6 +187,28 @@ def test_short_output(
     assert Output(verbose=verbose).short is short
     stream.close()
     os.close(reader)
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(
+    ("open_errors", "open_other", "short"),
+    [(pipe, terminal, True), (terminal, pipe, False)],
+)
+def test_short_output_when_standard_output_is_that_of_a_program(
+    open_errors: Callable[[], tuple[int, TextIO]],
+    open_other: Callable[[], tuple[int, TextIO]],
+    short: bool,
+    dry_run: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ends = {"stderr": open_errors(), "stdout": open_other()}
+    for name, (_, stream) in ends.items():
+        monkeypatch.setattr(sys, name, stream)
+    assert Output(dry_run=dry_run, starts_program=True).short is short
+    assert Output(verbose=True, dry_run=dry_run, starts_program=True).short is False
+    for reader, stream in ends.values():
+        stream.close()
+        os.close(reader)
 
 
 @pytest.mark.parametrize("how", [signal.SIG_BLOCK, signal.SIG_UNBLOCK])
@@ -284,6 +355,90 @@ Output(dry_run=True).command("output \\udcff \\xfc")
     assert (result.stdout, result.stderr) == (
         b"output \xff \\xfc\n",
         b"errors \xff \\xfc\n",
+    )
+
+
+@pytest.mark.parametrize("options", [(), ("-u",)], ids=["buffered", "unbuffered"])
+@pytest.mark.parametrize(
+    ("closed", "out", "err"),
+    [
+        (
+            "",
+            "program\n",
+            "devflow4qt: told\nline\nstep\nerr\ndevflow4qt: refused\nafter\n",
+        ),
+        (
+            ">&-",
+            "",
+            "devflow4qt: told\nline\nstep\nerr\ndevflow4qt: refused\nafter\n",
+        ),
+        ("2>&-", "program\n", ""),
+    ],
+    ids=["open", "no output", "no errors"],
+)
+def test_standard_output_is_kept_for_a_program(
+    closed: str, out: str, err: str, options: tuple[str, ...]
+) -> None:
+    result = subprocess.run(
+        ["sh", "-c", f'exec "$0" "$@" {closed}', sys.executable, *options, "-c", KEPT],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=LIMIT_S,
+        check=True,
+    )
+    assert (result.stdout, result.stderr) == (out, err)
+
+
+def full_disk() -> int:
+    """Return a file that takes nothing."""
+    return os.open("/dev/full", os.O_WRONLY)
+
+
+def unread_pipe() -> int:
+    """Return the end of a pipe whose reader has gone."""
+    reader, writer = os.pipe()
+    os.close(reader)
+    return writer
+
+
+@pytest.mark.parametrize("options", [(), ("-u",)], ids=["buffered", "unbuffered"])
+@pytest.mark.parametrize(
+    "line", ['Output().last("told")', 'write(sys.stdout, b"line")'], ids=["own", "step"]
+)
+@pytest.mark.parametrize(
+    ("open_errors", "status"), [(full_disk, 4), (unread_pipe, 3)], ids=["full", "gone"]
+)
+def test_errors_that_cannot_be_written_do_not_get_into_the_kept_output(
+    open_errors: Callable[[], int], status: int, line: str, options: tuple[str, ...]
+) -> None:
+    """The data of the user stay clean, also when the interpreter ends."""
+    errors = open_errors()
+    result = subprocess.run(
+        [sys.executable, *options, "-c", UNWRITABLE.replace("LINE", line)],
+        stdout=subprocess.PIPE,
+        stderr=errors,
+        timeout=LIMIT_S,
+        check=False,
+    )
+    os.close(errors)
+    assert (result.returncode, result.stdout) == (status, b"")
+
+
+def test_too_many_open_files_to_keep_standard_output() -> None:
+    script = UNWRITABLE.replace("keep_output()\n", "").replace("LINE", TOO_MANY_FILES)
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=LIMIT_S,
+        check=False,
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (
+        4,
+        "",
+        "devflow4qt: cannot keep standard output for the program: Too many open files; "
+        "allow more of them with ulimit -n, or close other programs\n",
     )
 
 

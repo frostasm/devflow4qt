@@ -4,17 +4,17 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 1. What is there to build on
 
-- [ ] 1.1 `Model.programs` in `cmake.py`, also for a target without a file
-- [ ] 1.2 `Steps.targets()` in `build.make()`, and the targets in `build_command()` before the options for Ninja; the commands of `build` and `test` stay as they are
-- [ ] 1.3 One place for similar names and for lists of at most ten
-- [ ] 1.4 `scripts/check_scenarios.py --change` with requirements that a change replaces
+- [x] 1.1 `Model.programs` in `cmake.py`, also for a target without a file
+- [x] 1.2 `Steps.targets()` in `build.make()`, and the targets in `build_command()` before the options for Ninja; the commands of `build` and `test` stay as they are
+- [x] 1.3 One place for similar names and for lists of at most ten
+- [x] 1.4 `scripts/check_scenarios.py --change` with requirements that a change replaces
 
 ## 2. The process becomes the program
 
-- [ ] 2.1 A fixture that runs the tool as a process of its own, a program in C that tells how it was started, and coverage up to `execve()`
-- [ ] 2.2 Standard output that is kept for the program, with a full disk and a reader that has gone, and `Output.short`
-- [ ] 2.3 `process.become()`: signals, mask, streams, variables, open files, and everything back after each failure
-- [ ] 2.4 Planted faults in 2.2 and 2.3, in a container
+- [x] 2.1 A fixture that runs the tool as a process of its own, a program in C that tells how it was started, and coverage up to `execve()`
+- [x] 2.2 Standard output that is kept for the program, with a full disk and a reader that has gone, and `Output.short`
+- [x] 2.3 `process.become()`: signals, mask, streams, variables, open files, and everything back after each failure
+- [x] 2.4 Planted faults in 2.2 and 2.3, in a container
 
 ## 3. The command
 

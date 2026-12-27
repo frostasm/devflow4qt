@@ -61,10 +61,10 @@ A dry run keeps nothing: its lines go to standard output, as for every command.
 
 `become(args, line, output)` in `process.py` is called from `after_building()`, so still behind the lock. It does this, in this order (tried with a small copy, in a terminal, a pipe, under `nohup` and with signals at each place):
 
-1. Prepare all that can fail in Python: the bytes of the arguments and the variables. Print the line, and write out what the streams still hold: it would be lost.
-2. Keep the mask of the signals, and block `SIGINT`, `SIGTERM` and `SIGHUP`.
-3. Give these signals their default, unless the caller ignores them, as `nohup` does with `SIGHUP`. `SIGPIPE` and `SIGXFSZ`, which Python ignores, get theirs too, and `SIGCHLD` what the caller had: `stop_by_signals()` keeps it. When one of the first three has come before, raise `Stopped` as everywhere.
-4. Give standard output its place back, and set the kept mask again, exactly as the caller had it. A signal that has come since 2 ends the process now, before the program starts.
+1. Prepare all that can fail in Python: the bytes of the arguments and the variables. Write out what the streams still hold, which would be lost, and then print the line, so that it is the last one.
+2. Give standard output its place back.
+3. Keep the mask of the signals, and block `SIGINT`, `SIGTERM` and `SIGHUP`. Give these signals their default, unless the caller ignores them, as `nohup` does with `SIGHUP`. `SIGPIPE` and `SIGXFSZ`, which Python ignores, get theirs too, and `SIGCHLD` what the caller had: `stop_by_signals()` keeps it. When one of the first three has come before, raise `Stopped` as everywhere.
+4. Set the kept mask again, exactly as the caller had it. A signal that has come since 3 ends the process now, before the program starts.
 5. `os.execve()` with the path as it is printed, the arguments, and the variables that the tool has got.
 
 However it ends without the program, by a refusal, by `Stopped` or by another failure, it first puts back what it has changed: the handlers of the tool, the signals that Python ignores, the mask and the way of standard output. Only then something is printed, or a reader that has gone would end the tool by `SIGPIPE`.
@@ -73,6 +73,7 @@ However it ends without the program, by a refusal, by `Stopped` or by another fa
 - The lock and all pipes of the tool close by themselves, because Python opens them so. Files that the shell has opened for the program stay open, as in `app <(sort a.txt)`.
 - The variables come from `/proc/self/environ`, because Python sets `LC_CTYPE` itself where there is no locale (tried), and the program would get it. An entry without a name or without `=` is left out, because `execve()` refuses it, and of two with the same name the first counts, as in Python. Without this file they are
   those of `os.environ`.
+- A standard stream that the caller has closed leads to `/dev/null` in the program too, as in the tool. Without the tool it would be closed, and the first file that the program opens would get its number.
 - When the system refuses the file, a `ToolError` names it and the reason, as for every program that cannot be started, and the run ends with 1.
 
 Rejected: a child that the tool waits for. It would have to pass on signals, the terminal and stops with Ctrl-Z, and to turn a crash into a status. Nothing is gained but the duration.

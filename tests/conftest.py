@@ -5,7 +5,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Mapping
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Final, cast
@@ -15,6 +15,7 @@ import pytest
 from devflow4qt.cli import main
 from devflow4qt.output import COMMAND, Output
 from devflow4qt.programs import Program, find_programs
+from tests.processes import LIMIT_S
 from tests.support import Result
 
 PROGRAMS: Final = ("cmake", "ninja")
@@ -140,20 +141,66 @@ def start(
             *arguments: str,
             cwd: Path,
             env: Mapping[str, str] = {},
+            stdin: int = subprocess.DEVNULL,
             stdout: int | None = None,
             stderr: int | None = None,
+            pass_fds: Collection[int] = (),
         ) -> subprocess.Popen[bytes]:
             process = stack.enter_context(
                 subprocess.Popen(
                     [sys.executable, "-m", "devflow4qt", *arguments],
                     cwd=cwd,
                     env={**os.environ, "XDG_DATA_HOME": str(programs_home), **env},
-                    stdin=subprocess.DEVNULL,
+                    stdin=stdin,
                     stdout=stdout,
                     stderr=stderr,
+                    pass_fds=pass_fds,
                 )
             )
             stack.callback(process.kill)
             return process
 
         yield run
+
+
+@pytest.fixture
+def alone(start: Callable[..., subprocess.Popen[bytes]]) -> Callable[..., Result]:
+    """Run the tool as a process of its own, which can become a program.
+
+    As `alone("run", "--", "x", cwd=project, env={}, stdin=b"", pass_fds=())`. Its input
+    is a pipe with these bytes. The end by a signal gives the number of this signal as a
+    negative status.
+    """
+
+    def run(
+        *arguments: str,
+        cwd: Path,
+        env: Mapping[str, str] = {},
+        stdin: bytes = b"",
+        pass_fds: Collection[int] = (),
+    ) -> Result:
+        pipe = subprocess.PIPE
+        process = start(
+            *arguments,
+            cwd=cwd,
+            env=env,
+            stdin=pipe,
+            stdout=pipe,
+            stderr=pipe,
+            pass_fds=pass_fds,
+        )
+        texts = process.communicate(stdin, LIMIT_S)
+        return Result(
+            process.returncode, *(text.decode(errors="replace") for text in texts)
+        )
+
+    return run
+
+
+@pytest.fixture(scope="session")
+def tell_start(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A program that tells how it was started; `told_start()` reads what it says."""
+    program = tmp_path_factory.mktemp("tell_start") / "tell_start"
+    source = Path(__file__).with_name("data") / "tell_start.c"
+    subprocess.run(["cc", "-Wall", "-Werror", source, "-o", program], check=True)
+    return program

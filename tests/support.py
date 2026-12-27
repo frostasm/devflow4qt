@@ -119,6 +119,48 @@ class Result(NamedTuple):
         return self.err.splitlines()[-1]
 
 
+class Start(NamedTuple):
+    """How `tests/data/tell_start.c` was started. Bytes that are no text are escaped."""
+
+    process: int
+    arguments: list[str]  # with the program itself
+    variables: dict[str, str]
+    folder: str
+    files: dict[int, str]  # what each open file leads to, by its number
+    terminals: list[int]  # the numbers of the standard streams that are one
+    ignored: set[int]  # signals, as the other two
+    blocked: set[int]
+    caught: set[int]
+
+
+def told_start(text: str) -> Start:
+    """Read what `tests/data/tell_start.c` has printed."""
+
+    def read(letters: str) -> str:
+        return os.fsdecode(letters.encode("latin-1"))
+
+    told = json.loads(text)
+    state = dict(line.split(":\t", 1) for line in told["state"].splitlines())
+
+    def signals(name: str) -> set[int]:
+        mask = int(state[name], 16)
+        return {number for number in range(1, 65) if mask >> (number - 1) & 1}
+
+    return Start(
+        process=told["process"],
+        arguments=read(told["arguments"]).split("\0")[:-1],
+        variables=dict(
+            entry.split("=", 1) for entry in read(told["variables"]).split("\0")[:-1]
+        ),
+        folder=read(told["folder"]),
+        files={int(number): read(path) for number, path in told["files"].items()},
+        terminals=told["terminals"],
+        ignored=signals("SigIgn"),
+        blocked=signals("SigBlk"),
+        caught=signals("SigCgt"),
+    )
+
+
 def end(result: Result) -> tuple[int, str]:
     """Return the status and the last line of a run."""
     return result.status, result.last

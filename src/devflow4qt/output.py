@@ -18,7 +18,9 @@ from typing import Any, Final, TextIO
 COMMAND: Final = "devflow4qt"
 PATIENCE: Final = 1.0  # seconds
 _MARK: Final = f"{COMMAND}: "
-_LAST_STREAM: Final = 2  # the number of standard error
+# The numbers of the standard streams; standard error is the last one.
+_STDOUT: Final = 1
+_STDERR: Final = 2
 _KEEP_BYTES: Final = f"{COMMAND}-keep-bytes"  # an error handler of codecs
 
 
@@ -67,15 +69,19 @@ class Output:
     Attributes:
         verbose: Whether details are shown.
         dry_run: Whether the command lines are what the user has asked for.
+        starts_program: Whether the command starts a program of the project, to which
+            standard output belongs.
     """
 
     verbose: bool = False
     dry_run: bool = False
+    starts_program: bool = False
 
     @property
     def short(self) -> bool:
         """Whether programs should print little: nobody watches and no details."""
-        return not self.verbose and not sys.stdout.isatty()
+        watched = sys.stderr if self.starts_program else sys.stdout
+        return not self.verbose and not watched.isatty()
 
     def command(self, line: str) -> None:
         """Print a command line without a mark, so that it can be pasted."""
@@ -153,7 +159,7 @@ def open_streams() -> None:
     the number of one, and a program takes it for its output. All of them write the bytes
     of a path as they are, also when these are no text.
     """
-    while (null := os.open(os.devnull, os.O_RDWR)) <= _LAST_STREAM:
+    while (null := os.open(os.devnull, os.O_RDWR)) <= _STDERR:
         pass
     # Python gives None for a closed one. A module can have got its number meanwhile: with
     # OpenSSL it is often /dev/urandom.
@@ -161,8 +167,8 @@ def open_streams() -> None:
         if stream is None:
             os.dup2(null, number)
     os.close(null)
-    sys.stdout = _prepared(sys.stdout, 1)
-    sys.stderr = _prepared(sys.stderr, 2)
+    sys.stdout = _prepared(sys.stdout, _STDOUT)
+    sys.stderr = _prepared(sys.stderr, _STDERR)
 
 
 def _prepared(stream: TextIO | None, number: int) -> TextIO:
@@ -182,6 +188,45 @@ def _prepared(stream: TextIO | None, number: int) -> TextIO:
     if isinstance(stream, TextIOWrapper):
         stream.reconfigure(errors=_KEEP_BYTES)
     return stream
+
+
+class _Kept:
+    """The standard output of the caller, after `keep_output()`."""
+
+    number: int
+
+
+def keep_output() -> None:
+    """Keep the standard output of the caller for a program that starts later.
+
+    That of the tool and of the programs that it starts leads to standard error from now
+    on. The tool never gets it back, so nothing of the tool gets into the data of a user,
+    also when standard error cannot be written.
+
+    Raises:
+        ToolError: No more files can be open.
+    """
+    try:
+        _Kept.number = os.dup(_STDOUT)
+    except OSError as error:
+        raise ToolError(
+            f"cannot keep standard output for the program: {error.strerror}; "
+            "allow more of them with ulimit -n, or close other programs"
+        ) from error
+    os.dup2(_STDERR, _STDOUT)
+
+
+@contextmanager
+def output_of_caller() -> Generator[None]:
+    """Give standard output its place back, for a program that takes the place of the tool.
+
+    It has to be kept before. At the end it leads to standard error again.
+    """
+    os.dup2(_Kept.number, _STDOUT)
+    try:
+        yield
+    finally:
+        os.dup2(_STDERR, _STDOUT)
 
 
 class _StuckError(Exception):
