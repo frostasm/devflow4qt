@@ -30,6 +30,7 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 | `scripts/private_text.py` | text from private lists, for the commit hooks | [Private text](#private-text) |
 | `scripts/check_scenarios.py` | every scenario of the requirements has a test, a step of the full check | [Tests and coverage](#tests-and-coverage) |
 | `scripts/check_release_tag.py` | validates a release tag against the version | |
+| `scripts/qt_commands.py` | writes the keywords of the CMake commands of Qt for `format` | [Commands of Qt](#commands-of-qt) |
 
 ## Typical workflow
 
@@ -48,22 +49,28 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 
 - `src/devflow4qt/`: the typed package, its `__version__` and `py.typed`.
 - `src/devflow4qt/cli.py` and `__main__.py`: argparse command `devflow4qt`. `build.py` is the command
-  `build`; `testing.py` is `test` and `running.py` is `run`, which add their steps to those of `build.py`. The first
-  line of every other module says what it is for.
-- `src/devflow4qt/data/`: the versions of CMake and Ninja, and the files that CMake runs.
-- `tests/`: `test_build*.py`, `test_test*.py` and `test_run*.py` start a command and look at what it prints and
-  leaves; the others test one module, a script or the commit hooks. Helpers for more than one file are in `support.py` and `processes.py`.
+  `build`; `testing.py` is `test` and `running.py` is `run`, which add their steps to those of `build.py`;
+  `formatting.py` is `format`. The first line of every other module says what it is for.
+- `src/devflow4qt/data/`: the versions of the programs that the tool installs, the keywords of the commands of Qt, and the files
+  that CMake and the Python of gersemi run.
+- `tests/`: `test_build*.py`, `test_test*.py`, `test_run*.py`, `test_format.py`, `test_format_*.py` and
+  `test_formatting.py` start a command and look at what it prints and
+  leaves; the others test one module, a script or the commit hooks. Helpers for more than one file are in `support.py` and
+  `processes.py`, and the samples of `format` with their helpers in `samples_format.py`.
 - `tests/data/*.pict` and `*.tsv`: combinations that [PICT](https://github.com/microsoft/pict) has chosen. Each
   model says how to make its table anew. There are two kinds. `build.tsv`, `test.tsv` and `run.tsv` have the
   options of a command and the states of a project, and no result: every row has to keep the general rules of
   `tests/rules.py`, which hold for any command; a program that `run` starts is compared with the same program started
-  alone. `qt.tsv` has parameters that act on each other, here build folder, named Qt and project, and the expected
-  results in it are written by hand.
+  alone. `format.tsv` has the arguments of `format` and the states of its files and settings, with the rules of
+  `tests/format_rules.py`; what a formatter makes of a file is compared with this formatter started alone. `qt.tsv`
+  has parameters that act on each other, here build folder, named Qt and project, and the expected results in it are
+  written by hand.
 - `scripts/check.py`: the full check, also run by the executable wrapper `scripts/check`;
   `scripts/check_commit.py`: the checks of the commit hooks for texts, messages and secrets;
   `scripts/private_text.py`: the check of the commit hooks for text from private lists;
   `scripts/check_scenarios.py`: the comparison of the scenarios with the tests;
-  `scripts/check_release_tag.py`: release-tag validation.
+  `scripts/check_release_tag.py`: release-tag validation;
+  `scripts/qt_commands.py`: [the keywords of the commands of Qt](#commands-of-qt).
 - `pyproject.toml` and `uv.lock`: metadata, dependency pins and reproducible resolution.
 - `.pre-commit-config.yaml`: the hooks for commits and pushes.
 - `.github/workflows/ci.yml`: the CI on GitHub Actions.
@@ -153,7 +160,7 @@ Ubuntu 24.04 with Python 3.12, so a result comes as soon as the slowest group is
 | secrets in the history | betterleaks reads all commits, with merges and messages |
 | full check | `./scripts/check` |
 | hooks on all files | `prek run --all-files`, because a hook on a computer can be missing or skipped |
-| package | builds the package and starts the command from it, outside of the repository |
+| package | builds the package and starts the command from it, outside of the repository, also to format a small project |
 | real Qt | the tests with the mark `qt`, with the Qt 6.4 of Ubuntu 24.04 and Qt 6.8.3 of the official installer |
 
 The rules for commit messages and the private lists are checked only on the computer. A new group is one more entry in
@@ -358,6 +365,20 @@ when editing dependency configuration. To update a selected resolution, use
 
 Quality tools have exact pins: `uv lock --upgrade` leaves those versions unchanged.
 Upgrade a tool with `uv add --dev <tool>==<version>`, then run the full check.
+
+## Commands of Qt
+
+`format` gives gersemi the keywords of common CMake commands of Qt, which `src/devflow4qt/data/qt_commands.json` holds.
+`scripts/qt_commands.py` writes this file from installed Qts: CMake includes their files and calls each command, without a compiler. Run it
+when a command is added to the list in the script, or for the keywords of a newer Qt. Name all the Qts whose keywords have to count, the oldest
+first; the file says their versions:
+
+```sh
+uv run --locked scripts/qt_commands.py /usr ~/Qt/6.8.3/gcc_64 ~/Qt/6.10.1/gcc_64
+```
+
+What a command hands on to another function is not found this way: the script adds it by hand, with the reason. One of the tests with the mark
+`qt` compares the file with the Qts of `DEVFLOW4QT_TEST_QT`. `--help` names the other options, such as `--cmake`.
 
 ## Building
 

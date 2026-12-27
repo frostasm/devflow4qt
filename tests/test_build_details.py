@@ -60,10 +60,11 @@ def details(text: str) -> list[str]:
 
 
 def of_the_tool(programs: Mapping[str, Program]) -> list[str]:
-    """Return the details of the programs when the project names no version."""
+    """Return the details of the programs of a build of the tool's own versions."""
     return [
-        f"{name} {program.version} at {program.path} (the version of devflow4qt)"
-        for name, program in programs.items()
+        f"{name} {programs[name].version} at {programs[name].path} "
+        "(the version of devflow4qt)"
+        for name in ("cmake", "ninja")
     ]
 
 
@@ -320,7 +321,9 @@ def test_a_version_that_only_uv_can_choose(tool: Tool, tmp_path: Path) -> None:
     lock(project)
     env = {"XDG_DATA_HOME": str(tmp_path / "data")}
     dry = tool("build", "--dry-run", "--verbose", cwd=project, env=env)
-    assert details(dry.err)[2] == "ninja, not installed yet (the version of uv.lock)"
+    assert details(dry.err)[2] == (
+        "ninja, whose version is not known yet (uv.lock fixes it)"
+    )
 
 
 @pytest.mark.scenario("cli", "Secret in the environment")

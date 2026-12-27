@@ -57,8 +57,8 @@ def tell_unknown_preset(name: str, commands: Sequence[Command], output: Output) 
     """
     output.unknown(
         f"whether the project has a preset {name!r} for this computer, and its folder "
-        "and variables, because CMake is not installed yet; with this folder in the "
-        "place of "
+        "and variables, because this dry run has no CMake to ask; with this folder in "
+        "the place of "
         f"{UNKNOWN_FOLDER}, a real run then starts: "
         f"{' && '.join(command.text() for command in commands)}"
     )
@@ -96,8 +96,8 @@ def presets_in_files(
     if has_includes:
         output.unknown(
             f"whether an included file has a preset {name!r} for this computer, which "
-            "would count instead of the build that the tool defines, because CMake is "
-            "not installed yet"
+            "would count instead of the build that the tool defines, because this "
+            "dry run has no CMake to ask"
         )
         return []
     return [f'"{known}"' for known in names]

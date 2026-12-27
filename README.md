@@ -20,7 +20,7 @@ for it but a `CMakeLists.txt` that asks for Qt 6; what else the tool uses when i
 | `hook` | what the commit hooks start |
 
 It does not replace CMake. Plain CMake, CTest and an editor stay a full way to work, in the same
-folders and with the presets of the project, and the tool prints the commands that it starts. Every developer
+folders and with the presets of the project, and the tool prints the commands with which it builds. Every developer
 decides whether to use it. What else the tool wants to be, and what not, is in [docs/goal.md](docs/goal.md).
 
 ### Which Qt a project gets
@@ -38,7 +38,7 @@ for that. A Qt on the computer that fits is used as it is. Otherwise
 
 ## Status
 
-In preparation: nothing is released yet. `build`, `test` and `run` work on Linux, the other commands are still to come.
+In preparation: nothing is released yet. `build`, `test`, `run` and `format` work on Linux, the other commands are still to come.
 
 ## Build a project
 
@@ -99,6 +99,29 @@ options, and then runs the tests that the project registers for CTest:
 - With several programs, name one by its CMake target. The tool lists them when you do not.
 
 `devflow4qt run --help` has the rest.
+
+## Format the files
+
+`devflow4qt format`, in the folder of the project, formats its C and C++ files with clang-format and its CMake files with gersemi, as
+the settings of the project say. It needs no Qt, no compiler and no CMake.
+
+| Command | What it does |
+|---|---|
+| `devflow4qt format` | formats the files of the project that git tracks or would add |
+| `devflow4qt format src CMakeLists.txt` | formats this file, and the files of the project below the folder `src` |
+| `devflow4qt format --dry-run` | prints the paths of the files that would change, and changes nothing |
+
+- A project switches each formatter on with its settings: `.clang-format` or `_clang-format` for C and C++, and `.gersemirc`, which can
+  be empty, for CMake. A file without them in its folder or above it, up to the root of the git work tree, is left out, and the output says so.
+- git tells which files a folder has. Outside of a repository, name the files.
+- Files of others count too, when git tracks them. A `.clang-format` with `DisableFormat: true` and a `.gersemirc` with
+  `disable_formatting: true` leave their folder out. QML files are not formatted yet.
+- It installs clang-format and gersemi for itself with uv, not into the system. A project can
+  [fix other versions](docs/project-interface.md#what-the-tool-uses-when-it-is-there).
+- Standard output has the paths of the changed files. The exit status is 0 also when files have changed, so `--dry-run` is no check.
+- Do not edit the files meanwhile: a save in the very moment in which a file is replaced is lost.
+
+`devflow4qt format --help` has the rest, also how to format only the files that differ from the last commit.
 
 ## Start it in a project
 

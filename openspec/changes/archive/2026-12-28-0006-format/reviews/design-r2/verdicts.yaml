@@ -1,0 +1,39 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the design of format after a second review"
+note: >-
+  Tried for it with clang-format 14, 18 and 23: `--dump-config` with `--assume-filename` needs no file, a header with `@interface` is refused by settings only for C++, an argument `@a.cpp` is read as a file with arguments also behind `--`, an absolute path is not, and 18 does not look at its ignore file for a source at standard input.
+  Tried with gersemi 0.30.0: it looks at ignore files only when it is asked to.
+  `taken_over: all others` of the first round was wrong for four findings, which came back here: the comparison with inode and times (gpt-6.3-astra I5), `safe_load()` (gpt-6.3-astra I9), the help of `--dry-run` (claude-opus-5-6 C2) and the trial of the help (gpt-6.3-astra M2).
+findings: 26
+taken_over: all others
+same:
+  - [claude-opus-5-6 C1, gpt-6.3-astra C1 and I1]
+  - [claude-opus-5-6 I1, gpt-6.3-astra I3]
+  - [claude-opus-5-6 I2, gpt-6.3-astra I8]
+  - [claude-opus-5-6 I3, gpt-6.3-astra I4]
+  - [claude-opus-5-6 I4, gpt-6.3-astra 6]
+  - [claude-opus-5-6 M1, gpt-6.3-astra I5]
+  - [claude-opus-5-6 M2, gpt-6.3-astra C3 and I6]
+rejected:
+  - finding: gpt-6.3-astra I1, in part
+    reason: >-
+      The rights of the new file are not read back: each step that fails is a refusal. No list of attributes that must not be kept, as in the first round: a text file does not run with them.
+  - finding: gpt-6.3-astra I2
+    reason: >-
+      No descriptor of the folder. When the folder is another one meanwhile, the file in it has another inode and stays. What can remain is a new file with a clear name in the folder that has gone.
+  - finding: gpt-6.3-astra I4, in part
+    reason: >-
+      A header that says by a comment that it is C is left out with the others when the settings turn C++ off. The notice names the reason, and nobody loses anything.
+  - finding: gpt-6.3-astra I7, in part
+    reason: >-
+      Nothing replaces the ignore file for clang-format before 18: a project with such a version has no use for this file.
+  - finding: gpt-6.3-astra I8, in part
+    reason: >-
+      No groups by the length of the command: gersemi starts in the folder of the copies and gets names of four digits.
+  - finding: gpt-6.3-astra I11, in part
+    reason: >-
+      The main thread waits without a limit. The system gives a signal for the process to this thread first, which wakes it. A test asks the tool to stop while eight programs run.
+  - finding: gpt-6.3-astra 5, on I15 of the first round
+    reason: >-
+      As before: no command that `Output.failure()` shows has a time, for git, uv and CMake too.

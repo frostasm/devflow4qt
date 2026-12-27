@@ -21,20 +21,38 @@ from typing import Any, Final, override
 from devflow4qt.output import COMMAND, Output, Status, ToolError, shown, unreadable
 from devflow4qt.process import Command, ask, run
 
+CLANG_FORMAT: Final = "clang-format"
+GERSEMI: Final = "gersemi"
+
 # Where the package of a program has it, below the folder of its installation. The last
 # place is that of the version of the tool. Older packages of Ninja have a script of
-# Python there, so their place stands first.
+# Python there, so their place stands first. clang-format has had another one before
+# version 10. gersemi has no program file: its script in `bin` does not find its
+# packages. Its place is that of the module which Python runs.
 _PLACES: Final = {
     "cmake": ("cmake/data/bin/cmake",),
     "ninja": ("ninja/data/bin/ninja", "bin/ninja"),
+    CLANG_FORMAT: (
+        "clang_format/bin/clang-format",
+        "clang_format/data/bin/clang-format",
+    ),
+    GERSEMI: ("gersemi/__main__.py",),
 }
+# The packages that a program needs beside its own. Each has a version too.
+_NEEDS: Final = {GERSEMI: ("pyyaml",)}  # to read its settings
+# The first version of a program that the tool can work with. An older gersemi needs
+# other packages too, whose versions nobody would fix.
+_OLDEST: Final = {GERSEMI: "0.28.0"}
 _LOCK_FILE: Final = "uv.lock"  # also the origin of a version that it fixes
+_IGNORED: Final = ".gitignore"
 _PYPROJECT: Final = "pyproject.toml"
 _GROUP: Final = "dev"
 # The name at the start of a requirement.
 _NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _UV_ADDRESS: Final = "https://docs.astral.sh/uv/getting-started/installation/"
 _LEFT_OVER_AGE: Final = 24 * 60 * 60  # seconds
+# Stands for a version in the path of a program when nobody knows it.
+_UNKNOWN: Final = "VERSION"
 
 
 @dataclass(frozen=True)
@@ -44,7 +62,10 @@ class Program:
     Attributes:
         name: Its name, which is that of its package.
         version: Its version; empty when a dry run cannot know it.
-        path: The program itself, which a dry run may not have installed.
+        path: The program itself, which a dry run may not have installed. For gersemi
+            the module `gersemi/__main__.py`, which cannot be started alone; see
+            `gersemi_command()`. It is never there when a dry run has no uv to ask for
+            the version that the project fixes.
         origin: Who has named the version: `devflow4qt` or `uv.lock`.
     """
 
@@ -67,7 +88,8 @@ class _Installation(Command):
     """`uv pip install` into a temporary folder.
 
     Its line also does what the tool does itself before and after: it makes the folder
-    of data and gives the temporary folder its final name.
+    of data and gives the temporary folder its final name. It writes no `.gitignore`,
+    which only helps when somebody has this folder in a repository.
     """
 
     temporary: Path
@@ -88,6 +110,11 @@ def data_folder() -> Path:
     if not base.is_absolute():
         base = Path.home() / ".local/share"
     return base / COMMAND
+
+
+def programs_folder() -> Path:
+    """Return the folder of the installed programs, which may not be there yet."""
+    return data_folder() / "programs"
 
 
 def find_programs(
@@ -115,49 +142,117 @@ def find_programs(
     programs = {}
     for name in names:
         program = None
-        if name in fixed:
-            program = _locked_program(name, fixed[name], project, output)
+        if locked := fixed.get(name):
+            program = _locked_program(name, locked, project, output)
             if program is None:
                 output.notice(
-                    f"no line of {shown(fixed[name].lock)} for {name} is for this "
+                    f"no line of {shown(locked.lock)} for {name} is for this "
                     "computer; the version of the tool is used"
                 )
+        elif name in fixed:
+            path = programs_folder() / f"{name}-{_UNKNOWN}" / _PLACES[name][-1]
+            program = Program(name, "", path, _LOCK_FILE)
         programs[name] = program or _program_of_the_tool(name, project, output)
         output.detail(_described(programs[name]))
     return programs
 
 
+def gersemi_command(
+    program: Program, arguments: Sequence[str], folder: Path
+) -> Command:
+    """Return the command that starts gersemi with the Python of the tool.
+
+    Args:
+        program: That of `find_programs()`.
+        arguments: Those of gersemi. It gets `--no-cache` besides, because it would take a
+            file with the same size and time of change for the same file.
+        folder: Where it starts. No file in it, such as a `yaml.py`, is taken for a module
+            of Python.
+    """
+    # Those of the caller, such as PYTHONVERBOSE, would change what gersemi says.
+    changes: dict[str, tuple[str, ...] | None] = {
+        name: None for name in sorted(os.environ) if name.startswith("PYTHON")
+    }
+    changes["PYTHONPATH"] = (str(program.path.parents[1]),)
+    return Command(
+        (sys.executable, "-P", "-m", GERSEMI, "--no-cache", *arguments), folder, changes
+    )
+
+
 def _described(program: Program) -> str:
-    title = " ".join(filter(None, (program.name, program.version)))
-    place = f" at {shown(program.path)}"
-    if not program.path.exists():
-        place = ", not installed yet"
-    return f"{title}{place} (the version of {program.origin})"
+    if not program.version:
+        return f"{program.name}, whose version is not known yet ({program.origin} fixes it)"
+    place = ", not installed yet"
+    if program.path.exists():
+        place = f" at {shown(program.path)}"
+    return f"{program.name} {program.version}{place} (the version of {program.origin})"
+
+
+def _versions_of_the_tool() -> dict[str, str]:
+    data = resources.files("devflow4qt").joinpath("data", "programs.json")
+    versions: dict[str, str] = json.loads(data.read_text(encoding="utf-8"))
+    return versions
 
 
 def _program_of_the_tool(name: str, project: Path, output: Output) -> Program:
-    versions = resources.files("devflow4qt").joinpath("data", "programs.json")
-    version = json.loads(versions.read_text(encoding="utf-8"))[name]
-    requirements = [f"{name}=={version}"]
+    versions = _versions_of_the_tool()
+    packages = (name, *_NEEDS.get(name, ()))
     program = _provide(
-        name, version, requirements, origin=COMMAND, project=project, output=output
+        name,
+        versions[name],
+        [f"{package}=={versions[package]}" for package in packages],
+        origin=COMMAND,
+        project=project,
+        output=output,
     )
-    assert program is not None  # noqa: S101 - its one line has no marker
+    assert program is not None  # noqa: S101 - its lines have no marker
     return program
 
 
 def _locked_program(
     name: str, locked: _Locked, project: Path, output: Output
 ) -> Program | None:
-    """Return the program of the lines of a lock; None when none is for this computer."""
-    if not locked.lines:
+    """Return the program of the lines of a lock; None when none is for this computer.
+
+    Raises:
+        ToolError: The lock fixes a version that the tool cannot work with.
+    """
+    packages = {_name_of(line) for line in locked.lines}
+    if name not in packages:
         return None
+    # A project can take a package out of its lock, which the program still needs.
+    missing = [need for need in _NEEDS.get(name, ()) if need not in packages]
+    requirements = [
+        *locked.lines,
+        *(f"{need}=={_versions_of_the_tool()[need]}" for need in missing),
+    ]
     # Only a single line without a marker tells the version; otherwise uv has to choose.
-    pin = re.fullmatch(rf"{name}==([\w.+!-]+)", "\n".join(locked.lines))
+    own = "\n".join(line for line in locked.lines if _name_of(line) == name)
+    pin = re.fullmatch(rf"{name}==([\w.+!-]+)", own)
     version = pin[1] if pin else ""
-    return _provide(
-        name, version, locked.lines, origin=_LOCK_FILE, project=project, output=output
+    _refuse_too_old(name, version, locked.lock)  # before anything is installed
+    program = _provide(
+        name, version, requirements, origin=_LOCK_FILE, project=project, output=output
     )
+    if program is not None:
+        _refuse_too_old(name, program.version, locked.lock)
+    return program
+
+
+def _refuse_too_old(name: str, version: str, lock: Path) -> None:
+    """End the run for a fixed version that is too old; an unknown one passes."""
+    oldest = _OLDEST.get(name)
+    if oldest and version and _numbers(version) < _numbers(oldest):
+        raise ToolError(
+            f"{shown(lock)} fixes {name} {version}, and {COMMAND} needs {oldest} or "
+            f"newer; name {name}>={oldest} in the group {_GROUP} of {_PYPROJECT}, and "
+            "run uv lock",
+            Status.WRONG,
+        )
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    return tuple(map(int, re.findall(r"\d+", version)))
 
 
 def _provide(
@@ -173,7 +268,7 @@ def _provide(
 
     Args:
         name: The program.
-        version: The version of the only requirement; empty when uv has to choose.
+        version: The version of the program; empty when uv has to choose.
         requirements: What uv is asked to install.
         origin: Who has named the requirements.
         project: The folder of the project.
@@ -182,7 +277,10 @@ def _provide(
     Returns:
         The program, or None when no requirement is for this computer.
     """
-    folder = data_folder() / "programs" / f"{name}-{version or _digest(requirements)}"
+    # The version of a program does not tell those of the packages that it needs.
+    is_alone = version and len(requirements) == 1
+    choice = version if is_alone else _digest(requirements)
+    folder = programs_folder() / f"{name}-{choice}"
     try:
         there = folder.exists()
     except OSError as error:
@@ -223,11 +321,9 @@ def _install(
     if uv is None:
         if not output.dry_run:
             raise _no_uv()
-        output.notice(
-            f"uv is not there, and a real run needs it to install {name}: {_UV_ADDRESS}"
-        )
+        _tell_no_uv(f"install {name}", output)
         uv = "uv"
-    data = folder.parents[1]
+    programs, data = folder.parents[:2]
     temporary = _temporary(folder)
     command = _Installation(
         (
@@ -240,12 +336,18 @@ def _install(
         final=folder,
     )
     if not output.dry_run:
-        _remove_left_overs(folder.parent)
+        _remove_left_overs(programs)
         shutil.rmtree(temporary, ignore_errors=True)
         try:
-            data.mkdir(parents=True, exist_ok=True)
+            programs.mkdir(parents=True, exist_ok=True)
+            # A CI can want the folder in the project; its files are not those of this one.
+            with (
+                contextlib.suppress(FileExistsError),
+                (programs / _IGNORED).open("x", encoding="utf-8") as file,
+            ):
+                file.write("*\n")
         except OSError as error:
-            raise _cannot_make(data, error) from error
+            raise _cannot_make(programs, error) from error
     wanted = " ".join(requirements)
     if run(command, output, what=f"installing {wanted} with uv") != 0:
         shutil.rmtree(temporary, ignore_errors=True)
@@ -310,8 +412,11 @@ def _digest(requirements: Sequence[str]) -> str:
 
 def _installed_version(folder: Path, name: str) -> str | None:
     """Return the version of the package in a folder; None when it is not there."""
-    for found in folder.glob(f"{name}-*.dist-info"):
-        return found.name.removeprefix(f"{name}-").removesuffix(".dist-info")
+    for found in folder.glob("*.dist-info"):
+        # The package can be spelled in another way, such as `clang_format`.
+        package, _, version = found.name.removesuffix(".dist-info").rpartition("-")
+        if _normalized(package) == name:
+            return version
     return None
 
 
@@ -326,14 +431,22 @@ def _find_uv() -> str | None:
     return str(Path(found).absolute()) if found else None
 
 
+def _tell_no_uv(task: str, output: Output) -> None:
+    """Say in a dry run for what a real run needs uv, and where to get it."""
+    output.notice(f"uv is not there, and a real run needs it to {task}: {_UV_ADDRESS}")
+
+
 def _no_uv() -> ToolError:
     return ToolError(f"uv is not there; install it: {_UV_ADDRESS}", Status.MISSING)
 
 
 def _locked_requirements(
     names: Sequence[str], project: Path, output: Output
-) -> dict[str, _Locked]:
-    """Return what `uv.lock` says about the programs that the group `dev` names."""
+) -> dict[str, _Locked | None]:
+    """Return what `uv.lock` says about the programs that the group `dev` names.
+
+    None stands for a program about which a dry run cannot ask uv.
+    """
     pyproject = project / _PYPROJECT
     in_group = _names_in_group(_read_toml(pyproject))
     wanted = [name for name in names if name in in_group]
@@ -352,10 +465,14 @@ def _locked_requirements(
         if not output.dry_run:
             raise _no_uv()
         output.unknown(f"which versions {shown(lock)} fixes, because uv is not there")
-        return {}
+        _tell_no_uv(f"read {shown(lock)}", output)
+        return dict.fromkeys(wanted)
     lines = _export(uv, lock, project, output)
+    packages = {name: (name, *_NEEDS.get(name, ())) for name in wanted}
     return {
-        name: _Locked(lock, tuple(line for line in lines if _name_of(line) == name))
+        name: _Locked(
+            lock, tuple(line for line in lines if _name_of(line) in packages[name])
+        )
         for name in wanted
     }
 

@@ -1,0 +1,648 @@
+{
+  "versions": [
+    "6.4.2",
+    "6.8.3",
+    "6.10.1"
+  ],
+  "commands": {
+    "qt_add_big_resources": {
+      "flags": [],
+      "one_value": [],
+      "several_values": [
+        "OPTIONS"
+      ]
+    },
+    "qt_add_binary_resources": {
+      "flags": [],
+      "one_value": [
+        "DESTINATION"
+      ],
+      "several_values": [
+        "OPTIONS"
+      ]
+    },
+    "qt_add_dbus_adaptor": {
+      "flags": [],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_add_dbus_interface": {
+      "flags": [],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_add_dbus_interfaces": {
+      "flags": [],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_add_executable": {
+      "flags": [
+        "MACOSX_BUNDLE",
+        "MANUAL_FINALIZATION",
+        "WIN32"
+      ],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_add_grpc": {
+      "flags": [
+        "ALLOW_MUTABLE_GETTER_CONFLICTS",
+        "COPY_COMMENTS",
+        "GENERATE_PACKAGE_SUBFOLDERS",
+        "QML"
+      ],
+      "one_value": [
+        "EXPORT_MACRO",
+        "EXTRA_NAMESPACE",
+        "HEADER_GUARD",
+        "OUTPUT_DIRECTORY",
+        "OUTPUT_HEADERS",
+        "OUTPUT_TARGETS",
+        "PROTO_FILES_BASE_DIR",
+        "QML_URI"
+      ],
+      "several_values": [
+        "PROTO_FILES",
+        "PROTO_INCLUDES"
+      ]
+    },
+    "qt_add_library": {
+      "flags": [
+        "INTERFACE",
+        "MANUAL_FINALIZATION",
+        "MODULE",
+        "OBJECT",
+        "SHARED",
+        "STATIC"
+      ],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_add_lightprobe_images": {
+      "flags": [],
+      "one_value": [
+        "BASE",
+        "PREFIX"
+      ],
+      "several_values": [
+        "FILES",
+        "OUTPUTS"
+      ]
+    },
+    "qt_add_lrelease": {
+      "flags": [
+        "EXCLUDE_FROM_ALL",
+        "MERGE_QT_TRANSLATIONS",
+        "NO_GLOBAL_TARGET",
+        "NO_TARGET_DEPENDENCY"
+      ],
+      "one_value": [
+        "LRELEASE_TARGET",
+        "QM_FILES_OUTPUT_VARIABLE",
+        "QM_OUTPUT_DIRECTORY"
+      ],
+      "several_values": [
+        "OPTIONS",
+        "QT_TRANSLATION_CATALOGS",
+        "TS_FILES"
+      ]
+    },
+    "qt_add_lupdate": {
+      "flags": [
+        "NO_GLOBAL_TARGET"
+      ],
+      "one_value": [
+        "LUPDATE_TARGET",
+        "PLURALS_TS_FILE"
+      ],
+      "several_values": [
+        "INCLUDE_DIRECTORIES",
+        "OPTIONS",
+        "SOURCES",
+        "SOURCE_TARGETS",
+        "TS_FILES"
+      ]
+    },
+    "qt_add_materials": {
+      "flags": [],
+      "one_value": [
+        "PREFIX"
+      ],
+      "several_values": [
+        "FILES"
+      ]
+    },
+    "qt_add_plugin": {
+      "flags": [
+        "MANUAL_FINALIZATION",
+        "SHARED",
+        "STATIC"
+      ],
+      "one_value": [
+        "CLASSNAME",
+        "CLASS_NAME",
+        "OUTPUT_NAME",
+        "OUTPUT_TARGETS",
+        "PLUGIN_TYPE",
+        "TYPE"
+      ],
+      "several_values": []
+    },
+    "qt_add_protobuf": {
+      "flags": [
+        "ALLOW_MUTABLE_GETTER_CONFLICTS",
+        "COPY_COMMENTS",
+        "GENERATE_PACKAGE_SUBFOLDERS",
+        "QML"
+      ],
+      "one_value": [
+        "EXPORT_MACRO",
+        "EXTRA_NAMESPACE",
+        "HEADER_GUARD",
+        "OUTPUT_DIRECTORY",
+        "OUTPUT_HEADERS",
+        "OUTPUT_TARGETS",
+        "PROTO_FILES_BASE_DIR",
+        "QML_URI"
+      ],
+      "several_values": [
+        "PROTO_FILES",
+        "PROTO_INCLUDES"
+      ]
+    },
+    "qt_add_qml_module": {
+      "flags": [
+        "AUTO_RESOURCE_PREFIX",
+        "DESIGNER_SUPPORTED",
+        "DISCARD_QML_CONTENTS",
+        "ENABLE_TYPE_COMPILER",
+        "FOLLOW_FOREIGN_VERSIONING",
+        "NO_CACHEGEN",
+        "NO_CREATE_PLUGIN_TARGET",
+        "NO_GENERATE_EXTRA_QMLDIRS",
+        "NO_GENERATE_PLUGIN_SOURCE",
+        "NO_GENERATE_QMLDIR",
+        "NO_GENERATE_QMLTYPES",
+        "NO_IMPORT_SCAN",
+        "NO_LINT",
+        "NO_PLUGIN",
+        "NO_PLUGIN_OPTIONAL",
+        "NO_RESOURCE_TARGET_PATH",
+        "SHARED",
+        "SKIP_TYPE_REGISTRATION",
+        "STATIC"
+      ],
+      "one_value": [
+        "CLASSNAME",
+        "CLASS_NAME",
+        "INSTALLED_BACKING_TARGET",
+        "INSTALLED_PLUGIN_TARGET",
+        "INSTALLED_QMLDIR_PATH",
+        "INSTALL_DIRECTORY",
+        "INSTALL_LOCATION",
+        "NAMESPACE",
+        "OUTPUT_DIRECTORY",
+        "OUTPUT_TARGETS",
+        "PLUGIN_TARGET",
+        "QMLTC_EXPORT_DIRECTIVE",
+        "QMLTC_EXPORT_FILE_NAME",
+        "RESOURCE_EXPORT",
+        "RESOURCE_PREFIX",
+        "TARGET_PATH",
+        "TYPEINFO",
+        "TYPE_COMPILER_NAMESPACE",
+        "URI",
+        "VERSION"
+      ],
+      "several_values": [
+        "DEFAULT_IMPORTS",
+        "DEPENDENCIES",
+        "IMPORTS",
+        "IMPORT_PATH",
+        "OPTIONAL_IMPORTS",
+        "PAST_MAJOR_VERSIONS",
+        "QML_FILES",
+        "RESOURCES",
+        "SOURCES"
+      ]
+    },
+    "qt_add_qml_plugin": {
+      "flags": [
+        "NO_GENERATE_PLUGIN_SOURCE",
+        "SHARED",
+        "STATIC"
+      ],
+      "one_value": [
+        "BACKING_TARGET",
+        "CLASS_NAME",
+        "NAMESPACE",
+        "OUTPUT_DIRECTORY",
+        "TARGET_PATH",
+        "URI"
+      ],
+      "several_values": []
+    },
+    "qt_add_repc_merged": {
+      "flags": [],
+      "one_value": [],
+      "several_values": [
+        "SOURCES"
+      ]
+    },
+    "qt_add_repc_replicas": {
+      "flags": [],
+      "one_value": [],
+      "several_values": [
+        "SOURCES"
+      ]
+    },
+    "qt_add_repc_sources": {
+      "flags": [],
+      "one_value": [],
+      "several_values": [
+        "SOURCES"
+      ]
+    },
+    "qt_add_resources": {
+      "flags": [
+        "BIG_RESOURCES",
+        "DISCARD_FILE_CONTENTS"
+      ],
+      "one_value": [
+        "BASE",
+        "DESTINATION",
+        "LANG",
+        "OUTPUT_TARGETS",
+        "PREFIX"
+      ],
+      "several_values": [
+        "FILES",
+        "OPTIONS"
+      ]
+    },
+    "qt_add_shaders": {
+      "flags": [
+        "BATCHABLE",
+        "DEBUGINFO",
+        "MEDIUMP",
+        "MULTIVIEW",
+        "NOGLSL",
+        "NOHLSL",
+        "NOMSL",
+        "OPTIMIZED",
+        "PERTARGETCOMPILE",
+        "PRECOMPILE",
+        "QUIET",
+        "SILENT",
+        "TESSELLATION"
+      ],
+      "one_value": [
+        "BASE",
+        "GLSL",
+        "HLSL",
+        "MSL",
+        "OUTPUT_TARGETS",
+        "PREFIX",
+        "TESSELLATION_MODE",
+        "TESSELLATION_VERTEX_COUNT",
+        "VIEW_COUNT",
+        "ZORDER_LOC"
+      ],
+      "several_values": [
+        "DEFINES",
+        "FILES",
+        "OUTPUTS"
+      ]
+    },
+    "qt_add_statecharts": {
+      "flags": [],
+      "one_value": [
+        "NAMESPACE",
+        "OUTPUT_DIR",
+        "OUTPUT_DIRECTORY"
+      ],
+      "several_values": [
+        "OPTIONS",
+        "QSCXMLC_ARGUMENTS"
+      ]
+    },
+    "qt_add_translation": {
+      "flags": [],
+      "one_value": [],
+      "several_values": [
+        "OPTIONS"
+      ]
+    },
+    "qt_add_translations": {
+      "flags": [
+        "IMMEDIATE_CALL",
+        "MERGE_QT_TRANSLATIONS",
+        "NO_GENERATE_PLURALS_TS_FILE"
+      ],
+      "one_value": [
+        "LRELEASE_TARGET",
+        "LUPDATE_TARGET",
+        "OUTPUT_TARGETS",
+        "QM_FILES_OUTPUT_VARIABLE",
+        "QM_OUTPUT_DIRECTORY",
+        "RESOURCE_PREFIX",
+        "TS_FILES_OUTPUT_VARIABLE",
+        "TS_FILE_DIR",
+        "TS_OUTPUT_DIRECTORY"
+      ],
+      "several_values": [
+        "INCLUDE_DIRECTORIES",
+        "LRELEASE_OPTIONS",
+        "LUPDATE_OPTIONS",
+        "PLURALS_TS_FILE",
+        "QT_TRANSLATION_CATALOGS",
+        "SOURCES",
+        "SOURCE_TARGETS",
+        "TARGETS",
+        "TS_FILES",
+        "TS_FILE_BASE"
+      ]
+    },
+    "qt_add_ui": {
+      "flags": [],
+      "one_value": [
+        "INCLUDE_PREFIX"
+      ],
+      "several_values": [
+        "OPTIONS",
+        "SOURCES"
+      ]
+    },
+    "qt_add_webengine_dictionary": {
+      "flags": [],
+      "one_value": [
+        "OUTPUT_DIRECTORY",
+        "SOURCE",
+        "TARGET"
+      ],
+      "several_values": []
+    },
+    "qt_add_win_app_sdk": {
+      "flags": [
+        "INTERFACE",
+        "PRIVATE",
+        "PUBLIC"
+      ],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_allow_non_utf8_sources": {
+      "flags": [],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_collect_translation_source_targets": {
+      "flags": [],
+      "one_value": [
+        "DIRECTORY"
+      ],
+      "several_values": []
+    },
+    "qt_create_translation": {
+      "flags": [],
+      "one_value": [],
+      "several_values": [
+        "OPTIONS"
+      ]
+    },
+    "qt_disable_unicode_defines": {
+      "flags": [],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_extract_metatypes": {
+      "flags": [],
+      "one_value": [
+        "OUTPUT_FILES"
+      ],
+      "several_values": [
+        "MANUAL_MOC_JSON_FILES"
+      ]
+    },
+    "qt_finalize_project": {
+      "flags": [],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_finalize_target": {
+      "flags": [],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_generate_dbus_interface": {
+      "flags": [],
+      "one_value": [],
+      "several_values": [
+        "OPTIONS"
+      ]
+    },
+    "qt_generate_deploy_app_script": {
+      "flags": [
+        "NO_COMPILER_RUNTIME",
+        "NO_PLUGINS",
+        "NO_TRANSLATIONS",
+        "NO_UNSUPPORTED_PLATFORM_ERROR"
+      ],
+      "one_value": [
+        "FILENAME_VARIABLE",
+        "OUTPUT_SCRIPT",
+        "TARGET"
+      ],
+      "several_values": [
+        "DEPLOY_TOOL_OPTIONS",
+        "EXCLUDE_PLUGINS",
+        "EXCLUDE_PLUGIN_TYPES",
+        "INCLUDE_PLUGINS",
+        "INCLUDE_PLUGIN_TYPES",
+        "POST_EXCLUDE_FILES",
+        "POST_EXCLUDE_REGEXES",
+        "POST_INCLUDE_FILES",
+        "POST_INCLUDE_REGEXES",
+        "PRE_EXCLUDE_REGEXES",
+        "PRE_INCLUDE_REGEXES"
+      ]
+    },
+    "qt_generate_deploy_qml_app_script": {
+      "flags": [
+        "DEPLOY_USER_QML_MODULES_ON_UNSUPPORTED_PLATFORM",
+        "MACOS_BUNDLE_POST_BUILD",
+        "NO_COMPILER_RUNTIME",
+        "NO_PLUGINS",
+        "NO_TRANSLATIONS",
+        "NO_UNSUPPORTED_PLATFORM_ERROR"
+      ],
+      "one_value": [
+        "FILENAME_VARIABLE",
+        "OUTPUT_SCRIPT",
+        "TARGET"
+      ],
+      "several_values": [
+        "DEPLOY_TOOL_OPTIONS",
+        "EXCLUDE_PLUGINS",
+        "EXCLUDE_PLUGIN_TYPES",
+        "INCLUDE_PLUGINS",
+        "INCLUDE_PLUGIN_TYPES",
+        "POST_EXCLUDE_FILES",
+        "POST_EXCLUDE_REGEXES",
+        "POST_INCLUDE_FILES",
+        "POST_INCLUDE_REGEXES",
+        "PRE_EXCLUDE_REGEXES",
+        "PRE_INCLUDE_REGEXES"
+      ]
+    },
+    "qt_generate_deploy_script": {
+      "flags": [],
+      "one_value": [
+        "CONTENT",
+        "FILENAME_VARIABLE",
+        "NAME",
+        "OUTPUT_SCRIPT",
+        "TARGET"
+      ],
+      "several_values": []
+    },
+    "qt_generate_foreign_qml_types": {
+      "flags": [],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_generate_moc": {
+      "flags": [],
+      "one_value": [
+        "TARGET"
+      ],
+      "several_values": []
+    },
+    "qt_generate_wayland_protocol_client_sources": {
+      "flags": [
+        "NO_INCLUDE_CORE_ONLY",
+        "PRIVATE_CODE",
+        "PUBLIC_CODE"
+      ],
+      "one_value": [],
+      "several_values": [
+        "FILES"
+      ]
+    },
+    "qt_generate_wayland_protocol_server_sources": {
+      "flags": [
+        "PRIVATE_CODE",
+        "PUBLIC_CODE"
+      ],
+      "one_value": [],
+      "several_values": [
+        "FILES"
+      ]
+    },
+    "qt_import_plugins": {
+      "flags": [
+        "NO_DEFAULT"
+      ],
+      "one_value": [],
+      "several_values": [
+        "EXCLUDE",
+        "EXCLUDE_BY_TYPE",
+        "INCLUDE",
+        "INCLUDE_BY_TYPE"
+      ]
+    },
+    "qt_import_qml_plugins": {
+      "flags": [],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_policy": {
+      "flags": [],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_query_qml_module": {
+      "flags": [],
+      "one_value": [
+        "MODULE_RESOURCE_PATH",
+        "PLUGIN_TARGET",
+        "QMLDIR",
+        "QML_FILES",
+        "QML_FILES_DEPLOY_PATHS",
+        "QML_FILES_PREFIX_OVERRIDES",
+        "RESOURCES",
+        "RESOURCES_DEPLOY_PATHS",
+        "RESOURCES_PREFIX_OVERRIDES",
+        "TARGET_PATH",
+        "TYPEINFO",
+        "URI",
+        "VERSION"
+      ],
+      "several_values": []
+    },
+    "qt_reps_from_headers": {
+      "flags": [],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_set_finalizer_mode": {
+      "flags": [
+        "DISABLE",
+        "ENABLE"
+      ],
+      "one_value": [],
+      "several_values": [
+        "MODES"
+      ]
+    },
+    "qt_standard_project_setup": {
+      "flags": [],
+      "one_value": [
+        "I18N_SOURCE_LANGUAGE",
+        "REQUIRES",
+        "SUPPORTS_UP_TO"
+      ],
+      "several_values": [
+        "I18N_TRANSLATED_LANGUAGES"
+      ]
+    },
+    "qt_target_compile_qml_to_cpp": {
+      "flags": [],
+      "one_value": [],
+      "several_values": []
+    },
+    "qt_target_qml_sources": {
+      "flags": [
+        "NO_CACHEGEN",
+        "NO_LINT",
+        "NO_QMLDIR_TYPES"
+      ],
+      "one_value": [
+        "OUTPUT_TARGETS",
+        "PREFIX"
+      ],
+      "several_values": [
+        "QML_FILES",
+        "RESOURCES"
+      ]
+    },
+    "qt_wrap_cpp": {
+      "flags": [],
+      "one_value": [
+        "TARGET"
+      ],
+      "several_values": [
+        "DEPENDS",
+        "OPTIONS"
+      ]
+    },
+    "qt_wrap_ui": {
+      "flags": [],
+      "one_value": [],
+      "several_values": [
+        "OPTIONS"
+      ]
+    }
+  }
+}

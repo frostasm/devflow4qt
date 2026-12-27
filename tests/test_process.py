@@ -24,13 +24,15 @@ import pytest
 
 from devflow4qt import keeper as keeper_module
 from devflow4qt import output, process
-from devflow4qt.output import Output, Status, Stopped, ToolError, limit_writing
+from devflow4qt.output import Output, Status, Stopped, ToolError
 from devflow4qt.process import (
     Command,
     Lines,
+    NoAnswerError,
     Value,
     Variable,
     ask,
+    ask_bytes,
     run,
     stop_by_signals,
     stop_if_asked,
@@ -44,6 +46,8 @@ from tests.processes import (
     unique_mark,
     wait_until,
 )
+
+pytestmark = pytest.mark.usefixtures("signals")
 
 type Arguments = tuple[str, ...]
 type Start = Callable[[float, str, str], Arguments]
@@ -87,20 +91,6 @@ TOO_LONG = "x" * (32 * os.sysconf("SC_PAGE_SIZE"))
 def mark() -> Iterator[str]:
     with unique_mark() as number:
         yield number
-
-
-@pytest.fixture(autouse=True)
-def no_other_stop() -> Iterator[None]:
-    """Let no stop of an earlier test count, nor one of this test for later ones.
-
-    It leaves the requests ignored, also for each new program, and writing limited.
-    """
-    before = {number: signal.getsignal(number) for number in REQUESTS}
-    with requests_heard():
-        yield
-    for number, handler in before.items():
-        signal.signal(number, handler)
-    limit_writing(limited=False)
 
 
 @pytest.fixture(params=[TOOL, TOOL_WITH_LINES], ids=["itself", "lines"])
@@ -1399,6 +1389,61 @@ def test_a_question_that_takes_too_long_says_what_helps(
         with pytest.raises(ToolError) as error:
             ask(command, limit=0.2, lock=lock, helps="look there")
     assert str(error.value) == "sleep gave no answer within 0.2 seconds; look there"
+
+
+def test_an_answer_in_bytes(capfd: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    """It stays as it is, also what is no text and the ends of the lines."""
+    script = (
+        "pwd; echo $A; cat; printf 'a\\351\\r\\n\\r'; printf '\\0\\r\\n' >&2; exit 3"
+    )
+    answer = ask_bytes(Command(("sh", "-c", script), tmp_path, {"A": ("new",)}))
+    assert answer.returncode == 3
+    assert answer.stdout == os.fsencode(tmp_path) + b"\nnew\na\xe9\r\n\r"
+    assert answer.stderr == b"\0\r\n"
+    assert capfd.readouterr() == ("", "")
+
+
+def test_a_question_about_a_file(tmp_path: Path) -> None:
+    """More than a pipe holds, for a program that begins to read only after a while."""
+    text = b"a\xff\r\n\0" * 200_000
+    (tmp_path / "text").write_bytes(text)
+    command = Command(("sh", "-c", "sleep 0.3; cat"), tmp_path)
+    with (tmp_path / "text").open("rb") as file:
+        assert ask_bytes(command, stdin=file).stdout == text
+
+
+@pytest.mark.parametrize("script", [JOBS, STUBBORN], ids=["jobs", "stubborn"])
+def test_a_question_in_bytes_without_an_answer(
+    script: str, mark: str, tmp_path: Path
+) -> None:
+    command = Command(("bash", "-c", script, mark), tmp_path)
+    with pytest.raises(NoAnswerError) as error:
+        ask_bytes(command, limit=0.2, helps="look there")
+    assert str(error.value) == "bash gave no answer within 0.2 seconds; look there"
+    assert error.value.status == Status.FAILED
+    assert marked(mark) == []
+
+
+def test_a_question_in_bytes_has_the_limits_of_the_other_one() -> None:
+    limits = inspect.signature(ask_bytes).parameters
+    assert (limits["limit"].default, limits["helps"].default) == (60, "try it again")
+
+
+@BOTH_WAYS
+def test_no_answer_is_an_error_of_its_own(ask: Ask, tmp_path: Path) -> None:
+    """So a caller can go on with other files, but not without the program."""
+    with pytest.raises(NoAnswerError):
+        ask(Command(("sleep", "1"), tmp_path), limit=0.2)
+
+
+def test_a_question_in_bytes_that_cannot_start(tmp_path: Path) -> None:
+    with pytest.raises(ToolError) as error:
+        ask_bytes(Command(("/none/program",), tmp_path))
+    assert not isinstance(error.value, NoAnswerError)
+    assert str(error.value) == (
+        "cannot start /none/program: No such file or directory; "
+        "make sure that this program is there and can be started"
+    )
 
 
 BELOW_KEEPER = pytest.mark.parametrize(

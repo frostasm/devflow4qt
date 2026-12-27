@@ -14,14 +14,15 @@ import pytest
 
 from devflow4qt.cli import main
 from devflow4qt.output import COMMAND, Output, _Kept
-from devflow4qt.programs import Program, find_programs
-from tests.processes import LIMIT_S
+from devflow4qt.programs import CLANG_FORMAT, GERSEMI, Program, find_programs
+from tests.processes import LIMIT_S, requests_restored
 from tests.support import Result
 
-PROGRAMS: Final = ("cmake", "ninja")
-# Variables that change what CMake, Qt, a compiler or uv do; a test sets its own.
+PROGRAMS: Final = ("cmake", "ninja", CLANG_FORMAT, GERSEMI)
+# Variables that change what CMake, Qt, a compiler, uv or git do; a test sets its own.
+# Git gives those of the repository to its hooks, and one of them runs the tests.
 _OF_THE_TEST: Final = re.compile(
-    r"CMAKE_.*|CTEST_.*|Qt.*|QT.*|CC|CXX|.*FLAGS|UBSAN_OPTIONS|XDG_\w+_HOME"
+    r"CMAKE_.*|CTEST_.*|Qt.*|QT.*|CC|CXX|.*FLAGS|UBSAN_OPTIONS|XDG_\w+_HOME|GIT_.*"
 )
 
 
@@ -67,17 +68,25 @@ def home(
     for name in [name for name in os.environ if _OF_THE_TEST.fullmatch(name)]:
         monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(folder))
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
     monkeypatch.setenv("PATH", f"{tool_in_path}{os.pathsep}{os.environ['PATH']}")
     for name, value in folders_of_uv.items():
         monkeypatch.setenv(name, value)
     return folder
 
 
+@pytest.fixture
+def signals() -> Generator[None]:
+    """For a test that stops a part of the tool in the process of the tests itself."""
+    with requests_restored():
+        yield
+
+
 @pytest.fixture(scope="session")
 def programs_home(
     tmp_path_factory: pytest.TempPathFactory, folders_of_uv: dict[str, str]
 ) -> Path:
-    """A XDG_DATA_HOME in which the tool has installed CMake and Ninja, once."""
+    """A XDG_DATA_HOME in which the tool has installed all its programs, once."""
     root = tmp_path_factory.getbasetemp()
     if "PYTEST_XDIST_WORKER" in os.environ:
         root = root.parent  # shared by the workers, as pytest-xdist describes it
@@ -97,7 +106,7 @@ def programs_home(
 
 @pytest.fixture(scope="session")
 def programs(programs_home: Path) -> dict[str, Program]:
-    """The CMake and the Ninja of the tool."""
+    """The CMake, the Ninja, the clang-format and the gersemi of the tool."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("XDG_DATA_HOME", str(programs_home))
         return find_programs(PROGRAMS, programs_home, Output())

@@ -48,11 +48,19 @@ For the requirements of `setup qt`, which asks CMake for the needs of a project
 - How it asks a project that CMake 4 refuses because of an old `cmake_minimum_required`. The variable
   `CMAKE_POLICY_VERSION_MINIMUM` helps.
 
+## QML in `format`
+
+`qmlformat` comes with Qt. Tried with 6.4.2, 6.8.3 and 6.10.1: it can lose a file when it is stopped, drops a byte order mark, replaces bytes that are not UTF-8 without a word, and moves `id:` and some comments. 6.4.2 writes
+`pragma ComponentBehavior: Bound` without its value. Its settings differ in each version, and unknown ones are ignored. To decide before it can follow:
+
+- Which version of Qt formats, so that two developers with two versions of Qt do not change the same lines back and forth.
+- How the tool sees that the meaning of a file is the same afterwards.
+
 ## Another version of the tool than the project names
 
-For the requirements of `format` and `check`. A project can name the version of the tool in `pyproject.toml` or as the `rev` of its
+For the requirements of `check`. A project can name the version of the tool in `pyproject.toml` or as the `rev` of its
 hooks, while the user starts another one. That one can bring another clang-format or clang-tidy, and then the result differs from
-that of the CI or of a hook.
+that of the CI or of a hook. `format` names the versions of its programs in every run.
 
 - Whether the tool says so. Proposal: a warning on standard error, and the command goes on.
 - Where it reads the version. The standard library of Python reads TOML, such as `uv.lock`, but not the YAML of

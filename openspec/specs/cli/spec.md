@@ -127,10 +127,9 @@ commands name those that the tool changes.
 - **THEN** the file holds the printed commands, the details, the message of the compiler and the last line, and the exit status is 1
 
 ### Requirement: Dry run
-Every command that changes a file SHALL accept `--dry-run`. It SHALL then print the lines of a real run to standard output,
-name what only a real run can find out, and change neither the project nor the folder of data of the tool nor the system. Caches of uv and
-Python and temporary folders do not count. It SHALL end with 2 when it can see that the arguments or the
-settings of the project are wrong, otherwise with 0, even if something is missing that a real run needs.
+Every command that changes a file SHALL accept `--dry-run`. It SHALL then print the commands of a real run to standard output, or to standard error when standard output has its result, name what only a real run can find out,
+and change neither the project nor the data of the tool nor the system. Caches of uv and Python and temporary folders do not count. It SHALL end with 2 when it sees wrong arguments or settings, otherwise with 0 when its output can be
+written, even if a real run would fail.
 
 #### Scenario: Dry run on a new computer
 - **WHEN** `devflow4qt build --dry-run` runs in a fresh clone, without Qt, a compiler and the programs of the tool

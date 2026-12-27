@@ -173,6 +173,13 @@ extend-ignore-re = ['\b[0-9a-f]*[0-9][0-9a-f]*\b']
 # The beginning of `café` before an escaped letter, in the report of a review.
 caf = "caf"
 
+# Whole names that are wrong on purpose.
+[tool.typos.default.extend-identifiers]
+# A key that gersemi does not know, in the report of a review.
+line_lenght = "line_lenght"
+# A misspelled setting of a scenario of `format`.
+disable_formating = "disable_formating"
+
 [tool.coverage.run]
 branch = true
 source_pkgs = ["devflow4qt"]

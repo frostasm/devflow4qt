@@ -1,0 +1,39 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the requirements of format after a second review"
+note: >-
+  Tried before the correction with clang-format 23.1.8: with only `Language: Cpp` in the settings it refuses a `.mm` file with status 1 and accepts `.c`, `.h`, `.ixx` and `.inl`. The line for changed files was tried with a changed, a staged, a new, a removed and an untouched file, a name with a space, and with
+  nothing changed.
+findings: 33
+taken_over: all others
+same:
+  - [claude-opus-5-6 1, gpt-6.3-astra I1]
+  - [claude-opus-5-6 3 and 4, gpt-6.3-astra I8]
+  - [claude-opus-5-6 6, gpt-6.3-astra I6]
+  - [claude-opus-5-6 7 and 8, gpt-6.3-astra I2]
+  - [claude-opus-5-6 9, gpt-6.3-astra C1]
+  - [claude-opus-5-6 12, gpt-6.3-astra I4]
+  - [claude-opus-5-6 13, gpt-6.3-astra I5]
+  - [claude-opus-5-6 16, gpt-6.3-astra I10]
+  - [claude-opus-5-6 17, gpt-6.3-astra I9]
+  - [claude-opus-5-6 15 and 18, gpt-6.3-astra M1]
+reopened:
+  - finding: gpt-6.3-astra I9 of the first round
+    reason: >-
+      An unknown key in `.gersemirc` ends with 2 now (D19). clang-format does the same with its own settings, so there is one rule, and a misspelled exclusion does not change the files that it should protect.
+rejected:
+  - finding: gpt-6.3-astra C1, in part
+    reason: >-
+      A path through a link is followed instead of left out. A project whose folder is reached by a link would otherwise be outside of itself. What leads out of the project and its repository ends with 2.
+  - finding: gpt-6.3-astra C2, in part
+    reason: >-
+      Extensions of gersemi lead to a notice, not to 2: the CMake files are left out, and the C++ files of the project can still be formatted (D18).
+  - finding: gpt-6.3-astra I6, in part
+    reason: >-
+      A file for which a formatter gives nothing is left out with a notice, not a failure. A file that has only spaces is so rare that it needs no rule of its own.
+  - finding: gpt-6.3-astra I3, in part
+    reason: >-
+      No status for a version of a formatter that lacks something: the design uses only what old versions have too, or finds the ignored files itself.
+  - finding: claude-opus-5-6, hard links
+    reason: >-
+      The rule about a second name stays (D17). It is one look at a number that the tool reads anyway.

@@ -1,0 +1,41 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the design of format after a review"
+note: >-
+  The copy of the project for clang-format is gone, as gpt-6.3-astra proposed: each file is formatted at its own place, and only gersemi works on copies. Tried for it: the result of gersemi does not depend on the name of a copy, absolute definitions work in the JSON for `--config`, `quiet` is refused in a settings file, and 400
+  files take clang-format 8.4 s one after the other and 3.1 s with four processes.
+findings: 46
+taken_over: all others
+same:
+  - [claude-opus-5-6 C1, gpt-6.3-astra C2]
+  - [claude-opus-5-6 C2, gpt-6.3-astra C1]
+  - [claude-opus-5-6 I1, gpt-6.3-astra I2]
+  - [claude-opus-5-6 I3, gpt-6.3-astra I4]
+  - [claude-opus-5-6 I4, gpt-6.3-astra I7]
+  - [claude-opus-5-6 I5, gpt-6.3-astra I5]
+  - [claude-opus-5-6 I6, gpt-6.3-astra I6]
+  - [claude-opus-5-6 I7, gpt-6.3-astra I9]
+  - [claude-opus-5-6 I10 and I11, gpt-6.3-astra I13]
+  - [claude-opus-5-6 I12, gpt-6.3-astra M1]
+  - [claude-opus-5-6 I13, gpt-6.3-astra I16 and M2]
+  - [claude-opus-5-6 M1, gpt-6.3-astra I1]
+  - [claude-opus-5-6 M4, gpt-6.3-astra I14]
+rejected:
+  - finding: gpt-6.3-astra C3, in part
+    reason: >-
+      No descriptors of folders for each step. They would protect against somebody who exchanges folders of the project meanwhile, and nobody but the user does that. Links in the folders are looked for, as proposed.
+  - finding: gpt-6.3-astra I3, in part
+    reason: >-
+      No limit of memory for the contents: they are the source files of one project, and a result that is equal to its file is forgotten at once. Names that differ only in case and long paths no longer matter without the copy of the project.
+  - finding: gpt-6.3-astra I6, in part
+    reason: >-
+      No list of attributes that must not be kept. Source files with rights of a program are too rare; what cannot be set again is a refusal.
+  - finding: gpt-6.3-astra I15, in part
+    reason: >-
+      No time for a command that `Output.failure()` shows: it is so for the questions to git, uv and CMake too.
+  - finding: claude-opus-5-6 I8
+    reason: >-
+      gersemi 0.30.0 refuses `quiet` in a settings file by itself.
+  - finding: claude-opus-5-6 M5
+    reason: >-
+      No `fsync()`: the promise is about a tool that is killed (also gpt-6.3-astra I8).
