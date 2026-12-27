@@ -5,6 +5,7 @@
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Final
@@ -286,11 +287,14 @@ def test_a_project_whose_list_only_ctest_knows(
         'subdirs("{0}")\nadd_test("a\n',
         'subdirs("{0}") subdirs("{0}")\n',
         'add_test("a" "true") #[[x]] subdirs("{0}")\n',
+        # Another command, whose words are folders too.
+        'add_test("a" "{0}")\n',
     ],
     ids=[
         *("argument", "argument in brackets", "after a quotation mark"),
         *("comment in brackets", "longer brackets", "comment"),
         *("open comment", "open argument", "one line", "comment in one line"),
+        "word of a test",
     ],
 )
 def test_a_folder_that_only_seems_to_be_named(text: str, tmp_path: Path) -> None:
@@ -492,6 +496,31 @@ def test_a_new_file_at_a_place_with_another_clock(tmp_path: Path) -> None:
     file.write_text(new, encoding="utf-8")
     os.utime(file, ns=(0, 0))
     assert ctest.old_files(ctest.test_files(tmp_path), marking) == []
+
+
+def test_a_folder_that_has_long_not_changed(tmp_path: Path) -> None:
+    """The marking says when it was, not the last change of the folder before it."""
+    build, outside = tmp_path / "build", tmp_path / "outside"
+    written(build, HEADER)
+    file = written(outside, f'{HEADER}add_test("a" "true")\n') / TEST_FILE
+    os.utime(build, ns=(0, 0))
+    os.utime(file, ns=(10**9, 10**9))
+    marking = ctest.mark_test_files(build)
+    written(build, f'{HEADER}subdirs("{outside}")\n')
+    assert ctest.old_files(ctest.test_files(build), marking) == [file]
+
+
+def test_a_computer_whose_clock_is_ahead(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A folder of another computer has its own clock, and only that one counts."""
+    build, outside = tmp_path / "build", tmp_path / "outside"
+    written(build, HEADER)
+    monkeypatch.setattr(time, "time_ns", lambda: 2**62)
+    marking = ctest.mark_test_files(build)
+    written(outside, f'{HEADER}add_test("a" "true")\n')
+    written(build, f'{HEADER}subdirs("{outside}")\n')
+    assert ctest.old_files(ctest.test_files(build), marking) == []
 
 
 def test_which_files_get_the_mark(tmp_path: Path) -> None:

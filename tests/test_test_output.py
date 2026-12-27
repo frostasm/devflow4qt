@@ -176,7 +176,7 @@ add_test(NAME stop COMMAND true)
 add_test(NAME net COMMAND true)
 set_tests_properties(start PROPERTIES FIXTURES_SETUP server)
 set_tests_properties(stop PROPERTIES FIXTURES_CLEANUP server)
-set_tests_properties(net PROPERTIES FIXTURES_REQUIRED server)
+set_tests_properties(net inner PROPERTIES FIXTURES_REQUIRED server)
 """
     project = write_project(tmp_path / "demo", body)
     result = tool("test", "outer", "net", cwd=project)

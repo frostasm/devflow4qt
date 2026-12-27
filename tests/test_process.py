@@ -1,5 +1,6 @@
 """Commands as data, their text for a shell, their start and their end."""
 
+import errno
 import fcntl
 import inspect
 import itertools
@@ -16,6 +17,7 @@ from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from threading import Event, Thread, get_ident
+from types import SimpleNamespace
 from typing import NamedTuple, TextIO
 
 import pytest
@@ -413,6 +415,23 @@ def test_too_many_open_files(
         "cannot start true: Too many open files; "
         "allow more of them with ulimit -n, or close other programs"
     }
+
+
+def test_too_many_open_files_in_the_whole_system(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No test can fill the table of the system, so `os.pipe()` says it here."""
+
+    def full() -> tuple[int, int]:
+        raise OSError(errno.ENFILE, os.strerror(errno.ENFILE))
+
+    monkeypatch.setattr(os, "pipe", full)
+    with pytest.raises(ToolError) as error:
+        run(Command(("true",), tmp_path), Output())
+    assert str(error.value) == (
+        f"cannot start true: {os.strerror(errno.ENFILE)}; "
+        "allow more of them with ulimit -n, or close other programs"
+    )
 
 
 @STARTS
@@ -1263,9 +1282,12 @@ def test_waiting_for_a_program_takes_next_to_nothing(
     lines: Lines | None, tmp_path: Path
 ) -> None:
     before = resource.getrusage(resource.RUSAGE_SELF).ru_nvcsw
+    spent = time.process_time()
     run(Command(("sleep", "1"), tmp_path), Output(), lines=lines)
-    # Ten looks a second; a wait without a rest would wake about a thousand times.
+    # Ten looks a second; a wait with short rests would wake about a thousand times,
+    # and one without any rest would compute for the whole second.
     assert resource.getrusage(resource.RUSAGE_SELF).ru_nvcsw - before < 300
+    assert time.process_time() - spent < 0.3
 
 
 @STARTS_WITH_LOCK
@@ -1367,6 +1389,18 @@ def test_an_answer_after_the_limit_is_too_late(ask: Ask, tmp_path: Path) -> None
     assert str(error.value) == "sh gave no answer within 0.2 seconds; try it again"
 
 
+@pytest.mark.parametrize("has_lock", [False, True], ids=["alone", "with lock"])
+def test_a_question_that_takes_too_long_says_what_helps(
+    *, has_lock: bool, tmp_path: Path
+) -> None:
+    command = Command(("sleep", "1"), tmp_path)
+    with Path(os.devnull).open(encoding="utf-8") as file:
+        lock = file.fileno() if has_lock else None
+        with pytest.raises(ToolError) as error:
+            ask(command, limit=0.2, lock=lock, helps="look there")
+    assert str(error.value) == "sleep gave no answer within 0.2 seconds; look there"
+
+
 BELOW_KEEPER = pytest.mark.parametrize(
     "start",
     [
@@ -1443,6 +1477,40 @@ def test_a_killed_keeper_has_its_number_until_its_session_has_ended(
     ((number, state),) = keepers
     assert state == (ENDED if has_waitid else None)
     assert state_of(number) is None  # it has been collected
+
+
+def test_a_keeper_that_has_dumped_its_core(
+    mark: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """It could not end the others either, though the system says it in another way.
+
+    Whether a real core is written depends on the settings of the computer, so only
+    what `os.waitid()` says is set here.
+    """
+    look = os.waitid
+
+    def dumped(kind: int, keeper: int, options: int) -> SimpleNamespace:
+        assert look(kind, keeper, options) is not None
+        return SimpleNamespace(si_code=os.CLD_DUMPED)
+
+    monkeypatch.setattr(os, "waitid", dumped)
+    script = 'kill -KILL $PPID; sleep "$0"'
+    run(Command(("bash", "-c", script, mark), tmp_path), Output())
+    assert marked(mark) == []
+
+
+def test_a_stopped_question_is_read_to_its_end(mark: str, tmp_path: Path) -> None:
+    """What its program says while it ends must not fail, or it cannot clean up."""
+    script = """
+trap 'printf "%0300000d\\n" 0; echo > ended; exit' TERM
+kill -TERM "$1"
+sleep "$0" & wait
+"""
+    command = Command(("bash", "-c", script, mark, str(os.getpid())), tmp_path)
+    with pytest.raises(Stopped), stop_by_signals():
+        ask_with_lock(command)
+    assert (tmp_path / "ended").exists()
+    assert marked(mark) == []
 
 
 @BELOW_KEEPER

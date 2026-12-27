@@ -610,16 +610,19 @@ add_custom_target(change ALL
 
 
 @pytest.mark.parametrize(
-    "body",
+    ("body", "questions"),
     [
-        pytest.param("", id="nothing"),
-        pytest.param("enable_testing()\n", id="no add_test()"),
-        pytest.param("add_test(NAME io COMMAND true)\n", id="no enable_testing()"),
-        pytest.param("add_subdirectory(child)\n", id="only in a folder"),
+        pytest.param("", 0, id="nothing"),
+        pytest.param("enable_testing()\n", 3, id="no add_test()"),
+        pytest.param("add_test(NAME io COMMAND true)\n", 0, id="no enable_testing()"),
+        pytest.param("add_subdirectory(child)\n", 0, id="only in a folder"),
     ],
 )
 @pytest.mark.scenario("test", "No test")
-def test_no_test(body: str, tool: Tool, tmp_path: Path) -> None:
+def test_no_test(
+    body: str, questions: int, tool: Tool, asked: list[Command], tmp_path: Path
+) -> None:
+    """Without a list of tests in the build folder, CTest is not even asked."""
     child = "enable_testing()\nadd_test(NAME io COMMAND true)\n"
     project = write_project(
         tmp_path / "demo", body + STEP, files={"child/CMakeLists.txt": child}
@@ -628,6 +631,7 @@ def test_no_test(body: str, tool: Tool, tmp_path: Path) -> None:
         result = tool("test", *words, cwd=project)
         assert end(result) == (2, NO_TESTS)
         assert ctest_lines(result.err) == []
+    assert len(asked) == questions
     assert not (project / DEV / "built").exists()
 
 

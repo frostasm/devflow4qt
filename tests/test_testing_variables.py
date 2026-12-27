@@ -373,6 +373,33 @@ def test_a_name_of_two_tests_counts_only_when_both_switch_it_off(
     assert capsys.readouterr().err == (notice if named else "")
 
 
+@pytest.mark.parametrize(
+    "names",
+    [
+        pytest.param(("io", "io"), id="two of one name"),
+        pytest.param(("a\tb", "c"), id="a name that the report changes"),
+    ],
+)
+def test_the_notice_counts_the_tests_that_have_passed(
+    names: tuple[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    switched_off = {"ENVIRONMENT": sets("")}
+    tests = [
+        ctest.Test(number, name, (), switched_off)
+        for number, name in enumerate(names, start=1)
+    ]
+    passed = [
+        ctest.Entry(ctest.same_name(name), ctest.Outcome.PASSED, "", "")
+        for name in names
+    ]
+    tell_who_goes_on(tests, passed, RUN, Output())
+    assert capsys.readouterr().err == (
+        "devflow4qt: notice: UBSAN_OPTIONS is changed by the test "
+        f"{names[0]!r} and 1 more, so undefined behavior there is only a message in "
+        "LastTest.log and no failure; halt_on_error=1 in this variable makes it one\n"
+    )
+
+
 # --- The targets with the sanitizer
 
 
