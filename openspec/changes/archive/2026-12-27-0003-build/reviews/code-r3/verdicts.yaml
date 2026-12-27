@@ -1,0 +1,31 @@
+checked_by: claude-code:claude-opus-5-6
+range: the corrections of code-r2
+corrected_in:
+  - "docs: say what an offered command removes, and when options count again"
+  - "fix: keep what a stopped run and an offered command need"
+note: >-
+  The report of claude-opus-5-6 comes from reading only, that of gpt-6.2-sol also from trials without a folder to write in. It is the last round for the code.
+findings: 20
+taken_over: all others
+same:
+  - [claude-opus-5-6 1, gpt-6.2-sol 3]
+other_way:
+  - finding: gpt-6.2-sol 1
+    reason: >-
+      It needs a whole build of another project, made in a folder with the same name and copied over files that git does not know. The message names the folder now and says that everything in it is removed.
+  - finding: gpt-6.2-sol 2
+    reason: Without an answer of git no command is offered. A repository below `_deps/` does not forbid it, because FetchContent makes one for every library.
+  - finding: gpt-6.2-sol 4
+    reason: The name has to have a version or a digest now. A mark of the owner and a look for a running installation are too much for a folder of the tool itself.
+  - finding: claude-opus-5-6 4
+    reason: The requirement names only a folder that is configured anew. A value in a cache that stays is what users of CMake know.
+  - finding: claude-opus-5-6 7
+    reason: The requirement names the exception.
+rejected:
+  - finding: gpt-6.2-sol 9
+    reason: >-
+      As in the round before: the notice names what the line lacks, and a run has to print its command before it starts it. The requirement has a scenario for it now.
+  - finding: gpt-6.2-sol 10
+    reason: "`Qt6_ROOT` with several folders, of which the first has a Qt that is too old, is rare. The message names both Qts all the same."
+  - finding: gpt-6.2-sol 11
+    reason: The changelog describes the command as a whole, and no version of it is released.

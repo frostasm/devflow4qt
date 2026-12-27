@@ -1,0 +1,41 @@
+# The combinations for tests/test_build_qt_table.py: what a build folder has, what names a
+# Qt, and what CMake then finds. A = Qt 6.8.3, twin = 6.8.3 in another folder, B = 6.10.1.
+#
+# qt.tsv is made in this folder with PICT (https://github.com/microsoft/pict), all pairs of
+# the values and all triples of NAMED, NEED and CALLER, which decide what CMake takes:
+#
+#   sed 's/^IF/{ NAMED, NEED, CALLER } @ 3\n\nIF/' qt.pict > /tmp/qt-triples.pict
+#   pict /tmp/qt-triples.pict /o:1 > /tmp/qt-seed.tsv
+#   pict qt.pict /e:/tmp/qt-seed.tsv
+#
+# The columns STATUS, QT, AGAIN and SAYS of qt.tsv are written by hand from the
+# requirements and the design of `build`, never from what the tool does. STATUS and QT are
+# the exit status and the Qt of the build, or of the folder after a failure (`-`: the
+# folder is still new). AGAIN is the end of the same command a second time: `same` status
+# and last line, or a STATUS with `:QT`: the name of a failed run does not come back after
+# it was refused. SAYS lists what the last line of a failure names; `~a` stands for a Qt that
+# only the output before it has to name. `accept`: the project did not accept the named Qt.
+# `instead`: a variable of the caller has led CMake to another one, and `--qt-path` helps.
+
+# new: no folder. tried_*: the tool has failed there, run with nothing, --qt-path A,
+# -DQt6_DIR=A or -DCMAKE_PREFIX_PATH=A. plain_early, plain_late: plain CMake has failed
+# there before and after it has found A. plain_a: plain CMake has configured it with A.
+# tool_a: accepted with A. no_cache: the same, then CMakeCache.txt removed. tool_none:
+# accepted without Qt.
+FOLDER: new, tried, tried_option, tried_dir, tried_prefix, plain_early, plain_late, plain_a, tool_a, no_cache, tool_none
+# d_*: -DQt6_DIR, -DQt6_ROOT, -DCMAKE_PREFIX_PATH. preset_dir, preset_prefix: the
+# cacheVariables Qt6_DIR, CMAKE_PREFIX_PATH. preset_env: CMAKE_PREFIX_PATH in the
+# environment of a preset, in front of that of the caller.
+NAMER: nobody, option, d_dir, d_root, d_prefix, preset_dir, preset_prefix, preset_env
+# link: a link to A. empty: a folder without a Qt.
+NAMED: -, a, link, twin, b, empty
+# The variable of the caller: CMAKE_PREFIX_PATH, or Qt6_ROOT with QT_ROOT.
+CALLER: nothing, prefix_a, prefix_b, root_a, root_b
+# find_package(Qt6), or find_package(QT NAMES Qt6 Qt5).
+SEARCH: plain, either
+# required, QUIET, required 6.9, QUIET 6.9. Only B is new enough for 6.9.
+NEED: req, opt, min, optmin
+# gui: the project asks for Gui too, which only B has.
+MODULE: core, gui
+
+IF [NAMER] = "nobody" THEN [NAMED] = "-" ELSE [NAMED] <> "-";

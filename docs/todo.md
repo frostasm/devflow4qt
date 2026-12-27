@@ -40,6 +40,39 @@ For the requirements of `setup qt`, which asks CMake for the needs of a project
 - How it asks a project that CMake 4 refuses because of an old `cmake_minimum_required`. The variable
   `CMAKE_POLICY_VERSION_MINIMUM` helps.
 
+## Another version of the tool than the project names
+
+For the requirements of `format` and `check`. A project can name the version of the tool in `pyproject.toml` or as the `rev` of its
+hooks, while the user starts another one. That one can bring another clang-format or clang-tidy, and then the result differs from
+that of the CI or of a hook.
+
+- Whether the tool says so. Proposal: a warning on standard error, and the command goes on.
+- Where it reads the version. The standard library of Python reads TOML, such as `uv.lock`, but not the YAML of
+  `.pre-commit-config.yaml`.
+
+## Settings of a project
+
+For the requirements of `check`. The tool has no file for settings: it uses the files that a project has anyway, and options. `check` may be
+the first command that needs more, such as a threshold for the coverage or a step that a project does not want.
+
+- Whether a file is needed at all. A step runs only when the project has the settings of its program, which may be enough.
+- Its name. Proposal: `devflow4qt.toml` in the folder of the project, because a C++ project often has no `pyproject.toml`.
+- Whether it can name the exact version of Qt, such as `qt = "6.8.3"`, so that every developer and the CI build with the same one. For now
+  each of them gives `--qt-version`.
+
+Such a file stays optional: a project without it works with the tool too.
+
+## A log beside the screen
+
+For every command. `devflow4qt build --verbose > build.log 2>&1` saves a run, but then the screen stays empty. An option `--log-file FILE` would
+write both. Two reviews showed what it has to solve first:
+
+- It may not write into a file of the project by mistake, such as `uv.lock`, nor into a folder that the tool empties.
+- The output of the programs goes through the tool, so they no longer write to a terminal: colors and progress change, and a program
+  of `run` can behave differently.
+- A process that stays in the background keeps the output open, and the command may not wait for it.
+- What the exit status is when the log cannot be written any more.
+
 ## Packages for users
 
 `install` puts a program into a folder. A `.deb`, an AppImage or a Flatpak would be easier to hand to a user, but each of them is a

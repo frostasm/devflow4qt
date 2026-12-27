@@ -1,0 +1,8 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: say what --verbose shows and where a choice comes from"
+  - "docs: leave a log file out of the first release"
+findings: 21
+taken_over: all
+notes: >-
+  Most findings are about `--log-file`. The owner has taken this option out of 0.1.0 because of them; docs/todo.md keeps what it has to solve.

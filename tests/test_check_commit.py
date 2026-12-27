@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from tests.samples import CYRILLIC, HOME, TOKEN
+from tests.support import git
 
 SCRIPT = runpy.run_path(str(Path(__file__).parents[1] / "scripts/check_commit.py"))
 SCISSORS = SCRIPT["SCISSORS"]
@@ -288,7 +289,7 @@ def test_settings_of_git_do_not_change_the_trailers(
         monkeypatch.setenv("GIT_CONFIG_VALUE_0", value)
     else:
         config = tmp_path / ".gitconfig"
-        subprocess.run(["git", "config", "--file", config, setting, value], check=True)
+        git(tmp_path, "config", "--file", str(config), setting, value)
         monkeypatch.setenv("HOME", str(tmp_path))
     assert trailer_problems(f"{GOOD}\n\nGenerated-by: codex", by_agent=True) == []
     assert trailer_problems(f"{GOOD}\n\nReviewed-by: broken") == [

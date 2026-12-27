@@ -1,0 +1,463 @@
+"""The programs that the tool starts: their versions and their folders."""
+
+import contextlib
+import hashlib
+import json
+import os
+import platform
+import re
+import shlex
+import shutil
+import sys
+import sysconfig
+import time
+import tomllib
+from collections.abc import Sequence
+from dataclasses import dataclass
+from importlib import resources
+from pathlib import Path
+from typing import Any, Final, override
+
+from devflow4qt.output import COMMAND, Output, Status, ToolError, shown, unreadable
+from devflow4qt.process import Command, ask, run
+
+# Where the package of a program has it, below the folder of its installation. The last
+# place is that of the version of the tool. Older packages of Ninja have a script of
+# Python there, so their place stands first.
+_PLACES: Final = {
+    "cmake": ("cmake/data/bin/cmake",),
+    "ninja": ("ninja/data/bin/ninja", "bin/ninja"),
+}
+_LOCK_FILE: Final = "uv.lock"  # also the origin of a version that it fixes
+_PYPROJECT: Final = "pyproject.toml"
+_GROUP: Final = "dev"
+# The name at the start of a requirement.
+_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_UV_ADDRESS: Final = "https://docs.astral.sh/uv/getting-started/installation/"
+_LEFT_OVER_AGE: Final = 24 * 60 * 60  # seconds
+
+
+@dataclass(frozen=True)
+class Program:
+    """A program that the tool starts.
+
+    Attributes:
+        name: Its name, which is that of its package.
+        version: Its version; empty when a dry run cannot know it.
+        path: The program itself, which a dry run may not have installed.
+        origin: Who has named the version: `devflow4qt` or `uv.lock`.
+    """
+
+    name: str
+    version: str
+    path: Path
+    origin: str
+
+
+@dataclass(frozen=True)
+class _Locked:
+    """What a lock file says about a program: the requirements, with their markers."""
+
+    lock: Path
+    lines: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Installation(Command):
+    """`uv pip install` into a temporary folder.
+
+    Its line also does what the tool does itself before and after: it makes the folder
+    of data and gives the temporary folder its final name.
+    """
+
+    temporary: Path
+    final: Path
+
+    @override
+    def text(self) -> str:
+        data, temporary, final = (
+            shlex.quote(str(path))
+            for path in (self.final.parents[1], self.temporary, self.final)
+        )
+        return f"mkdir -p {data} && {super().text()} && mv -T {temporary} {final}"
+
+
+def data_folder() -> Path:
+    """Return the folder of data of the tool, which may not be there yet."""
+    base = Path(os.environ.get("XDG_DATA_HOME", ""))
+    if not base.is_absolute():
+        base = Path.home() / ".local/share"
+    return base / COMMAND
+
+
+def find_programs(
+    names: Sequence[str], project: Path, output: Output
+) -> dict[str, Program]:
+    """Return programs of the tool, and install those that are not there.
+
+    A version that the `uv.lock` of the project fixes for its group `dev` wins over
+    that of the tool.
+
+    Args:
+        names: The programs that are needed, such as `cmake`.
+        project: The folder of the project.
+        output: Where the commands and notices go. A dry run installs nothing.
+
+    Returns:
+        Each program by its name.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        ToolError: A setting of the project is wrong, uv is missing, or a program
+            cannot be installed.
+    """
+    fixed = _locked_requirements(names, project, output)
+    programs = {}
+    for name in names:
+        program = None
+        if name in fixed:
+            program = _locked_program(name, fixed[name], project, output)
+            if program is None:
+                output.notice(
+                    f"no line of {shown(fixed[name].lock)} for {name} is for this "
+                    "computer; the version of the tool is used"
+                )
+        programs[name] = program or _program_of_the_tool(name, project, output)
+        output.detail(_described(programs[name]))
+    return programs
+
+
+def _described(program: Program) -> str:
+    title = " ".join(filter(None, (program.name, program.version)))
+    place = f" at {shown(program.path)}"
+    if not program.path.exists():
+        place = ", not installed yet"
+    return f"{title}{place} (the version of {program.origin})"
+
+
+def _program_of_the_tool(name: str, project: Path, output: Output) -> Program:
+    versions = resources.files("devflow4qt").joinpath("data", "programs.json")
+    version = json.loads(versions.read_text(encoding="utf-8"))[name]
+    requirements = [f"{name}=={version}"]
+    program = _provide(
+        name, version, requirements, origin=COMMAND, project=project, output=output
+    )
+    assert program is not None  # noqa: S101 - its one line has no marker
+    return program
+
+
+def _locked_program(
+    name: str, locked: _Locked, project: Path, output: Output
+) -> Program | None:
+    """Return the program of the lines of a lock; None when none is for this computer."""
+    if not locked.lines:
+        return None
+    # Only a single line without a marker tells the version; otherwise uv has to choose.
+    pin = re.fullmatch(rf"{name}==([\w.+!-]+)", "\n".join(locked.lines))
+    version = pin[1] if pin else ""
+    return _provide(
+        name, version, locked.lines, origin=_LOCK_FILE, project=project, output=output
+    )
+
+
+def _provide(
+    name: str,
+    version: str,
+    requirements: Sequence[str],
+    *,
+    origin: str,
+    project: Path,
+    output: Output,
+) -> Program | None:
+    """Return the program of the folder for these requirements, installed if needed.
+
+    Args:
+        name: The program.
+        version: The version of the only requirement; empty when uv has to choose.
+        requirements: What uv is asked to install.
+        origin: Who has named the requirements.
+        project: The folder of the project.
+        output: Where the command goes.
+
+    Returns:
+        The program, or None when no requirement is for this computer.
+    """
+    folder = data_folder() / "programs" / f"{name}-{version or _digest(requirements)}"
+    try:
+        there = folder.exists()
+    except OSError as error:
+        raise _cannot_make(folder, error) from error
+    if not there:
+        _install(name, folder, requirements, project, output)
+        if output.dry_run:
+            if not version:
+                output.unknown(f"which version of {name} is for this computer")
+            elif origin != COMMAND and len(_PLACES[name]) > 1:
+                output.unknown(
+                    f"where the package of {name} {version} has its program; "
+                    "the commands name the place of newer packages"
+                )
+            return Program(name, version, folder / _PLACES[name][-1], origin)
+    found = version or _installed_version(folder, name)
+    if found is None:
+        return None
+    path = _program_in(folder, name)
+    if path is None:
+        problem = f"{shown(folder)} has no program {name}; remove this folder"
+        if not output.dry_run:
+            raise ToolError(f"{problem} and run the command again")
+        output.notice(f"a real run would fail, because {problem}")
+        path = folder / _PLACES[name][-1]
+    return Program(name, found, path, origin)
+
+
+def _install(
+    name: str,
+    folder: Path,
+    requirements: Sequence[str],
+    project: Path,
+    output: Output,
+) -> None:
+    """Install requirements into a folder, which has its name only when complete."""
+    uv = _find_uv()
+    if uv is None:
+        if not output.dry_run:
+            raise _no_uv()
+        output.notice(
+            f"uv is not there, and a real run needs it to install {name}: {_UV_ADDRESS}"
+        )
+        uv = "uv"
+    data = folder.parents[1]
+    temporary = _temporary(folder)
+    command = _Installation(
+        (
+            *(uv, "pip", "install", "--directory", str(data)),
+            *("--python", sys.executable, "--only-binary", ":all:"),
+            *("--link-mode", "copy", "--target", str(temporary), *requirements),
+        ),
+        project,
+        temporary=temporary,
+        final=folder,
+    )
+    if not output.dry_run:
+        _remove_left_overs(folder.parent)
+        shutil.rmtree(temporary, ignore_errors=True)
+        try:
+            data.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise _cannot_make(data, error) from error
+    wanted = " ".join(requirements)
+    if run(command, output, what=f"installing {wanted} with uv") != 0:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise ToolError(
+            f"uv could not install {wanted}; see its message above, "
+            "and run the command again when the reason is gone"
+        )
+    if output.dry_run:
+        return
+    # Without a package, no requirement is for this computer: that is an answer too.
+    if _installed_version(temporary, name) and not _program_in(temporary, name):
+        shutil.rmtree(temporary)
+        raise ToolError(
+            f"the package {wanted} has no program {name} at the known places; "
+            f"report this to {COMMAND}"
+        )
+    try:
+        temporary.rename(folder)
+    except OSError as error:
+        if not folder.is_dir():
+            raise _cannot_make(folder, error) from error
+        shutil.rmtree(temporary)  # another run was faster
+
+
+def _cannot_make(folder: Path, error: OSError) -> ToolError:
+    return ToolError(
+        f"cannot make {shown(folder)}: {error.strerror}; "
+        "allow writing there or set XDG_DATA_HOME"
+    )
+
+
+def _temporary(folder: Path) -> Path:
+    """Return where this process installs what is `folder` when it is complete."""
+    return folder.with_name(f"{folder.name}.{os.getpid()}.tmp")
+
+
+# The names that `_temporary()` makes, for any program and in any process: with a version,
+# or with what `_digest()` returns.
+_TEMPORARY_NAME: Final = re.compile(
+    rf"(?:{'|'.join(_PLACES)})-(?:\d.*|[0-9a-f]{{16}})\.\d+\.tmp"
+)
+
+
+def _remove_left_overs(programs: Path) -> None:
+    """Remove what interrupted installations have left, once it is old."""
+    oldest = time.time() - _LEFT_OVER_AGE
+    for folder in programs.glob("*.tmp"):
+        if not _TEMPORARY_NAME.fullmatch(folder.name):
+            continue  # not from the tool
+        with contextlib.suppress(OSError):  # another run removes it too
+            if folder.stat().st_mtime < oldest:
+                shutil.rmtree(folder)
+
+
+def _digest(requirements: Sequence[str]) -> str:
+    """Name the choice that uv makes, which can differ on another computer."""
+    text = "\n".join(
+        [*requirements, platform.python_version(), sysconfig.get_platform()]
+    )
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _installed_version(folder: Path, name: str) -> str | None:
+    """Return the version of the package in a folder; None when it is not there."""
+    for found in folder.glob(f"{name}-*.dist-info"):
+        return found.name.removeprefix(f"{name}-").removesuffix(".dist-info")
+    return None
+
+
+def _program_in(folder: Path, name: str) -> Path | None:
+    paths = (folder / place for place in _PLACES[name])
+    return next((path for path in paths if path.is_file()), None)
+
+
+def _find_uv() -> str | None:
+    """Return the path of the uv that has started the tool, or of that in PATH."""
+    found = shutil.which(os.environ.get("UV") or "uv")
+    return str(Path(found).absolute()) if found else None
+
+
+def _no_uv() -> ToolError:
+    return ToolError(f"uv is not there; install it: {_UV_ADDRESS}", Status.MISSING)
+
+
+def _locked_requirements(
+    names: Sequence[str], project: Path, output: Output
+) -> dict[str, _Locked]:
+    """Return what `uv.lock` says about the programs that the group `dev` names."""
+    pyproject = project / _PYPROJECT
+    in_group = _names_in_group(_read_toml(pyproject))
+    wanted = [name for name in names if name in in_group]
+    if not wanted:
+        return {}
+    lock = _lock_file(project)
+    if lock is None:
+        output.notice(
+            f"the versions of {' and '.join(wanted)} in the group {_GROUP} of "
+            f"{shown(pyproject)} do not count without {_LOCK_FILE}; "
+            "run uv lock to fix them"
+        )
+        return {}
+    uv = _find_uv()
+    if uv is None:
+        if not output.dry_run:
+            raise _no_uv()
+        output.unknown(f"which versions {shown(lock)} fixes, because uv is not there")
+        return {}
+    lines = _export(uv, lock, project, output)
+    return {
+        name: _Locked(lock, tuple(line for line in lines if _name_of(line) == name))
+        for name in wanted
+    }
+
+
+def _export(uv: str, lock: Path, project: Path, output: Output) -> list[str]:
+    """Ask uv for the fixed versions of the group `dev`; it installs nothing."""
+    command = Command(
+        (
+            *(uv, "export", "--locked", "--only-group", _GROUP, "--no-emit-project"),
+            *("--no-header", "--no-annotate", "--no-hashes"),
+            *("--project", str(project)),
+        ),
+        project,
+        # The variables of the caller that would leave the group out or refuse --locked.
+        changes={
+            "UV_FROZEN": None,
+            "UV_NO_DEV": None,
+            "UV_NO_GROUP": None,
+            "UV_PYTHON_DOWNLOADS": ("never",),
+        },
+    )
+    answer = ask(command)
+    if answer.returncode != 0:
+        output.failure(command.text(), answer.stderr)
+        raise ToolError(
+            f"{shown(lock)} does not give the versions of the group {_GROUP}; see the "
+            f"message of uv above, and run uv lock in {shown(lock.parent)} "
+            "when the file is out of date",
+            Status.WRONG,
+        )
+    return answer.stdout.splitlines()
+
+
+def _lock_file(project: Path) -> Path | None:
+    """Return the lock of the project, or of the workspace that it is a member of."""
+    if (project / _LOCK_FILE).is_file():
+        return project / _LOCK_FILE
+    for folder in project.parents:
+        if _is_workspace_root(folder / _PYPROJECT):
+            lock = folder / _LOCK_FILE
+            return lock if lock.is_file() else None
+    return None
+
+
+def _is_workspace_root(pyproject: Path) -> bool:
+    try:
+        data = _read_toml(pyproject)
+    except ToolError:
+        return False  # not a file of this project
+    match data:
+        case {"tool": {"uv": {"workspace": _}}}:
+            return True
+    return False
+
+
+def _read_toml(path: Path) -> dict[str, Any]:
+    """Return the content of a TOML file, empty when there is none."""
+    try:
+        with path.open("rb") as file:
+            return tomllib.load(file)
+    except FileNotFoundError:
+        return {}
+    except OSError as error:
+        raise unreadable(error) from error
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        raise ToolError(
+            f"{shown(path)} is no valid TOML: {error}; correct it", Status.WRONG
+        ) from error
+
+
+def _names_in_group(pyproject: dict[str, Any]) -> set[str]:
+    """Return the names of the packages in the group `dev` and those that it includes.
+
+    What has another shape than a group is left to uv to complain about.
+    """
+    match pyproject:
+        case {"dependency-groups": dict(table)}:
+            groups = {_normalized(name): entries for name, entries in table.items()}
+        case _:
+            return set()
+    names: set[str] = set()
+    waiting, seen = [_GROUP], set()
+    while waiting:
+        group = waiting.pop()
+        entries = groups.get(group)
+        if group in seen or not isinstance(entries, list):
+            continue
+        seen.add(group)
+        for entry in entries:
+            match entry:
+                case str():
+                    names.add(_name_of(entry))
+                case {"include-group": str(included)}:
+                    waiting.append(_normalized(included))
+    return names
+
+
+def _name_of(requirement: str) -> str:
+    """Return the package of a requirement; empty for a line without one."""
+    found = _NAME.match(requirement.lstrip())
+    return _normalized(found[0]) if found else ""
+
+
+def _normalized(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()

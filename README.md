@@ -21,7 +21,7 @@ for it but a `CMakeLists.txt` that asks for Qt 6; what else the tool uses when i
 
 It does not replace CMake. Plain CMake, CTest and an editor stay a full way to work, in the same
 folders and with the presets of the project, and the tool prints the commands that it starts. Every developer
-decides whether to use it.
+decides whether to use it. What else the tool wants to be, and what not, is in [docs/goal.md](docs/goal.md).
 
 ### Which Qt a project gets
 
@@ -38,12 +38,32 @@ for that. A Qt on the computer that fits is used as it is. Otherwise
 
 ## Status
 
-In preparation. Nothing is released yet, and the command `devflow4qt` only prints its help and its
-version so far. To try it from a checkout:
+In preparation: nothing is released yet. `build` works on Linux, the other commands are still to come.
+
+## Build a project
+
+To try the current state, start it through [uv](https://docs.astral.sh/uv/) in the folder of a Qt project:
 
 ```sh
-uv run --locked devflow4qt --help
+uvx --from git+https://github.com/frostasm/devflow4qt devflow4qt build
 ```
+
+`uv tool install git+https://github.com/frostasm/devflow4qt` makes it the command `devflow4qt` of your user. Then:
+
+| Command | What it does |
+|---|---|
+| `devflow4qt build` | a Debug build in `build/dev`; of a preset, when the project has one with the name `dev` |
+| `devflow4qt build --preset asan` | a build whose programs report memory errors, leaks and undefined behavior while they run |
+| `devflow4qt build --qt-path ~/Qt/6.8.3/gcc_64` | a new build folder with this Qt |
+| `devflow4qt build --dry-run` | prints the commands, and changes nothing |
+
+- It installs CMake and Ninja for itself, not into the system. The project needs a compiler and a Qt.
+- It prints every command that it starts, so you can go on with plain CMake in the same folder.
+- A build folder keeps its Qt. When CMake would take another one, the build stops and says how to go on.
+- A CMake below 4.0, which a project can choose, prints the variables in the `environment` of a preset with their values. So a
+  token that a preset passes on is in the log then, as with plain CMake.
+
+`devflow4qt build --help` has every option, with examples.
 
 ## Start it in a project
 

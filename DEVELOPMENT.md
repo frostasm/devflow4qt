@@ -4,6 +4,8 @@
 
 Linux x86_64, git and uv 0.11.16 or newer are required. uv installs Python 3.12 when missing.
 Every other development tool, including prek 0.5.7, comes from the pinned dev dependency group.
+Some tests compile C++ with GCC. Most need no Qt, because they use small stand-ins for one; see
+[Tests and coverage](#tests-and-coverage) for those that need it.
 
 ## Toolset
 
@@ -17,13 +19,16 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 | typos | spelling in code, comments, docstrings and documentation | `[tool.typos]` |
 | ty | type checking | `[tool.ty]` |
 | mypy (`--strict`) | second, strict type checker | `[tool.mypy]` |
-| pytest, pytest-cov, coverage | tests and branch coverage (threshold 90%) | `[tool.pytest]`, `[tool.coverage.*]` |
+| pytest, pytest-cov, coverage | tests and branch coverage (threshold 95%) | `[tool.pytest]`, `[tool.coverage.*]` |
+| pytest-xdist | tests at the same time: `uv run --locked pytest -n 4` | |
+| Hypothesis | the search for mutations that no test notices expects it; no test uses it yet | |
 | prek | hooks for commits, their messages and pushes | `.pre-commit-config.yaml` |
 | betterleaks | scan for secrets, as a commit hook and in CI | |
 | `scripts/check.py` | the one full check used by people, agents and CI | |
 | `scripts/check` | executable wrapper that runs `scripts/check.py` | |
 | `scripts/check_commit.py` | texts, messages and secrets, for the commit hooks | |
 | `scripts/private_text.py` | text from private lists, for the commit hooks | [Private text](#private-text) |
+| `scripts/check_scenarios.py` | every scenario of the requirements has a test, a step of the full check | [Tests and coverage](#tests-and-coverage) |
 | `scripts/check_release_tag.py` | validates a release tag against the version | |
 
 ## Typical workflow
@@ -42,11 +47,20 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 ## Project structure
 
 - `src/devflow4qt/`: the typed package, its `__version__` and `py.typed`.
-- `src/devflow4qt/cli.py` and `__main__.py`: argparse command `devflow4qt`.
-- `tests/`: tests of the version, the CLI and the commit hooks.
+- `src/devflow4qt/cli.py` and `__main__.py`: argparse command `devflow4qt`. `build.py` is the command
+  `build`; the other modules serve all commands, and the first line of each says what for.
+- `src/devflow4qt/data/`: the versions of CMake and Ninja, and the files that CMake runs.
+- `tests/`: `test_build*.py` start the command and look at what it prints and leaves; the others test one
+  module, a script or the commit hooks. Helpers for more than one file are in `support.py` and `processes.py`.
+- `tests/data/*.pict` and `*.tsv`: combinations that [PICT](https://github.com/microsoft/pict) has chosen. Each
+  model says how to make its table anew. There are two kinds. `build.tsv` has all options of a command and the
+  states of a project, and no result: every row has to keep the general rules of `tests/rules.py`, which hold for
+  any command. `qt.tsv` has parameters that act on each other, here build folder, named Qt and project, and the
+  expected results in it are written by hand.
 - `scripts/check.py`: the full check, also run by the executable wrapper `scripts/check`;
   `scripts/check_commit.py`: the checks of the commit hooks for texts, messages and secrets;
   `scripts/private_text.py`: the check of the commit hooks for text from private lists;
+  `scripts/check_scenarios.py`: the comparison of the scenarios with the tests;
   `scripts/check_release_tag.py`: release-tag validation.
 - `pyproject.toml` and `uv.lock`: metadata, dependency pins and reproducible resolution.
 - `.pre-commit-config.yaml`: the hooks for commits and pushes.
@@ -84,7 +98,7 @@ uv run --locked scripts/check.py
 People, agents and CI use this command. `./scripts/check` is an equivalent wrapper for
 tools that expect an executable at that path; it runs the same command from the project root
 with the same arguments and exit code. The check runs locked sync, Ruff lint without fixes,
-Ruff format verification, typos, ty, strict mypy, tests with coverage collection, then coverage reporting.
+Ruff format verification, typos, the comparison of the scenarios with the tests, ty, strict mypy, tests with coverage collection, then coverage reporting.
 It changes neither source nor configuration nor `uv.lock`; ignored caches are allowed.
 Sync failure stops immediately; other independent checks continue and are summarized.
 Coverage reporting is skipped after failed tests.
@@ -117,6 +131,7 @@ Ubuntu 24.04 with Python 3.12, so a result comes as soon as the slowest group is
 | full check | `./scripts/check` |
 | hooks on all files | `prek run --all-files`, because a hook on a computer can be missing or skipped |
 | package | builds the package and starts the command from it, outside of the repository |
+| real Qt | the tests with the mark `qt`, with the Qt 6.4 of Ubuntu 24.04 and Qt 6.8.3 of the official installer |
 
 The rules for commit messages and the private lists are checked only on the computer. A new group is one more entry in
 the matrix of the workflow; it may not need the result of another one.
@@ -124,6 +139,20 @@ the matrix of the workflow; it may not need the result of another one.
 The check syncs the locked environment itself and fails on a stale `uv.lock`. The actions are
 pinned to full commit SHAs, each with its version in a comment: when updating one, change both.
 To test newer Python versions as well, add the commands of [Python versions](#python-versions).
+
+## Branches
+
+`main` is the only branch that stays, and the full check passes on each of its merges. Its history is never rewritten.
+
+1. A task gets a branch from `main`, named after its type and its [change](openspec/README.md): `feat/0001-add-cli`. A small correction has no
+   number: `fix/<name>`. A branch starts from another one only when the task cannot do without it.
+2. The history of a branch is linear, without merges in it. Before the merge, rebase the branch onto `main`, run the full check, and have it reviewed. A branch that was pushed already is
+   replaced with `git push --force-with-lease`.
+3. Merge with `git merge --no-ff` and without squashing: the commits say who wrote and who reviewed a change. Then remove the branch with
+   `git branch -d`.
+4. A release is a tag on `main` (see [Releasing](#releasing)). There are no branches for releases.
+
+The maintainers need no pull request for this. Everybody else is welcome to open one.
 
 ## Commits
 
@@ -224,15 +253,30 @@ uv run --locked pytest -k version
 uv run --locked pytest --cov
 ```
 
+The tests with the mark `qt` use two real Qts and are skipped without them. Name their folders in
+`DEVFLOW4QT_TEST_QT`, the older one first:
+`DEVFLOW4QT_TEST_QT=/usr:~/Qt/6.8.3/gcc_64 uv run --locked pytest -n 4 -m qt`. The group `real Qt` of
+`.github/workflows/ci.yml` names the packages of Ubuntu 24.04 that they need; it sets
+`DEVFLOW4QT_NEEDS_QT=1`, with which a missing Qt fails these tests instead of skipping them.
+
 Plain pytest runs no coverage measurement or threshold check. `pytest --cov` collects and
 reports coverage and fails below the configured threshold. The full check separates collection
-(`pytest --cov --cov-report= --cov-fail-under=0`) from `coverage report`.
+(`pytest -n auto --maxprocesses 8 --cov --cov-report= --cov-fail-under=0`) from `coverage report`.
 
-`[tool.coverage.run]` enables branch measurement and `source_pkgs = ["devflow4qt"]`.
+`[tool.coverage.run]` enables branch measurement and `source_pkgs = ["devflow4qt"]`, also in the processes that a test
+starts. Code that only the keeper itself runs is not seen, because it runs in an isolated Python.
 Only package code counts; tests and scripts do not. Modules that no test imports show as 0%.
-When renaming the package, update `source_pkgs`. `[tool.coverage.report] fail_under = 90`
-is the initial threshold: change it deliberately, record why, and obtain the owner's consent
-before lowering it.
+When renaming the package, update `source_pkgs`. `[tool.coverage.report] fail_under = 95`
+is the threshold that the owner has chosen: change it deliberately, record why, and obtain the
+owner's consent before lowering it.
+
+A test that shows a scenario of the [requirements](openspec/README.md) names it. The full check fails when a scenario in
+force has no test, or when a mark names none:
+
+```python
+@pytest.mark.scenario("build", "First build")
+def test_first_build() -> None: ...
+```
 
 ## Spell checking
 

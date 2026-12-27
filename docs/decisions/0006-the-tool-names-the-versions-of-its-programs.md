@@ -26,8 +26,8 @@ Who names the versions?
 
 ## Decision Outcome
 
-The versions are data of the tool ([adr-0004](0004-what-goes-stale-is-data-in-json-files.md)). uv installs the programs into an
-environment in the folder of data of the tool, one for each set of versions. The cache of uv is not the place for them: a
+The versions are data of the tool ([adr-0004](0004-what-goes-stale-is-data-in-json-files.md)). uv installs them into
+the folder of data of the tool, each program in each version into a folder of its own (owner, 2026-12-26), so that projects share what is the same. The cache of uv is not the place for them: a
 build folder remembers the paths of its CMake and Ninja, and a cache can be emptied at any time.
 
 A version in the group `dev` of the `pyproject.toml` of a project wins when its `uv.lock` fixes it. The tool never writes this file.

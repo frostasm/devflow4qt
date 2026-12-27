@@ -2,7 +2,7 @@
 name = "devflow4qt"
 version = "0.1.0"
 # One-line summary shown by package indexes.
-description = "One command line to set up, build, test, check and install Qt 6 projects that use CMake."
+description = "One command line for Qt 6 projects that use CMake."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -36,10 +36,12 @@ module-name = "devflow4qt"
 dev = [
     "betterleaks-cli==2.0.3",
     "coverage==7.17.0",
+    "hypothesis==6.170.15",
     "mypy==2.4.0",
     "pytest==9.2.0",
     "prek==0.5.7",
     "pytest-cov==7.1.0",
+    "pytest-xdist==3.8.0",
     "ruff==0.17.3",
     "ty==0.0.92",
     "typos==1.51.1",
@@ -48,6 +50,8 @@ dev = [
 [tool.ruff]
 line-length = 88
 src = ["src", "tests"]  # first-party import roots of the src layout
+# Reports of reviews stay as they were written; ruff also formats the code blocks of Markdown.
+extend-exclude = ["openspec/**/reviews"]
 
 [tool.ruff.lint]
 # Explicit selection protects against changed defaults (ruff 0.16 changed the
@@ -131,6 +135,10 @@ testpaths = ["tests"]
 addopts = ["-ra"]
 strict = true
 filterwarnings = ["error"]
+markers = [
+  "scenario(capability, name): the scenario of the requirements that this test shows",
+  "qt: needs two real Qts, whose folders DEVFLOW4QT_TEST_QT names",
+]
 
 [tool.mypy]
 files = ["src", "tests", "scripts"]
@@ -166,7 +174,9 @@ extend-ignore-re = ['\b[0-9a-f]*[0-9][0-9a-f]*\b']
 [tool.coverage.run]
 branch = true
 source_pkgs = ["devflow4qt"]
+# Tests of signals and terminals start the tool as a process of its own.
+patch = ["subprocess"]
 
 [tool.coverage.report]
-fail_under = 90
+fail_under = 95
 show_missing = true

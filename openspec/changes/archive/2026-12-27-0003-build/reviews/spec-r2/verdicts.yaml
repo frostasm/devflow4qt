@@ -1,0 +1,19 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: close the gaps in the requirements of build after a second review"
+  - "test: count the mark of a scenario only at a test function"
+findings: 27
+taken_over: all others; what the models had only inferred was tried first with CMake 4.4.5, Ninja 1.13.0 and Qt 6.4.2, 6.8.3 and 6.10.1
+rejected:
+  - finding: claude-opus-5-6 7 and gpt-6.2-sol 4, in part
+    reason: >-
+      After SIGKILL a new run does not only wait for the programs of the old one. The tool stops them, because nobody sees any more that they are running.
+  - finding: gpt-6.2-sol 1, in part
+    reason: >-
+      The command that removes a folder is still shown for a folder in the project that holds no other build folder. Without it a user would not know how to change the Qt.
+  - finding: gpt-6.2-sol 2, in part
+    reason: >-
+      When a project stops looking for Qt 6, its cache still names the old one, and so does the last line. The build is not wrong, and the cache cannot tell the difference.
+  - finding: gpt-6.2-sol 8
+    reason: >-
+      In a pipe the messages of the level STATUS are left out, also those of a project. CMake writes its own progress with this level, and `--verbose` shows all of them.

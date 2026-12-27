@@ -22,8 +22,11 @@ jobs:
             run: >-
               uv run --locked betterleaks git . --include=merges,commit-messages
               --redact --no-allow-signatures --no-color
+          # The tool brings its own CMake and Ninja, so no test may need those of the computer.
           - group: full check
-            run: ./scripts/check
+            run: |
+              sudo rm -f /usr/bin/{cmake,ninja} /usr/local/bin/{cmake,ninja}
+              ./scripts/check
           # Two hooks would pass without a check: here is nothing staged and no private list.
           - group: hooks on all files
             run: SKIP=secrets,private-text uv run --locked prek run --all-files
@@ -34,6 +37,19 @@ jobs:
               cd "$RUNNER_TEMP"
               uvx --from "$GITHUB_WORKSPACE"/dist/*.whl devflow4qt --version
               uvx --from "$GITHUB_WORKSPACE"/dist/*.whl devflow4qt --help
+          # The tests with the mark `qt` need two real Qts: Ubuntu's, with the QML modules
+          # that Qt Quick Test loads, and one of the official installer, of which the
+          # other archives are not used. Only this group pays for the downloads.
+          - group: real Qt
+            run: |
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends \
+                qt6-base-dev qt6-declarative-dev qml6-module-qttest \
+                qml6-module-qtquick-window qml6-module-qtqml-workerscript
+              uvx --from aqtinstall==3.3.0 aqt install-qt linux desktop 6.8.3 linux_gcc_64 \
+                --archives icu qtbase qtdeclarative --outputdir "$RUNNER_TEMP/qt"
+              DEVFLOW4QT_NEEDS_QT=1 DEVFLOW4QT_TEST_QT="/usr:$RUNNER_TEMP/qt/6.8.3/gcc_64" \
+                uv run --locked pytest -n 4 -m qt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -1,0 +1,28 @@
+{
+ "configurations": [
+  {
+   "name": "",
+   "targets": [
+    {
+     "name": "app",
+     "id": "app::@6890427a1f51a3e7e1df",
+     "jsonFile": "target-app-cce34cfe43c32108f412.json"
+    },
+    {
+     "name": "core",
+     "id": "core::@6890427a1f51a3e7e1df",
+     "jsonFile": "target-core-d497926c9450d9c67160.json"
+    },
+    {
+     "name": "docs",
+     "id": "docs::@6890427a1f51a3e7e1df",
+     "jsonFile": "target-docs-c9a0dd676d13e1b2f3e9.json"
+    }
+   ]
+  }
+ ],
+ "paths": {
+  "build": "/project/build/dev",
+  "source": "/project"
+ }
+}

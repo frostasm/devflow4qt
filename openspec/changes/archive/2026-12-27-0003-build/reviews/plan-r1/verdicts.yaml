@@ -1,0 +1,22 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: simplify a second try of build and correct the design after a review of the plan"
+note: The plan itself is a working file of the agent and not in the repository. Its findings were corrected there.
+findings: 41
+taken_over: all others; what decides the design was tried first with CMake 4.4.5, Ninja 1.13.0 and Qt 6.4.2, 6.8.3 and 6.10.1
+other_way:
+  - finding: gpt-6.3-astra 1
+    reason: >-
+      Nothing is cleared by a pattern any more. The tool configures from scratch and gives the options of the failed runs again. Where plain CMake has failed, only entries that say NOTFOUND are removed.
+  - finding: claude-opus-5-6 2 and 8, gpt-6.3-astra 5
+    reason: The record holds the options of the failed runs, not a Qt. Those that name a Qt are dropped after a refusal, and count only when the new run names none.
+rejected:
+  - finding: gpt-6.3-astra 2
+    reason: >-
+      True, and tried: a module that is missing in an optional search leaves no trace in the files or in the log of CMake. The project is built as with plain CMake, and only the last line names a Qt that was not used.
+      The design lists it under its risks.
+  - finding: gpt-6.3-astra 8, in part
+    reason: >-
+      The cache that was put back is newer than the rules, so CMake configures again before a plain build. Only a project that switches this off with CMAKE_SUPPRESS_REGENERATION could build the refused rules. The design lists it under its risks.
+  - finding: gpt-6.3-astra 14, in part
+    reason: Tests of scenarios that need the whole command stay in later tasks. There a deliberate fault in the code shows that the test notices it.

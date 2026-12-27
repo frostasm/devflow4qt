@@ -1,0 +1,28 @@
+{
+ "cmake": {
+  "generator": {
+   "multiConfig": false,
+   "name": "Unix Makefiles"
+  }
+ },
+ "reply": {
+  "client-devflow4qt": {
+   "cmakeFiles-v1": {
+    "jsonFile": "cmakeFiles-v1-1e2df2cf4b47f791fb01.json",
+    "kind": "cmakeFiles",
+    "version": {
+     "major": 1,
+     "minor": 1
+    }
+   },
+   "codemodel-v2": {
+    "jsonFile": "codemodel-v2-ddb6eaf0d26d410efc44.json",
+    "kind": "codemodel",
+    "version": {
+     "major": 2,
+     "minor": 11
+    }
+   }
+  }
+ }
+}

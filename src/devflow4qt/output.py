@@ -1,0 +1,256 @@
+"""What the tool writes itself, and how a command ends early."""
+
+import codecs
+import errno
+import os
+import signal
+import sys
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from enum import IntEnum
+from io import TextIOWrapper
+from pathlib import Path
+from signal import Signals
+from types import FrameType
+from typing import Any, Final, TextIO
+
+COMMAND: Final = "devflow4qt"
+PATIENCE: Final = 1.0  # seconds
+_MARK: Final = f"{COMMAND}: "
+_LAST_STREAM: Final = 2  # the number of standard error
+_KEEP_BYTES: Final = f"{COMMAND}-keep-bytes"  # an error handler of codecs
+
+
+class Status(IntEnum):
+    """Exit status of the tool (adr-0002)."""
+
+    DONE = 0
+    FAILED = 1
+    WRONG = 2  # arguments or settings
+    MISSING = 3
+
+
+class ToolError(Exception):
+    """An expected failure that ends the command."""
+
+    def __init__(self, message: str, status: Status = Status.FAILED) -> None:
+        """Say what is wrong and what helps.
+
+        Args:
+            message: The last line of the run, without its mark.
+            status: The exit status of the tool.
+        """
+        super().__init__(message)
+        self.status = status
+
+
+class Stopped(BaseException):
+    """A signal asked the tool to stop; no `except Exception` catches it."""
+
+    def __init__(self, signal: Signals) -> None:
+        """Keep the signal that stopped the tool."""
+        super().__init__(signal)
+        self.signal = signal
+
+
+@dataclass(frozen=True)
+class Output:
+    """The standard streams as a run uses them.
+
+    Attributes:
+        verbose: Whether details are shown.
+        dry_run: Whether the command lines are what the user has asked for.
+    """
+
+    verbose: bool = False
+    dry_run: bool = False
+
+    @property
+    def short(self) -> bool:
+        """Whether programs should print little: nobody watches and no details."""
+        return not self.verbose and not sys.stdout.isatty()
+
+    def command(self, line: str) -> None:
+        """Print a command line without a mark, so that it can be pasted."""
+        write(sys.stdout if self.dry_run else sys.stderr, f"{line}\n")
+
+    def failure(self, line: str, text: str) -> None:
+        """Show a question to a program that has failed.
+
+        It goes to standard error also in a dry run, which keeps standard output for the
+        lines of a real run.
+
+        Args:
+            line: A command line that shows the same failure.
+            text: The error output of the program.
+        """
+        write(sys.stderr, "\n".join(filter(None, (line, text.rstrip()))) + "\n")
+
+    def notice(self, text: str) -> None:
+        """Tell something that the user should know."""
+        self.last(f"notice: {text}")
+
+    def detail(self, text: str) -> None:
+        """Tell something that only `--verbose` shows.
+
+        It must not hold the value of a variable of the environment, which can be a
+        secret.
+        """
+        if self.verbose:
+            self.last(f"detail: {text}")
+
+    def unknown(self, text: str) -> None:
+        """Name what a dry run cannot know."""
+        self.notice(f"only a real run can find out {text}")
+
+    def last(self, text: str) -> None:
+        """Print a line of the tool to standard error, such as the last one of a run."""
+        write(sys.stderr, f"{_MARK}{text}\n")
+
+
+def shown(path: Path | str) -> str:
+    """Return a path for a message, which has to stay one line."""
+    text = str(path)
+    return text if text.isprintable() else repr(text)
+
+
+def listed(names: Sequence[str]) -> str:
+    """Return one or more names for a message: `A`, `A and B` or `A, B and C`."""
+    *others, last = names
+    return f"{', '.join(others)} and {last}" if others else last
+
+
+def unreadable(error: OSError) -> ToolError:
+    """Return the end of a command that could not read a file or a folder."""
+    return ToolError(
+        f"cannot read {shown(error.filename)}: {error.strerror}; allow reading it",
+        Status.WRONG,
+    )
+
+
+def _keep_bytes(error: Any) -> tuple[str | bytes, int]:  # noqa: ANN401 - passed on
+    """Write the bytes of a path as they are, and escape a letter without an encoding."""
+    try:
+        return codecs.lookup_error("surrogateescape")(error)
+    except UnicodeError:
+        return codecs.lookup_error("backslashreplace")(error)
+
+
+codecs.register_error(_KEEP_BYTES, _keep_bytes)
+
+
+def open_streams() -> None:
+    """Prepare the standard streams, before anything else is opened.
+
+    Those that the caller has closed lead to nothing. Otherwise the next pipe or file gets
+    the number of one, and a program takes it for its output. All of them write the bytes
+    of a path as they are, also when these are no text.
+    """
+    while (null := os.open(os.devnull, os.O_RDWR)) <= _LAST_STREAM:
+        pass
+    # Python gives None for a closed one. A module can have got its number meanwhile: with
+    # OpenSSL it is often /dev/urandom.
+    for number, stream in enumerate((sys.stdin, sys.stdout, sys.stderr)):
+        if stream is None:
+            os.dup2(null, number)
+    os.close(null)
+    if sys.stdout is None:
+        sys.stdout = open(1, "w", encoding="utf-8", closefd=False)  # noqa: SIM115
+    if sys.stderr is None:
+        sys.stderr = open(2, "w", encoding="utf-8", closefd=False)  # noqa: SIM115
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, TextIOWrapper):
+            stream.reconfigure(errors=_KEEP_BYTES)
+
+
+class _StuckError(Exception):
+    """A stream has not taken a text, and the tool has to stop."""
+
+
+class _Patience:
+    """Whether a stream gets only `PATIENCE` for a text, or as long as it wants."""
+
+    is_limited = False
+
+
+def limit_writing(*, limited: bool) -> None:
+    """Say whether the tool has to stop, so that no stream may hold it up any more.
+
+    A pipe that nobody empties, or a terminal that is held, blocks a write for ever. A
+    handler of signals can call this at any time, also in the middle of a write.
+    """
+    _Patience.is_limited = limited
+
+
+def _look(_number: int, _frame: FrameType | None) -> None:
+    """Give up a write that has to end; the handler for the timer of `_watched()`."""
+    if _Patience.is_limited:
+        signal.setitimer(signal.ITIMER_REAL, 0)  # or it could raise once more later
+        raise _StuckError
+
+
+@contextmanager
+def _watched() -> Generator[None]:
+    """Wake a write from time to time, and end it with `_StuckError` when it has to.
+
+    Only a timer reaches every write that blocks. `poll()` calls a terminal ready that
+    does not take a whole line, and a request to stop that comes just before the system
+    begins to write does not interrupt it. A write that goes on loses nothing.
+    """
+    handler = signal.signal(signal.SIGALRM, _look)
+    # A caller can have blocked it, and then nothing would wake the write.
+    mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, (signal.SIGALRM,))
+    signal.setitimer(signal.ITIMER_REAL, PATIENCE, PATIENCE)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        signal.signal(signal.SIGALRM, handler)
+
+
+def flush() -> None:
+    """Write out what the standard streams still hold, as `write()` does."""
+    for stream in (sys.stdout, sys.stderr):
+        write(stream, "")
+
+
+def write(stream: TextIO, text: str) -> None:
+    """Write a text out at once.
+
+    After a request to stop, a stream that does not take the text within `PATIENCE` leads
+    to nothing from then on.
+
+    Raises:
+        Stopped: Nobody reads the output any more.
+        ToolError: The stream cannot be written for another reason, such as a full disk.
+            From then on standard error leads to where it can still be told.
+    """
+    try:
+        with _watched():
+            stream.write(text)
+            stream.flush()
+    except _StuckError:
+        _discard(stream)
+    except OSError as error:
+        if error.errno in (errno.EPIPE, errno.EIO):
+            # A closed pipe, or a terminal that is gone: stop as after a signal.
+            _discard(sys.stdout, sys.stderr)
+            raise Stopped(signal.SIGPIPE) from None
+        _discard(stream)
+        title = "standard output"
+        if stream is sys.stderr:
+            title = "standard error"
+            sys.stderr = sys.stdout
+        raise ToolError(
+            f"cannot write to {title}: {error.strerror}; "
+            "make room, or lead it to another place"
+        ) from error
+
+
+def _discard(*streams: TextIO) -> None:
+    """Lead streams to nothing, so that Python does not complain when it ends."""
+    with Path(os.devnull).open("wb") as null:
+        for stream in streams:
+            os.dup2(null.fileno(), stream.fileno())

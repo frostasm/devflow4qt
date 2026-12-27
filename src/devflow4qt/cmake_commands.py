@@ -1,0 +1,303 @@
+"""How CMake is started: the commands that configure and build a folder."""
+
+import re
+import shutil
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Final, NamedTuple
+
+from devflow4qt.build_choice import GENERATOR, NINJA_GENERATOR, Build
+from devflow4qt.cmake import Model, is_not_found, read_cache
+from devflow4qt.defines import define_options, values_of
+from devflow4qt.foretell import tell_unknown_program
+from devflow4qt.found import Found
+from devflow4qt.missing import COMPILERS
+from devflow4qt.output import Output
+from devflow4qt.process import Command, Value, ask
+from devflow4qt.programs import Program
+from devflow4qt.qt import FOLDER_VARIABLES, names_of_other_qts
+from devflow4qt.qt_choice import Choice, KeptQt
+from devflow4qt.sanitizers import sanitizer_variables
+
+# The variables of CMake for the settings of a new folder, beside `GENERATOR`.
+BUILD_TYPE: Final = "CMAKE_BUILD_TYPE"
+_BUILD_PROGRAM: Final = "CMAKE_MAKE_PROGRAM"
+_RUN_PATH: Final = "CMAKE_INSTALL_RPATH_USE_LINK_PATH"
+# The generator with several configurations that CMake has on every system.
+_SEVERAL_GENERATOR: Final = "Ninja Multi-Config"
+_GENERATORS_OF_NINJA: Final = (NINJA_GENERATOR, _SEVERAL_GENERATOR)
+_CONFIGURATIONS: Final = "CMAKE_CONFIGURATION_TYPES"
+
+# What lets CMake and Ninja print less when nobody watches.
+LOG_LEVEL: Final = "--log-level=NOTICE"
+_QUIET: Final = ("--", "--quiet")
+_QUIET_NINJA: Final = (1, 11)  # the first version that has --quiet
+
+
+class BuildProgram(NamedTuple):
+    """What builds a folder.
+
+    Attributes:
+        generator: The generator of CMake; empty when a dry run cannot know it.
+        path: The build program as the cache names it; empty without one.
+    """
+
+    generator: str
+    path: str
+
+
+def configure_command(
+    cmake: Path,
+    ninja: Program,
+    chosen: Build,
+    found: Found,
+    choice: Choice,
+    *,
+    kept: KeptQt | None,
+    defines: Sequence[str],
+    fresh: bool,
+    short: bool,
+) -> tuple[Command, BuildProgram]:
+    """Return the command that configures the folder of a build.
+
+    Args:
+        cmake: The program CMake.
+        ninja: The Ninja of the tool.
+        chosen: What is built.
+        found: What is in its folder.
+        choice: What names a Qt.
+        kept: The Qt that the folder keeps; None when it can still get any.
+        defines: The `-D` of this run.
+        fresh: Whether CMake has to forget what a failed run has left.
+        short: Whether CMake has to print little.
+
+    Returns:
+        The command, and what builds the folder after it, as far as that is known before
+        CMake has run.
+    """
+    options, program = _configure_options(
+        chosen, found, choice, defines, str(ninja.path)
+    )
+    if fresh:
+        options.insert(0, "--fresh")
+    if short:
+        options.append(LOG_LEVEL)
+    variables = _configure_variables(chosen, found, options, kept or choice)
+    return Command((str(cmake), *options), chosen.project, variables), program
+
+
+def build_command(cmake: Path, chosen: Build, jobs: int | None, *more: str) -> Command:
+    """Return a command that builds; `cmake --build` does not know the preset itself.
+
+    Args:
+        cmake: The program CMake.
+        chosen: What is built.
+        jobs: How many jobs may run at the same time; None leaves it to CMake.
+        more: The last options.
+    """
+    options = ["--build", str(chosen.place)]
+    if jobs is not None:
+        options += ["-j", str(jobs)]
+    args = (str(cmake), *options, *more)
+    project, preset = chosen.project, chosen.preset
+    if preset is None:
+        return Command(args, project)
+    return Command(args, project, preset.changes, preset.untold)
+
+
+def quiet_options(
+    program: BuildProgram, ninja: Program, project: Path, output: Output
+) -> tuple[str, ...]:
+    """Return the options with which a build prints less when nobody watches.
+
+    Args:
+        program: The build program.
+        ninja: The Ninja of the tool, whose version is known without a question.
+        project: The folder of the project.
+        output: How much is shown, and where a dry run says that it cannot know whether
+            the program has such an option; then there are none.
+    """
+    if output.short and _can_be_quiet(program, ninja, project, output):
+        return _QUIET
+    return ()
+
+
+def configured_program(folder: Path, model: Model) -> BuildProgram:
+    """Return what builds a folder that CMake has configured."""
+    return BuildProgram(model.generator, read_cache(folder).get(_BUILD_PROGRAM, ""))
+
+
+def first_configuration(
+    program: BuildProgram, chosen: Build, found: Found, defines: Sequence[str]
+) -> str | None:
+    """Return the first of several configurations that a dry run finds.
+
+    Args:
+        program: What is going to build the folder.
+        chosen: What is built.
+        found: What is in its folder.
+        defines: The `-D` of this run.
+
+    Returns:
+        Its name; None when the generator is not known to have several ones.
+    """
+    if program.generator != _SEVERAL_GENERATOR:
+        return None
+    of_preset = chosen.preset.values if chosen.preset else {}
+    values = {**found.cache, **of_preset, **values_of(defines)}
+    return values.get(_CONFIGURATIONS, "").partition(";")[0] or "Debug"
+
+
+def _configure_options(
+    chosen: Build,
+    found: Found,
+    choice: Choice,
+    defines: Sequence[str],
+    ninja: str,
+) -> tuple[list[str], BuildProgram]:
+    """Return the options of CMake for configuring.
+
+    Args:
+        chosen: What is built.
+        found: What is in its folder.
+        choice: What names a Qt.
+        defines: The `-D` of this run.
+        ninja: The Ninja of the tool.
+
+    Returns:
+        The options, and what builds the folder with them, as far as it is known before
+        CMake has run.
+    """
+    options, cache = ["-B", str(chosen.place)], found.cache
+    values: Mapping[str, str] = {}
+    if chosen.preset:
+        options = ["--preset", chosen.preset.name, *options]
+        values = chosen.preset.values
+    if found.is_retry:  # then there is none, or CMake forgets it
+        cache = {}
+    # No cache has the options of the failed runs, so CMake gets them again.
+    defines = found.defines_with(defines)
+    given = {**values, **values_of(defines)}
+    # `-U` would remove a value that this run gives too.
+    options += [
+        f"-U{name}"
+        for name in _searched_again(found, cache, choice)
+        if name not in given
+    ]
+    there = {**cache, **given}
+    program = _build_program(chosen, found, there, ninja)
+    options += _settings(chosen, found, there, program)
+    return options + define_options(defines), program
+
+
+def _build_program(
+    chosen: Build, found: Found, there: Mapping[str, str], ninja: str
+) -> BuildProgram:
+    """Return what builds the folder, as far as it is known before CMake runs.
+
+    Args:
+        chosen: What is built.
+        found: What is in its folder.
+        there: The variables that have a value without the tool.
+        ninja: The Ninja of the tool.
+    """
+    generator, path = there.get(GENERATOR, ""), there.get(_BUILD_PROGRAM, "")
+    if not (generator or found.keeps_settings or chosen.preset):
+        generator = NINJA_GENERATOR
+    if generator in _GENERATORS_OF_NINJA and not shutil.which(path):  # none, or gone
+        path = ninja
+    return BuildProgram(generator, path)
+
+
+def _searched_again(
+    found: Found, cache: Mapping[str, str], choice: Choice
+) -> list[str]:
+    """Return the variables of the cache that CMake has to forget.
+
+    It writes into its log only what differs from the cache, so it has to look again for
+    what it has not found. And it would keep the Qt that a failed run of plain CMake has
+    found, although another one is named now.
+
+    Args:
+        found: What is in the build folder.
+        cache: The values of the cache that CMake reads.
+        choice: What names a Qt.
+    """
+    names = [
+        name
+        for name in (*FOLDER_VARIABLES, *COMPILERS)
+        if is_not_found(cache.get(name, ""))
+    ]
+    if found.plain_has_failed and choice.expected:
+        names += names_of_other_qts(cache, [name.qt for name in choice.expected])
+    return names
+
+
+def _settings(
+    chosen: Build,
+    found: Found,
+    there: Mapping[str, str],
+    program: BuildProgram,
+) -> list[str]:
+    """Return the options for the settings of the tool that count for this run.
+
+    Args:
+        chosen: What is built.
+        found: What is in its folder.
+        there: The variables that have a value without the tool; an empty one is none.
+        program: What has to build the folder.
+    """
+    options: list[str] = []
+    settings: dict[str, str] = {}
+    if not found.keeps_settings:
+        settings = {BUILD_TYPE: chosen.build_type, _RUN_PATH: "ON"}
+    if program.generator != there.get(GENERATOR, ""):
+        options += ["-G", program.generator]
+    if program.path != there.get(_BUILD_PROGRAM, ""):
+        options.append(f"-D{_BUILD_PROGRAM}={program.path}")
+    return options + [
+        f"-D{name}={value}"
+        for name, value in settings.items()
+        if value and not there.get(name)
+    ]
+
+
+def _configure_variables(
+    chosen: Build, found: Found, options: Sequence[str], qt: Choice | KeptQt
+) -> Mapping[str, Value]:
+    """Return the variables that configuring gets besides those of the caller.
+
+    CMake reads those of the sanitizers only for what its cache does not have yet, so a
+    folder that is configured as it is does not get them.
+
+    Args:
+        chosen: What is built.
+        found: What is in its folder.
+        options: The options of CMake for configuring.
+        qt: The Qt that the folder keeps, or else what names one.
+    """
+    variables = dict(chosen.variables)
+    if chosen.is_sanitized and not found.keeps_settings:
+        variables |= sanitizer_variables(options)
+    return variables | qt.variables
+
+
+def _can_be_quiet(
+    program: BuildProgram, ninja: Program, project: Path, output: Output
+) -> bool:
+    """Whether a build program is a Ninja that has `--quiet`."""
+    is_ours = program.path == str(ninja.path)
+    if not program.generator or (is_ours and not ninja.version):
+        tell_unknown_program(output)
+        return False
+    if program.generator != NINJA_GENERATOR or not program.path:
+        return False
+    version = ninja.version
+    if not is_ours:
+        if output.dry_run:  # nobody knows what this program does when it starts
+            tell_unknown_program(output)
+            return False
+        version = ask(Command((program.path, "--version"), project)).stdout
+    # A version begins with two numbers, and can go on with letters.
+    numbers = re.findall(r"\d+", version)[:2]
+    return tuple(map(int, numbers)) >= _QUIET_NINJA

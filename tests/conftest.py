@@ -1,0 +1,157 @@
+"""The HOME of a test, the programs of the tool, and runs of the tool."""
+
+import fcntl
+import os
+import re
+import subprocess
+import sys
+from collections.abc import Callable, Generator, Mapping
+from contextlib import ExitStack
+from pathlib import Path
+from typing import Final, cast
+
+import pytest
+
+from devflow4qt.cli import main
+from devflow4qt.output import COMMAND, Output
+from devflow4qt.programs import Program, find_programs
+from tests.support import Result
+
+PROGRAMS: Final = ("cmake", "ninja")
+# Variables that change what CMake, Qt, a compiler or uv do; a test sets its own.
+_OF_THE_TEST: Final = re.compile(r"CMAKE_.*|Qt.*|QT.*|CC|CXX|.*FLAGS|XDG_\w+_HOME")
+
+
+@pytest.fixture(scope="session")
+def folders_of_uv() -> dict[str, str]:
+    """The variables that lead uv to its real cache and Pythons, whatever HOME is.
+
+    So no test loads the same package again, or needs a Python of the system.
+    """
+    commands = {"UV_CACHE_DIR": "cache", "UV_PYTHON_INSTALL_DIR": "python"}
+    return {
+        variable: subprocess.run(
+            [os.environ.get("UV", "uv"), command, "dir"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        for variable, command in commands.items()
+    }
+
+
+@pytest.fixture(scope="session")
+def tool_in_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A folder for PATH in which the user has the tool, as `uv tool install` links it."""
+    folder = tmp_path_factory.mktemp("tool_in_path")
+    (folder / COMMAND).symlink_to(Path(sys.executable).parent / COMMAND)
+    return folder
+
+
+@pytest.fixture
+def home(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    folders_of_uv: dict[str, str],
+    tool_in_path: Path,
+) -> Path:
+    """An empty HOME, without the variables of the caller that would change a result.
+
+    The tool is in PATH, so the lines that it offers begin with its name.
+    """
+    folder = tmp_path / "home"
+    folder.mkdir()
+    for name in [name for name in os.environ if _OF_THE_TEST.fullmatch(name)]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("HOME", str(folder))
+    monkeypatch.setenv("PATH", f"{tool_in_path}{os.pathsep}{os.environ['PATH']}")
+    for name, value in folders_of_uv.items():
+        monkeypatch.setenv(name, value)
+    return folder
+
+
+@pytest.fixture(scope="session")
+def programs_home(
+    tmp_path_factory: pytest.TempPathFactory, folders_of_uv: dict[str, str]
+) -> Path:
+    """A XDG_DATA_HOME in which the tool has installed CMake and Ninja, once."""
+    root = tmp_path_factory.getbasetemp()
+    if "PYTEST_XDIST_WORKER" in os.environ:
+        root = root.parent  # shared by the workers, as pytest-xdist describes it
+    folder = root / "programs_home"
+    folder.mkdir(exist_ok=True)
+    with (
+        (root / "programs_home.lock").open("w") as lock,
+        pytest.MonkeyPatch.context() as patch,
+    ):
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        patch.setenv("XDG_DATA_HOME", str(folder))
+        for name, value in folders_of_uv.items():
+            patch.setenv(name, value)
+        find_programs(PROGRAMS, folder, Output())
+    return folder
+
+
+@pytest.fixture(scope="session")
+def programs(programs_home: Path) -> dict[str, Program]:
+    """The CMake and the Ninja of the tool."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("XDG_DATA_HOME", str(programs_home))
+        return find_programs(PROGRAMS, programs_home, Output())
+
+
+@pytest.fixture
+def tool(
+    home: Path,
+    programs_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> Callable[..., Result]:
+    """Run the tool in this process, as `tool("build", "-DX=1", cwd=project, env={})`.
+
+    It has its programs, an empty HOME and no terminal.
+    """
+
+    def run(*arguments: str, cwd: Path, env: Mapping[str, str] = {}) -> Result:
+        with monkeypatch.context() as patch:
+            patch.chdir(cwd)
+            for name, value in {"XDG_DATA_HOME": str(programs_home), **env}.items():
+                patch.setenv(name, value)
+            capfd.readouterr()  # what the test itself has printed
+            try:
+                status = main(arguments)
+            except SystemExit as end:
+                status = cast("int", end.code)
+        return Result(status, *capfd.readouterr())
+
+    return run
+
+
+@pytest.fixture
+def start(
+    home: Path, programs_home: Path
+) -> Generator[Callable[..., subprocess.Popen[bytes]]]:
+    """Start the tool as a process of its own; one that is left is killed at the end."""
+    with ExitStack() as stack:
+
+        def run(
+            *arguments: str,
+            cwd: Path,
+            env: Mapping[str, str] = {},
+            stdout: int | None = None,
+            stderr: int | None = None,
+        ) -> subprocess.Popen[bytes]:
+            process = stack.enter_context(
+                subprocess.Popen(
+                    [sys.executable, "-m", "devflow4qt", *arguments],
+                    cwd=cwd,
+                    env={**os.environ, "XDG_DATA_HOME": str(programs_home), **env},
+                    stdin=subprocess.DEVNULL,
+                    stdout=stdout,
+                    stderr=stderr,
+                )
+            )
+            stack.callback(process.kill)
+            return process
+
+        yield run

@@ -1,0 +1,5 @@
+# The branch was moved to a newer main after this round, so the commits in the reports are not in the history.
+checked_by: claude-code:claude-opus-5-6
+corrected_in: "docs: correct the requirements of add-cli after a review"
+findings: 30
+taken_over: all

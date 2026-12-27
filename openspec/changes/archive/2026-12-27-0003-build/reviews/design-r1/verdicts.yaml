@@ -1,0 +1,27 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the design of build after a review"
+findings: 37
+taken_over: all others; what the models had only inferred was tried first with CMake 4.4.5, Ninja 1.13.0 and Qt 6.4.2, 6.8.3 and 6.10.1
+other_way:
+  - finding: claude-opus-5-6 10 and gpt-6.3-astra 3
+    reason: >-
+      CMake is asked once more with a mark in the place of every value of the caller. The answer shows exactly which variable each part of a value comes from.
+  - finding: claude-opus-5-6 3 and gpt-6.3-astra 7
+    reason: >-
+      The state "refused" is gone. A folder has a Qt when its record is accepted or plain CMake has generated it.
+  - finding: gpt-6.3-astra 15
+    reason: The tool sets GCC for `asan` only when it is there, so the second proof is not needed any more.
+rejected:
+  - finding: gpt-6.3-astra 3, in part
+    reason: CMake 3.28 prints the environment of a preset itself. A project that names this version gets the same with plain CMake.
+  - finding: gpt-6.3-astra 10, in part
+    reason: Where a file system has no lock, the tool goes on with a notice. Refusing would make it useless there.
+  - finding: gpt-6.3-astra 11, in part
+    reason: For a preset, a Ninja in `CMAKE_PREFIX_PATH` still wins. The generator of a new preset cannot be asked for, and this Ninja is a choice of the user.
+  - finding: gpt-6.3-astra 14, in part
+    reason: A project that switches a sanitizer off by a later option has done so on purpose.
+  - finding: gpt-6.3-astra 16
+    reason: CMake has no weaker way to give this default. The interface now says that a default in the cache of the project does not count.
+  - finding: gpt-6.3-astra 18
+    reason: A mark in another place is not lost without a word, because its scenario is then reported as one without a test.

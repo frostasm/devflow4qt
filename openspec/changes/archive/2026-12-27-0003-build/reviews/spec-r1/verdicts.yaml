@@ -1,0 +1,15 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: add the requirements of build that git had ignored"
+  - "docs: correct the requirements of build after a review"
+findings: 29
+taken_over: all others; what the models had only read was tried first with CMake 4.4.5, Ninja 1.13.2 and Qt 6.4.2, 6.8.3 and 6.10.1
+rejected:
+  - finding: gpt-6.2-sol 7
+    reason: >-
+      A new patch version in the same folder does not refuse the folder. Qt keeps patch versions compatible in both directions, and the update of a system would cost every
+      build folder.
+  - finding: claude-opus-5-6 4, in part
+    reason: A project that is configured without Qt 6 is built. The last line says that it has none.
+  - finding: gpt-6.2-sol 3, in part
+    reason: The command that removes a folder is shown also when plain CMake has made it. The tool never starts it.

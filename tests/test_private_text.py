@@ -2,10 +2,11 @@
 
 import os
 import runpy
-import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests.support import git
 
 SCRIPT = runpy.run_path(str(Path(__file__).parents[1] / "scripts/private_text.py"))
 FILE = "a.md"
@@ -21,7 +22,7 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     path = tmp_path / "project"
-    subprocess.run(["git", "init", "--quiet", str(path)], check=True)
+    git(tmp_path, "init", "--quiet", str(path))
     monkeypatch.chdir(path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     return path

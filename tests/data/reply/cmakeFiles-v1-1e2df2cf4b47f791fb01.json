@@ -1,0 +1,20 @@
+{
+ "inputs": [
+  {
+   "path": "CMakeLists.txt"
+  },
+  {
+   "isCMake": true,
+   "isExternal": true,
+   "path": "/cmake/share/cmake-4.4/Modules/CMakeSystemSpecificInitialize.cmake"
+  },
+  {
+   "isGenerated": true,
+   "path": "build/dev/CMakeFiles/4.4.5/CMakeSystem.cmake"
+  }
+ ],
+ "paths": {
+  "build": "/project/build/dev",
+  "source": "/project"
+ }
+}

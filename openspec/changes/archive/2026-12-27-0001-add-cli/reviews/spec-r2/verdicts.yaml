@@ -1,0 +1,10 @@
+# The branch was moved to a newer main after this round, so the commits in the report are not in the history.
+checked_by: claude-code:claude-opus-5-6
+corrected_in: "docs: correct the requirements of add-cli after a second review"
+findings: 14
+taken_over: all but a part of one
+rejected:
+  - finding: gpt-6.3-astra 14
+    part: refuse a folder of data that lies in the project
+    reason: >-
+      Who sets XDG_DATA_HOME to a folder in the project, for example for a cache of the CI, has chosen it.

@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Final
 
 COMMAND_TIMEOUT_S: Final = 600
+# As many as there are processors for the check, but a large computer keeps some for others.
+MOST_TEST_PROCESSES: Final = "8"
 # Ctrl-C reaches the check's process group but not the step's own session, so an interrupted
 # check stops the step's group itself: these signals in turn, each given STOP_WAIT_S for every
 # process of the group to end.
@@ -49,6 +51,8 @@ def _run_command(args: list[str], root: Path) -> int:
     env = os.environ.copy()
     # Full checks always run the configured suite, regardless of shell test filters.
     env.pop("PYTEST_ADDOPTS", None)
+    # Packages of the shell, such as those of ROS, would add plugins to pytest.
+    env.pop("PYTHONPATH", None)
     with subprocess.Popen(args, cwd=root, env=env, start_new_session=True) as process:
         try:
             return process.wait(timeout=COMMAND_TIMEOUT_S)
@@ -71,11 +75,16 @@ def run_checks(root: Path) -> int:
         ("format", [python, "-m", "ruff", "format", "--check", "."]),
         # typos is a native executable installed next to the interpreter.
         ("typos", [str(Path(python).parent / "typos")]),
+        ("scenarios", [python, "scripts/check_scenarios.py"]),
         ("ty", [python, "-m", "ty", "check"]),
         ("mypy", [python, "-m", "mypy", "--strict"]),
         (
             "tests",
-            [python, "-m", "pytest", "--cov", "--cov-report=", "--cov-fail-under=0"],
+            [
+                *(python, "-m", "pytest", "-n", "auto"),
+                *("--maxprocesses", MOST_TEST_PROCESSES),
+                *("--cov", "--cov-report=", "--cov-fail-under=0"),
+            ],
         ),
         ("coverage", [python, "-m", "coverage", "report"]),
     ]

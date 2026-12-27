@@ -1,37 +1,282 @@
 """Command-line interface."""
 
 import argparse
-from collections.abc import Sequence
+import contextlib
+import difflib
+import itertools
+import platform
+import sys
+import textwrap
+from collections.abc import Callable, Mapping, Sequence
 from importlib.metadata import metadata, version
+from pathlib import Path
+from typing import Any, Final, NamedTuple, NoReturn, override
 
-DISTRIBUTION = "devflow4qt"
-COMMAND = "devflow4qt"
+from devflow4qt import build
+from devflow4qt.output import (
+    COMMAND,
+    Output,
+    Status,
+    Stopped,
+    ToolError,
+    open_streams,
+    shown,
+    write,
+)
+from devflow4qt.process import stop_by_signals, stop_if_asked
+from devflow4qt.project import find_project, folder_argument
+
+DISTRIBUTION: Final = "devflow4qt"
+# The system that the tool was tested on, as `platform` names it.
+_TESTED_SYSTEM: Final = ("Linux", "x86_64")
+
+# The statuses mean the same in every command (adr-0002).
+_STATUSES: Final = """\
+exit status:
+  0  done
+  1  it failed, or it was stopped
+  2  wrong arguments or settings
+  3  something is missing, such as uv, a compiler or a Qt that fits; the
+     output says how to get it
+"""
+_ABOUT: Final = """\
+It starts CMake and Ninja, which it installs with uv into
+~/.local/share/devflow4qt, or below XDG_DATA_HOME, and prints each command that
+it starts. It builds in the folder build/ of a project. It never removes a
+build folder: delete one that you do not need any more."""
+_EXAMPLES: Final = f"""\
+examples, in the folder of a project or below it:
+  {COMMAND} build
+      configure the project and build it, as a Debug build in build/dev
+  {COMMAND} build --help
+      every option of build
+"""
+
+# A command gets its arguments, its project and the output; it returns the last line.
+type Handler = Callable[[argparse.Namespace, Path, Output], str]
+COMMANDS: Mapping[str, Handler] = {"build": build.build}
 
 
-def build_parser() -> argparse.ArgumentParser:
-    """Return the argument parser of the command.
+class Own(NamedTuple):
+    """What the parser of a command has besides what all of them share."""
 
-    The description is the project summary from `description` in `pyproject.toml`.
+    summary: str  # its line in the help of the tool
+    add_arguments: Callable[[argparse.ArgumentParser], None]
+    description: str
+    examples: str
+
+
+OWN: Mapping[str, Own] = {
+    "build": Own(build.SUMMARY, build.add_arguments, build.DESCRIPTION, build.EXAMPLES)
+}
+
+
+class Parser(argparse.ArgumentParser):
+    """A parser of the tool: no shortened options, and errors as the tool says them."""
+
+    def __init__(self, **options: Any) -> None:  # noqa: ANN401 - passed on as it is
+        """Take the options of `argparse.ArgumentParser`."""
+        super().__init__(
+            allow_abbrev=False,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+            **options,
+        )
+        self.commands: dict[str, Parser] = {}
+
+    @override
+    def error(self, message: str) -> NoReturn:
+        """Print the usage and the last line, and end with the status for arguments."""
+        self.print_usage(sys.stderr)
+        Output().last(f"{message}; see {self.prog} --help")
+        self.exit(Status.WRONG)
+
+    @override
+    def _print_message(self, message: str, file: Any = None) -> None:
+        """Write the help, the version or the usage; argparse hides a failure of it."""
+        write(file or sys.stderr, message)
+
+    def refuse_early_option(self, arguments: Sequence[str]) -> None:
+        """End when an option of a command stands before the command."""
+        early = list(itertools.takewhile(lambda text: text.startswith("-"), arguments))
+        named = (self.commands[text] for text in arguments if text in self.commands)
+        command = next(named, None)
+        # The help and the version win over whatever follows them.
+        if command is None or any(self._knows(argument) for argument in early):
+            return
+        for argument in early:
+            if option := command._similar_option(argument):
+                value = command._option_string_actions[option].metavar or ""
+                example = f"{command.prog} {option} {value}".rstrip()
+                command.error(f"{argument} belongs after the command, as in {example}")
+
+    def refuse(self, unknown: Sequence[str]) -> NoReturn:
+        """End because of arguments that the parser does not know."""
+        similar = next(filter(None, map(self._similar_option, unknown)), None)
+        hint = f" (did you mean {similar}?)" if similar else ""
+        self.error(f"unrecognized arguments: {' '.join(unknown)}{hint}")
+
+    def _knows(self, option: str) -> bool:
+        return option in self._option_string_actions
+
+    def _similar_option(self, argument: str) -> str | None:
+        """Return the option that an argument is, begins or resembles."""
+        wanted = argument.partition("=")[0].lstrip("-")
+        if not argument.startswith("-") or not wanted:
+            return None
+        if self._knows(short := argument[:2]):  # as `-j`, also in `-j2`
+            return short
+        # Without the dashes, which would make every two short options look alike.
+        options = {
+            option.removeprefix("--"): option
+            for option in self._option_string_actions
+            if option.startswith("--")
+        }
+        names = [name for name in options if name.startswith(wanted)]
+        names = names or difflib.get_close_matches(wanted, options, n=1)
+        return options[names[0]] if names else None
+
+
+def _job_count(text: str) -> int:
+    if text.isdecimal() and int(text) >= 1:
+        return int(text)
+    raise argparse.ArgumentTypeError(f"N has to be a number of 1 or more, not {text!r}")
+
+
+def add_common(parser: argparse.ArgumentParser) -> None:
+    """Add the options that the commands share."""
+    parser.add_argument(
+        "--project",
+        metavar="FOLDER",
+        type=folder_argument,
+        help="folder of the project (default: searched from the current folder up)",
+    )
+    parser.add_argument(
+        "-j",
+        "--jobs",
+        metavar="N",
+        type=_job_count,
+        help="run at most N jobs at the same time, N of 1 or more "
+        "(default: as CMake and CTest decide)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the commands of a real run to standard output, and change nothing "
+        "(default: off)",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="show all that the programs print, also into a pipe or a file, and where "
+        "each choice comes from, with the status and duration of each command "
+        "(default: off)",
+    )
+
+
+def build_parser() -> Parser:
+    """Return the argument parser of the tool, with one for each command.
+
+    The description begins with the project summary from `description` in
+    `pyproject.toml`.
     """
-    parser = argparse.ArgumentParser(
-        prog=COMMAND, description=metadata(DISTRIBUTION).get("Summary") or None
+    summary = textwrap.fill(metadata(DISTRIBUTION).get("Summary", ""), width=79)
+    parser = Parser(
+        prog=COMMAND,
+        description=f"{summary}\n\n{_ABOUT}",
+        epilog=f"{_STATUSES}\n{_EXAMPLES}",
     )
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {version(DISTRIBUTION)}"
     )
+    # `parser` is the one that has the help for what the user has typed.
+    parser.set_defaults(command=None, parser=parser)
+    commands = parser.add_subparsers(
+        dest="command", metavar="COMMAND", help="what to do (default: print this help)"
+    )
+    for name in COMMANDS:
+        own = OWN.get(name)
+        chosen = commands.add_parser(
+            name,
+            help=own.summary if own else None,
+            description=own.description if own else None,
+            epilog=f"{_STATUSES}\n{own.examples}" if own else None,
+        )
+        if own:
+            own.add_arguments(chosen)
+        add_common(chosen)
+        chosen.set_defaults(parser=chosen)
+        parser.commands[name] = chosen
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the command; without arguments it prints the help.
+    """Run the tool; without a command it prints the help.
 
     Args:
         argv: Arguments without the program name; `None` reads `sys.argv`.
 
     Returns:
-        The exit code: 0 on success. Usage errors exit with code 2 through argparse.
+        The exit status. Wrong arguments, `--help` and `--version` raise `SystemExit`.
     """
+    open_streams()
+    try:
+        with stop_by_signals():
+            return _run(sys.argv[1:] if argv is None else argv)
+    except Stopped as stopped:
+        last = f"stopped by {stopped.signal.name}"
+    except ToolError as error:  # the output cannot be written
+        last = str(error)
+    with contextlib.suppress(Stopped, ToolError):  # it can be told nowhere
+        Output().last(last)
+    return Status.FAILED
+
+
+def _run(argv: Sequence[str]) -> Status:
     parser = build_parser()
-    parser.parse_args(argv)
-    parser.print_help()
-    return 0
+    parser.refuse_early_option(argv)
+    arguments, unknown = parser.parse_known_args(argv)
+    if unknown:
+        arguments.parser.refuse(unknown)
+    if arguments.command is None:
+        parser.print_help()
+        return Status.DONE
+    output = Output(verbose=arguments.verbose, dry_run=arguments.dry_run)
+    try:
+        last = _start(COMMANDS[arguments.command], arguments, output)
+        status = Status.DONE
+    except ToolError as error:
+        last, status = str(error), error.status
+    stop_if_asked()  # what the user has asked for wins over both
+    output.last(last)
+    return status
+
+
+def _start(command: Handler, arguments: argparse.Namespace, output: Output) -> str:
+    """Find the project, name it when it is elsewhere, and run the command."""
+    try:
+        here = Path.cwd()
+    except FileNotFoundError as error:
+        raise ToolError(
+            "the current folder is gone; change into the folder of the project",
+            Status.WRONG,
+        ) from error
+    project = find_project(here, arguments.project)
+    is_here = project.samefile(here)
+    if output.verbose:
+        origin = "the current folder" if is_here else "above the current folder"
+        if arguments.project is not None:
+            origin = "named by --project"
+        output.detail(f"project {shown(project)} ({origin})")
+    elif not is_here:
+        output.notice(f"project: {shown(project)}")
+    _name_untested_system(output)
+    return command(arguments, project, output)
+
+
+def _name_untested_system(output: Output) -> None:
+    system, machine = platform.system(), platform.machine()
+    if (system, machine) != _TESTED_SYSTEM:
+        output.notice(
+            f"the tool was not tested on {system} on {machine}, "
+            f"only on {' on '.join(_TESTED_SYSTEM)}"
+        )

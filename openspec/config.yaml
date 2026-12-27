@@ -4,8 +4,8 @@ context: |
   This repository is devflow4qt, a Python package with one command, devflow4qt, for the daily work on Qt 6 projects that use
   CMake. People, scripts and AI agents start it in a project. `uv run devflow4qt COMMAND` is a convenient way, not the only
   one.
-  docs/decisions/ holds the decisions behind it, docs/project-interface.md what it uses of a project. Do not repeat
-  them in a requirement, refer to them.
+  docs/goal.md says what the tool is for and what wins when two things conflict, docs/decisions/ holds the decisions behind it,
+  docs/project-interface.md what it uses of a project. Do not repeat them in a requirement, refer to them.
   Everything is written in English, in plain words and short sentences.
   Linux on x64 with GCC is supported first. Choose ways that can work on Windows and macOS too, but do not promise Windows,
   macOS, arm64 or Clang.
