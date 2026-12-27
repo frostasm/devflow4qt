@@ -1,6 +1,6 @@
 # Decisions
 
-What the requirements of the owner left open, decided with [docs/goal.md](../../../docs/goal.md). Two models of different families, Opus 5.6 and GPT 6.2 Sol, answered the
+What the requirements of the owner left open, decided with [docs/goal.md](../../../../docs/goal.md). Two models of different families, Opus 5.6 and GPT 6.2 Sol, answered the
 questions on their own; "both" means that they agreed. D16 to D48 come from their reviews of the requirements, the design and the plan and from trials with CMake 4.4.5, D49 and D50 from the trial with users and a table of all options. The status of all is
 `proposed` until the owner has read them; D32 is accepted (2026-12-26).
 
