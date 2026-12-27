@@ -62,6 +62,18 @@ a test SHALL need one of them, with both kinds one of each. CTest SHALL run all 
 - **WHEN** `io` and `net` require a fixture that the test `start-server` sets up, and `devflow4qt test io net` runs
 - **THEN** `start-server` runs once, before both
 
+### Requirement: Limits of CTest
+The tool SHALL end with 2 before it configures when CMake is older than 3.21, whose CTest cannot write a result for each test, or when the names or the labels are so many that CTest would call them too big and end with 0. The last
+line SHALL say what helps.
+
+#### Scenario: Too many names
+- **WHEN** 3000 names of tests are given to `devflow4qt test`
+- **THEN** nothing is configured, no test runs, the exit status is 2, and the last line advises `--label`
+
+#### Scenario: Older CMake of a project
+- **WHEN** the `uv.lock` of a project fixes `cmake==3.20.5` for the group `dev`, and `devflow4qt test` runs
+- **THEN** nothing is configured, the exit status is 2, and the last line names both versions and `uv.lock`
+
 ### Requirement: No such test
 When a given name or label belongs to no test, or no test fits all that was given, the tool SHALL start no test and name what does not fit, with similar names or the labels that there are. It
 SHALL end with 2 before the build when it can see that configuring alone has decided which tests there are. When it is not certain, it SHALL build first and then end with 1. What an earlier
@@ -100,6 +112,15 @@ the build folder, it SHALL have the command that switches it on, for a project t
 #### Scenario: Tests that are switched off
 - **WHEN** a project adds its tests only with `BUILD_TESTING`, `devflow4qt test` has passed, and `devflow4qt test -DBUILD_TESTING=OFF` runs
 - **THEN** no test runs, the exit status is 2, and the command of the last line runs the tests
+
+### Requirement: Tests of an earlier run
+When testing is switched off for a folder of the project, CMake leaves the list of its tests in the build folder, and CTest goes on running them. When the tool finds such a list in a folder below the build folder, it SHALL
+neither build nor start a test, end with 2, name the folder, and offer the line that removes this file.
+
+#### Scenario: Folder that has switched its tests off
+- **WHEN** a folder of a project calls `enable_testing()` for its own tests only with the option `CHILD_TESTS`, the project has other tests, `devflow4qt test` has passed, and `devflow4qt test -DCHILD_TESTS=OFF` runs
+- **THEN** nothing is built, no test runs, and the exit status is 2
+- **AND** after the line of the message was pasted, the same command runs the other tests and none of this folder
 
 ### Requirement: Result of the tests
 The exit status SHALL be 0 only when at least one chosen test has passed, none has failed, and CTest has a result for each and reports no error; otherwise 1. A test fails too when it crashes,
@@ -141,7 +162,8 @@ test, and whether the default target builds the program.
 
 ### Requirement: Output of the tests
 The output of a test that has failed SHALL be shown completely, and that of one that has passed only with `--verbose`. When standard output does not lead to a terminal and `--verbose` is not given,
-the lines in which CTest names the start or the success of a test SHALL be left out, so that an agent reads only what matters. A line that can come from a test itself SHALL stay.
+the lines in which CTest names the start or the success of a test SHALL be left out, so that an agent reads only what matters. A line that CTest cannot have printed at this moment SHALL
+stay, because it is from a test.
 
 #### Scenario: One failure among many
 - **WHEN** one of a hundred tests fails and prints 200 000 lines, and `devflow4qt test -j 4` runs into a pipe

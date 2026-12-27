@@ -4,18 +4,20 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 1. Output of a program, line by line
 
-- [ ] 1.1 `process.run()` with a function for the lines, also when the run is stopped
+- [ ] 1.1 `process.run()` with a function for the lines, also when the run is stopped or its output cannot be written
 - [ ] 1.2 `progress.py`: lines that can be left out, tests that are running
+- [ ] 1.3 `Stopped` with a text, up to the last line
 
 ## 2. What CTest says
 
-- [ ] 2.1 `ctest.py`: whether configuring alone has decided the list
+- [ ] 2.1 `ctest.py`: whether configuring alone has decided the list, and what an earlier run has left
 - [ ] 2.2 The list of the tests, and the expression for names and labels
 - [ ] 2.3 The report of a run
 
 ## 3. One flow with places for more
 
 - [ ] 3.1 `build.make()` with steps, without a change for `build`
+- [ ] 3.2 The same in a dry run, also when the folder is unknown
 
 ## 4. The command
 
@@ -31,6 +33,8 @@ In every task the tests come first and fail before their code is there. Each sce
 - [ ] 4.10 Scenario: Name with signs
 - [ ] 4.11 Scenario: Labels and names
 - [ ] 4.12 Scenario: Fixture
+- [ ] 4.13 Scenario: Too many names
+- [ ] 4.14 Scenario: Older CMake of a project
 
 ## 5. Tests that are not there
 
@@ -42,6 +46,7 @@ In every task the tests come first and fail before their code is there. Each sce
 - [ ] 5.6 Scenario: Name without this label
 - [ ] 5.7 Scenario: No test
 - [ ] 5.8 Scenario: Tests that are switched off
+- [ ] 5.9 Scenario: Folder that has switched its tests off
 
 ## 6. The result
 
@@ -64,7 +69,7 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 8. Variables of the tests
 
-- [ ] 8.1 `UBSAN_OPTIONS` and `QT_QPA_PLATFORM`, the notice about tests with their own
+- [ ] 8.1 `testing_variables.py`: `UBSAN_OPTIONS` and `QT_QPA_PLATFORM`, tests with their own
 - [ ] 8.2 Scenario: Undefined behavior
 - [ ] 8.3 Scenario: Option of the caller
 - [ ] 8.4 Scenario: Preset with sanitizers
