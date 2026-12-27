@@ -17,6 +17,7 @@ from devflow4qt.qt import (
     installed_qts,
     is_module,
     named_by,
+    names_of_other_qts,
     qt_at,
     qt_below,
     qts_of_cache,
@@ -610,6 +611,35 @@ def test_a_relative_path_in_a_cache(
     (tmp_path / "project").mkdir()
     found = [Qt(real_path(qt.cmake_folder), qt.version) for qt in qts_of_cache(cache)]
     assert found == [first, second]
+
+
+def test_names_of_other_qts(tmp_path: Path) -> None:
+    modules = ("Core", "CoreTools", "HostInfo")
+    old = fake_qt(tmp_path / "old", "6.8.3", modules)
+    new = fake_qt(tmp_path / "new", "6.10.1", modules)
+    fake_qt(new, "0.14.3", ("Keychain",))  # beside the Qt, but no part of it
+    fake_qt(new, "6.10.1", modules)
+    gone = tmp_path / "gone/lib/cmake"
+    cache = {
+        "QT_DIR": f"{new}/lib/cmake/Qt6",
+        "Qt6_DIR": f"{old}/lib/cmake/Qt6",
+        "Qt6Core_DIR": f"{old}/lib/cmake/Qt6Core",
+        "Qt6CoreTools_DIR": f"{new}/lib/cmake/Qt6CoreTools",
+        "Qt6HostInfo_DIR": f"{new}/lib/cmake/Qt6HostInfo",
+        "Qt6Keychain_DIR": f"{new}/lib/cmake/Qt6Keychain",
+        "Qt6Gui_DIR": "Qt6Gui_DIR-NOTFOUND",
+        "CMAKE_PREFIX_PATH": str(new),
+        "OTHER_DIR": f"{new}/lib/cmake/Qt6",
+    }
+    a, b = qt_at(old / "lib/cmake/Qt6"), qt_at(new / "lib/cmake/Qt6")
+    assert a
+    assert b
+    of_new = ["QT_DIR", "Qt6CoreTools_DIR", "Qt6HostInfo_DIR"]
+    assert names_of_other_qts(cache, [a]) == of_new
+    assert names_of_other_qts(cache, [b]) == ["Qt6_DIR", "Qt6Core_DIR"]
+    assert names_of_other_qts(cache, [a, b]) == []
+    cache = {"Qt6_DIR": f"{gone}/Qt6", "QT_DIR": "QT_DIR-NOTFOUND"}
+    assert names_of_other_qts(cache, [a]) == ["Qt6_DIR"]
 
 
 def test_a_cache_without_qt(tmp_path: Path) -> None:

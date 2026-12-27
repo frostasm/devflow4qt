@@ -919,45 +919,43 @@ def test_refused_where_plain_cmake_has_failed(
     assert "X" not in read_cache(folder)
 
 
+@pytest.mark.parametrize("found", ["all of it", "only the first package"])
 def test_a_qt_that_plain_cmake_has_left(
-    tool: Tool, programs: dict[str, Program], old: Path, new: Path, tmp_path: Path
+    *,
+    found: str,
+    tool: Tool,
+    programs: dict[str, Program],
+    old: Path,
+    new: Path,
+    tmp_path: Path,
 ) -> None:
-    """CMake keeps the Qt of its cache, so the project is not the reason."""
-    project = write_project(tmp_path / "demo", EITHER + BROKEN)
-    options = ["-G", "Ninja", f"-D{PREFIXES}={new}"]
-    assert plain_cmake(programs, project, *options).returncode == 1
-    write_project(project, EITHER)
-    again = (
-        "; run the command again, which configures build/dev anew, "
-        "so give the variables of plain CMake again with -D"
-    )
-    result = tool("build", "--qt-path", str(old), cwd=project)
-    assert end(result) == (
-        1,
-        f"devflow4qt: the project did not accept Qt 6.8.3 in {old} "
-        f"(named by --qt-path): build/dev has Qt 6.10.1 in {new} from plain CMake"
-        f"{again}",
-    )
-    assert end(tool("build", "--qt-path", str(old), cwd=project)) == built(old)
-    assert packages(project) == {old / "lib/cmake"}
-
-
-def test_two_qts_of_which_plain_cmake_has_left_one(
-    tool: Tool, programs: dict[str, Program], old: Path, new: Path, tmp_path: Path
-) -> None:
+    """CMake would keep the Qt of its cache, with the tools, although another is named."""
     first = f"{ISOLATED}find_package(QT NAMES Qt6 Qt5 REQUIRED)\n"
-    project = write_project(tmp_path / "demo", first + BROKEN)
-    options = ["-G", "Ninja", f"-D{PREFIXES}={new}"]
+    body = EITHER if found == "all of it" else first
+    project = write_project(tmp_path / "demo", body + BROKEN)
+    options = ["-G", "Ninja", f"-D{PREFIXES}={new}", "-DX=1"]
     assert plain_cmake(programs, project, *options).returncode == 1
+    left = packages(project)
+    assert left == {new / "lib/cmake"}
     write_project(project, EITHER)
     result = tool("build", "--qt-path", str(old), cwd=project)
-    assert end(result) == (
-        1,
-        f"devflow4qt: CMake has taken Qt 6.10.1 in {new} and Qt 6.8.3 in {old} "
-        "for one build in build/dev; run the command again, which configures "
-        "build/dev anew, so give the variables of plain CMake again with -D",
-    )
-    assert end(tool("build", "--qt-path", str(old), cwd=project)) == built(old)
+    assert end(result) == built(old)
+    assert packages(project) == {old / "lib/cmake"}
+    # The variables of plain CMake that name no Qt stay.
+    cache = read_cache(project / "build/dev")
+    assert (cache["X"], cache[PREFIXES]) == ("1", str(new))
+
+
+def test_a_qt_that_plain_cmake_has_left_and_nobody_names(
+    tool: Tool, programs: dict[str, Program], old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", CORE + BROKEN)
+    options = ["-G", "Ninja", f"-D{PREFIXES}={new}"]
+    assert plain_cmake(programs, project, *options).returncode == 1
+    write_project(project, CORE)
+    result = tool("build", cwd=project, env={PREFIXES: str(old)})
+    assert end(result) == built(new, "6.10.1")
+    assert " -U" not in cmake_lines(result.err)[0]
 
 
 @pytest.mark.parametrize("first", ["--qt-path={qt}", "-DQt6_DIR={qt}/lib/cmake/Qt6"])

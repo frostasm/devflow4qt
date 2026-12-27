@@ -239,9 +239,7 @@ class KeptQt:
         others = [qt for qt in taken if not qt.is_same(self.qt)]
         if not others:
             is_configured = model is not None
-            problem = _problem(
-                choice, taken, self.place, is_left=False, configured=is_configured
-            )
+            problem = _problem(choice, taken, self.place, configured=is_configured)
             if problem is None:
                 return
             way = f"{_without_names(choice.expected)} to build without Qt 6"
@@ -264,7 +262,7 @@ def check_taken(
     cache: Mapping[str, str],
     *,
     place: str,
-    left: Sequence[Qt] | None,
+    is_plain: bool,
     lost: str,
     again: Callable[[], str] | None,
     searches: QtSearches,
@@ -277,8 +275,7 @@ def check_taken(
         model: What CMake has generated; None after a failure.
         cache: The values of the cache after configuring.
         place: The build folder as a message shows it.
-        left: The Qts that a failed run of plain CMake has left in the cache, which CMake
-            keeps; None when there was no such run.
+        is_plain: Whether plain CMake has failed in the folder before.
         lost: What of this run gets lost with a refusal; empty for nothing.
         again: Returns the command by which an old project takes the named Qt too; None
             when this run was already told so.
@@ -289,8 +286,7 @@ def check_taken(
         QtRefusedError: CMake has not taken a Qt that was named, or has taken two.
     """
     taken = _taken(model, cache)
-    is_left = any(qt.is_same(old) for qt in taken for old in left or ())
-    problem = _problem(choice, taken, place, is_left=is_left, configured=bool(model))
+    problem = _problem(choice, taken, place, configured=bool(model))
     failed = searches.failed
     if problem is None and choice.is_direct and failed:
         problem = not_accepted(choice, f"CMake has found no {failed} for {place}")
@@ -311,12 +307,11 @@ def check_taken(
         helps += (
             f"; if cmake_minimum_required of the project is below 3.12, run: {again()}"
         )
-    if left is not None:
-        anew = f"configures {place} anew, so give the variables of plain CMake again with -D"
-        if is_left:
-            helps = f"run the command again, which {anew}"
-        else:
-            helps += f"; the next run {anew}"
+    if is_plain:
+        helps += (
+            f"; the next run configures {place} anew, "
+            "so give the variables of plain CMake again with -D"
+        )
     raise QtRefusedError("; ".join(filter(None, (problem, lost, helps))))
 
 
@@ -329,7 +324,7 @@ def _taken(model: Model | None, cache: Mapping[str, str]) -> list[Qt]:
 
 
 def _problem(
-    choice: Choice, taken: Sequence[Qt], place: str, *, is_left: bool, configured: bool
+    choice: Choice, taken: Sequence[Qt], place: str, *, configured: bool
 ) -> str | None:
     """Return what is wrong with the Qts that CMake has taken; None when nothing is."""
     if len(taken) > 1:
@@ -341,8 +336,6 @@ def _problem(
         ):
             return None
         reason = f"CMake has taken {taken[0]} for {place}"
-        if is_left:
-            reason = f"{place} has {taken[0]} from plain CMake"
     elif configured and choice.is_direct:
         reason = f"CMake has configured {place} without Qt 6"
     else:

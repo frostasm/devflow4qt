@@ -293,6 +293,31 @@ def qt_of_cache(cache: Mapping[str, str], name: str) -> Qt | None:
     return qt_at(_path_of_cache(cache, value)) if value else None
 
 
+def names_of_other_qts(cache: Mapping[str, str], qts: Sequence[Qt]) -> list[str]:
+    """Return the variables of a `CMakeCache.txt` that lead to another Qt than these.
+
+    Args:
+        cache: The values of the cache.
+        qts: The Qts whose variables are left out.
+
+    Returns:
+        The names of `Qt6_DIR`, `QT_DIR` and of every package of another Qt, also of its
+        tools.
+    """
+    names = []
+    for name, value in cache.items():
+        package, folder = name.removesuffix("_DIR"), _path_of_cache(cache, value)
+        if name in FOLDER_VARIABLES:
+            qt = qt_at(folder)
+        elif package != name and _is_of_qt(package, folder):
+            qt = qt_at(folder.parent / _PACKAGE)
+        else:
+            continue
+        if qt and not any(map(qt.is_same, qts)):
+            names.append(name)
+    return names
+
+
 def is_module(config: Path) -> bool:
     """Whether a `Qt6<Name>Config.cmake` belongs to the Qt that it lies beside.
 
@@ -300,15 +325,19 @@ def is_module(config: Path) -> bool:
     computer do not count: a build for another system takes them from its Qt.
     """
     package = config.name.removesuffix(_CONFIG)
-    if (
-        package == config.name
-        or not package.startswith(_PACKAGE)
-        or package in (_PACKAGE, f"{_PACKAGE}HostInfo")
-        or (package.endswith("Tools") and package not in _TOOLS_LIBRARIES)
+    if package in (config.name, f"{_PACKAGE}HostInfo") or (
+        package.endswith("Tools") and package not in _TOOLS_LIBRARIES
     ):
         return False
-    version = _minor(_version_of(config.parent, package))
-    beside = config.parent.parent / _PACKAGE
+    return _is_of_qt(package, config.parent)
+
+
+def _is_of_qt(package: str, folder: Path) -> bool:
+    """Whether a package in this folder is a part of the Qt that it lies beside."""
+    if not package.startswith(_PACKAGE) or package == _PACKAGE:
+        return False
+    version = _minor(_version_of(folder, package))
+    beside = folder.parent / _PACKAGE
     return bool(version) and version == _minor(_version_of(beside, _PACKAGE))
 
 

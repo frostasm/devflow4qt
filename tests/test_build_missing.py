@@ -144,16 +144,20 @@ def test_no_qt_found(
 
 
 @pytest.mark.scenario("build", "Qt too old")
+@pytest.mark.parametrize("by", ["the caller", "-D"])
 def test_a_qt_that_is_too_old(
-    tool: Tool, home: Path, system: Path, tmp_path: Path
+    by: str, tool: Tool, home: Path, system: Path, tmp_path: Path
 ) -> None:
     project = write_project(tmp_path / "demo", NEWER)
     kit(home, "6.8.3")
     newer = kit(home, "6.10.1")
-    result = tool("build", cwd=project, env={PREFIXES: str(system)})
+    # The path can lead to other libraries too, so it is no name of a Qt alone.
+    given = [f"-D{PREFIXES}={system}"] if by == "-D" else []
+    env = {} if given else {PREFIXES: str(system)}
+    result = tool("build", *given, cwd=project, env=env)
     assert end(result) == (3, no_qt(OFFERED, "Qt 6.9 or newer"))
     assert 'compatible\n  with requested version "6.9"' in result.err
-    assert offered(result) == [command(newer)]
+    assert offered(result) == [command(newer, "".join(f" {it}" for it in given))]
 
 
 @pytest.mark.parametrize(

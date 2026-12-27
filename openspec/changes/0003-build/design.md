@@ -126,7 +126,9 @@ It is handed over
 - for a new folder whenever there is a direct name (5), no matter who gives it. Also a preset with `Qt6_DIR` needs it, because of `QT NAMES`;
 - for a folder that has a Qt always. The cache leads CMake only to what was found before: when a project later asks for another module, CMake took `moc` and all other tools from the Qt of the caller, and nobody noticed (tried with 6.8.3 and 6.10.1).
 
-In a folder that is not configured with `--fresh`, `-U` removes `Qt6_DIR`, `QT_DIR` and the compilers when the cache calls them `NOTFOUND` and this run gives them no value, with `-D` or by the preset, and nothing else. CMake searches for them in each run anyway, but writes into its log only what differs from the cache: without `-U` the second run of the same failure would end with 1 (tried), also in a folder that was built before the project needed a Qt.
+In a folder where plain CMake has failed, and when this run names a Qt, `-U` removes the variables of every other Qt that this failed run has left in the cache: `Qt6_DIR`, `QT_DIR` and those of its packages, also of its tools. CMake would keep them, although another Qt is named (tried). All other variables of plain CMake stay.
+
+In a folder that is not configured with `--fresh`, `-U` also removes `Qt6_DIR`, `QT_DIR` and the compilers when the cache calls them `NOTFOUND` and this run gives them no value, with `-D` or by the preset, and nothing else. CMake searches for them in each run anyway, but writes into its log only what differs from the cache: without `-U` the second run of the same failure would end with 1 (tried), also in a folder that was built before the project needed a Qt.
 
 With `cmake_minimum_required` below 3.12 CMake ignores `Qt6_ROOT`. Step 8 notices it, and the message shows the same command with `--qt-path` and `-DCMAKE_POLICY_DEFAULT_CMP0074=NEW`, which stays in the cache (tried, also with `QT NAMES`). Rejected: `-DQt6_DIR=…` and `-DQT_DIR=…`, with which
 CMake still takes the tools from the Qt of the caller, and the compiler fails (tried with 6.8.3 and 6.10.1). The tool does not set this variable itself, because it changes how the project finds all its other libraries.
@@ -164,7 +166,7 @@ The Qt is refused with status 1 when
 
 - the proof has two Qts, no matter whether anybody has named one;
 - it is not an expected one;
-- nothing was taken, although configuring succeeded and a direct name of this run or of the failed ones is there.
+- nothing was taken, although configuring succeeded or a required search has found no Qt that fits, and a direct name of this run or of the failed ones is there.
 
 A folder that has a Qt and takes none, because the project was told to do without, is built without Qt 6 and keeps the Qt in its record.
 

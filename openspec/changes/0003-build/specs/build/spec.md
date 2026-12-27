@@ -186,7 +186,7 @@ accept the named one. When CMake has taken two Qts for one build, the tool SHALL
 - **THEN** nothing is built, the exit status is 1, and the output names both
 
 ### Requirement: Something is missing
-When configuring fails because CMake finds no compiler, or because a required search for Qt 6 finds none that fits although nobody has named one, the exit status SHALL be 3.
+When configuring fails because CMake finds no compiler, or because a required search for Qt 6 finds none that fits, and at most `CMAKE_PREFIX_PATH` names one, the exit status SHALL be 3.
 The output SHALL say how to get it: the usual package of the compiler, or for each Qt in `~/Qt` that is new enough for this search the command that builds with it.
 The reason SHALL be what this run of CMake has shown. Every other failure of CMake, and every one whose reason is not certain, SHALL end with 1.
 
@@ -195,7 +195,7 @@ The reason SHALL be what this run of CMake has shown. Every other failure of CMa
 - **THEN** the exit status is 3, and the output has one complete command for each of the two, also with `-DDEMO=ON`, the newer one first
 
 #### Scenario: Qt too old
-- **WHEN** a project asks for Qt 6.9 in `find_package()`, CMake finds only 6.4.2, and `~/Qt` has 6.8.3 and 6.10.1
+- **WHEN** a project asks for Qt 6.9 in `find_package()`, CMake finds only 6.4.2, also through `-DCMAKE_PREFIX_PATH`, and `~/Qt` has 6.8.3 and 6.10.1
 - **THEN** the message of CMake is shown, the exit status is 3, and the output has the command for 6.10.1 and none for 6.8.3
 
 #### Scenario: No Qt anywhere

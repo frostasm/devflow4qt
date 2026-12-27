@@ -53,6 +53,7 @@ from devflow4qt.qt import (
     FOLDER_VARIABLES,
     Qt,
     installed_qts,
+    names_of_other_qts,
     qts_of_cache,
     qts_of_files,
     real_path,
@@ -229,13 +230,6 @@ class _Found:
             return None
         return Path(self.record.qt_path)
 
-    @property
-    def left_qts(self) -> list[Qt] | None:
-        """What a failed run of plain CMake has left as the Qt; None without such a run."""
-        if self.content is not Content.PLAIN_FAILED:
-            return None
-        return qts_of_cache(self.cache)
-
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Add the options that only this command has."""
@@ -296,7 +290,7 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
             _look_into(folder, project), choice, arguments.defines, project
         )
         kept = _kept_qt(arguments, chosen, found, choice, project)
-        options = _configure_options(chosen, found, arguments.defines, ninja)
+        options = _configure_options(chosen, found, choice, arguments.defines, ninja)
         if output.short:
             options.append(_LOG_LEVEL)
         variables = _configure_variables(chosen, found, options, kept or choice)
@@ -394,7 +388,7 @@ def _configure(
                 model,
                 cache,
                 place=place,
-                left=found.left_qts,
+                is_plain=found.content is Content.PLAIN_FAILED,
                 lost=lost,
                 again=None if is_told else for_an_old_project,
                 searches=searches,
@@ -659,13 +653,18 @@ def _without_names(
 
 
 def _configure_options(
-    chosen: _Build, found: _Found, defines: Sequence[str], ninja: str
+    chosen: _Build,
+    found: _Found,
+    choice: Choice,
+    defines: Sequence[str],
+    ninja: str,
 ) -> list[str]:
     """Return the options of CMake for configuring.
 
     Args:
         chosen: What is built.
         found: What is in its folder.
+        choice: What names a Qt.
         defines: The `-D` of this run.
         ninja: The Ninja of the tool.
     """
@@ -679,23 +678,39 @@ def _configure_options(
         options, cache = ["--fresh", *options], {}
         defines = _last_ones([*found.defines, *defines])
     given = {**values, **_values(defines)}
-    options += _searched_again(cache, given)
+    # `-U` would remove a value that this run gives too.
+    options += [
+        f"-U{name}"
+        for name in _searched_again(found, cache, choice)
+        if name not in given
+    ]
     there = {**cache, **given}
     options += _settings(chosen, found, there, ninja)
     return options + _define_options(defines)
 
 
-def _searched_again(cache: Mapping[str, str], given: Mapping[str, str]) -> list[str]:
-    """Return the options by which CMake tells again what it has not found.
+def _searched_again(
+    found: _Found, cache: Mapping[str, str], choice: Choice
+) -> list[str]:
+    """Return the variables of the cache that CMake has to forget.
 
-    It writes into its log only what differs from the cache. A value that this run
-    gives counts anyway, and `-U` would remove it too.
+    It writes into its log only what differs from the cache, so it has to look again for
+    what it has not found. And it would keep the Qt that a failed run of plain CMake has
+    found, although another one is named now.
+
+    Args:
+        found: What is in the build folder.
+        cache: The values of the cache that CMake reads.
+        choice: What names a Qt.
     """
-    return [
-        f"-U{name}"
+    names = [
+        name
         for name in (*FOLDER_VARIABLES, *COMPILERS)
-        if name not in given and is_not_found(cache.get(name, ""))
+        if is_not_found(cache.get(name, ""))
     ]
+    if found.content is Content.PLAIN_FAILED and choice.expected:
+        names += names_of_other_qts(cache, [name.qt for name in choice.expected])
+    return names
 
 
 def _settings(

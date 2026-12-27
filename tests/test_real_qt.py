@@ -17,6 +17,7 @@ import pytest
 from devflow4qt.cmake import read_cache
 from devflow4qt.programs import Program
 from tests.support import (
+    BROKEN,
     KIT,
     PREFIXES,
     Result,
@@ -25,6 +26,7 @@ from tests.support import (
     end,
     notices,
     packages,
+    plain_cmake,
     run_as_user,
     write_project,
 )
@@ -405,6 +407,21 @@ def test_the_tools_of_a_module_that_is_added_later(
     assert_built(tool("build", cwd=project, env=env), project, qts.old)
     write_moc_project(project, "Core Qml")
     result = tool("build", cwd=project, env=as_system(qts.new))
+    assert_built(result, project, qts.old)
+
+
+def test_the_tools_after_a_failed_run_of_plain_cmake(
+    tool: Tool, programs: dict[str, Program], qts: Pair, tmp_path: Path
+) -> None:
+    project = write_moc_project(tmp_path / "demo")
+    listfile = project / "CMakeLists.txt"
+    text = listfile.read_text("utf-8")
+    listfile.write_text(text + BROKEN, "utf-8")
+    env = {PREFIXES: str(qts.new.folder)}
+    assert plain_cmake(programs, project, "-G", "Ninja", env=env).returncode == 1
+    assert {path.resolve() for path in packages(project)} == {qts.new.packages}
+    listfile.write_text(text, "utf-8")
+    result = tool("build", "--qt-path", str(qts.old.folder), cwd=project, env=env)
     assert_built(result, project, qts.old)
 
 
