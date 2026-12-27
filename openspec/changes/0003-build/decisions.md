@@ -1,7 +1,7 @@
 # Decisions
 
 What the requirements of the owner left open, decided with [docs/goal.md](../../../docs/goal.md). Two models of different families, Opus 5.6 and GPT 6.2 Sol, answered the
-questions on their own; "both" means that they agreed. D16 to D48 come from their reviews of the requirements, the design and the plan and from trials with CMake 4.4.5. The status of all is
+questions on their own; "both" means that they agreed. D16 to D48 come from their reviews of the requirements, the design and the plan and from trials with CMake 4.4.5, D49 and D50 from the trial with users and a table of all options. The status of all is
 `proposed` until the owner has read them; D32 is accepted (2026-12-26).
 
 | ID | Decision | Reason | Who | Undo |
@@ -54,3 +54,5 @@ questions on their own; "both" means that they agreed. D16 to D48 come from thei
 | D46 | After a refused Qt the variables of a failed run of plain CMake stay | they can be many, and the tool cannot give them again. The names of other Qts are removed from the cache one by one instead | one model; it changes an earlier decision of the agent | easy |
 | D47 | With a CMake below 4.0 the values in the environment of a preset can be seen in the output | that CMake prints them itself and has no option against it, so plain CMake does the same. Refusing it would exclude every project that names CMake 3 | agent; one model wanted to refuse such a run | easy |
 | D48 | A dry run starts no build program that the project names, and does not ask uv what a requirement leads to on this computer | it promises to change nothing, and to need no network. The output says what only a real run can find out | agent; one model wanted the second answer from uv | easy |
+| D49 | A notice names a `-D` whose variable the preset sets to another value: it counts for this run only | otherwise the value of a `-D` stays in the folder, and nothing told that a preset takes it back. The notice does not show the value of the preset | agent, after the trial with users | easy |
+| D50 | A named Qt that the project does not take is refused with 1 also in a folder that already has this Qt | the user has asked for something that did not happen; without the option the same build goes on. The tool did so before, the requirements only spoke of a new folder | agent, after the table of all options | easy |
