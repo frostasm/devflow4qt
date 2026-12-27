@@ -11,7 +11,7 @@ change the same lines back and forth. A formatter that is stopped in the middle,
 - New: `devflow4qt format PATH ...` formats only these files and folders, for the hook of a commit and for an agent that has changed a few files. `format --` with an empty list formats nothing.
 - A file is formatted only when the project has settings for its formatter. What is left out is named.
 - The formatters only give their result. The tool writes it, so that a file is always either the old or the new one.
-- `--dry-run` names the files that would change.
+- `--dry-run` names the files that would change, as far as it can find out.
 
 ## Capabilities
 
