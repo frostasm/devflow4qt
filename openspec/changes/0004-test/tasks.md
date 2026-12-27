@@ -69,7 +69,7 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 8. Variables of the tests
 
-- [ ] 8.1 `testing_variables.py`: `UBSAN_OPTIONS` and `QT_QPA_PLATFORM`, tests with their own
+- [x] 8.1 `testing_variables.py`: `UBSAN_OPTIONS` and `QT_QPA_PLATFORM`, tests with their own
 - [ ] 8.2 Scenario: Undefined behavior
 - [ ] 8.3 Scenario: Option of the caller
 - [ ] 8.4 Scenario: Preset with sanitizers
