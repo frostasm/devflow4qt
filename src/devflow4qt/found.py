@@ -14,7 +14,6 @@ from devflow4qt.build_choice import Build
 from devflow4qt.cmake import (
     CACHE,
     GENERATED,
-    HOME_VARIABLE,
     is_generated,
     read_cache,
 )
@@ -70,7 +69,7 @@ def find_content(
     Args:
         folder: The build folder.
         cache: The values of its cache, as `read_cache` returns them.
-        record: Its record. It counts only when the cache names no other project.
+        record: Its record, which is not one of another project.
 
     Returns:
         The first row of the table of the design that fits.
@@ -78,9 +77,6 @@ def find_content(
     Raises:
         ToolError: The folder cannot be read, or its cache has gone meanwhile.
     """
-    home = cache.get(HOME_VARIABLE)
-    if record and home and real_path(home) != real_path(record.project):
-        record = None
     if record and record.accepted:
         return Content.ACCEPTED if cache else Content.ACCEPTED_WITHOUT_CACHE
     if not cache:
@@ -233,7 +229,7 @@ def check_retry(
     Raises:
         ToolError: The failed run has left a cache, and CMake does not have the option.
     """
-    version = tuple(map(int, re.findall(r"\d+", cmake.version)[:2]))
+    version = tuple(map(int, re.findall(r"\d+", cmake.version)))
     if not found.is_retry or not version or version >= _FRESH:
         return found.is_retry
     if not found.cache:

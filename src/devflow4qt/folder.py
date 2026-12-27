@@ -286,9 +286,12 @@ def _looks_like_a_build(folder: Path) -> bool:
 
 
 def _holds_a_reserved_folder(folder: Path, project: Path) -> bool:
+    """Whether a reserved place is in a folder, or is a link to something in it."""
     builds = real_path(project / BUILDS)
-    return builds.is_relative_to(folder) and any(
-        (builds / name).exists(follow_symlinks=False) for name in _RESERVED
+    return any(
+        place.exists(follow_symlinks=False)
+        and (builds.is_relative_to(folder) or real_path(place).is_relative_to(folder))
+        for place in (builds / name for name in _RESERVED)
     )
 
 

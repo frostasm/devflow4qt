@@ -992,32 +992,6 @@ def test_content(
     assert find_content(folder, read_cache(folder), record) is content
 
 
-@pytest.mark.parametrize(
-    ("record", "generated", "content"),
-    [
-        pytest.param(OURS, True, Content.PLAIN, id="accepted"),
-        pytest.param(OURS, False, Content.PLAIN_FAILED, id="accepted, failed"),
-        pytest.param(TRIED, True, Content.PLAIN, id="tried"),
-    ],
-)
-def test_a_record_of_another_project_than_the_cache(
-    record: Record, generated: bool, content: Content, tmp_path: Path
-) -> None:
-    a_cache("dev", "project")(tmp_path)
-    os.utime(tmp_path / "dev" / CACHE, ns=(TIME, TIME))
-    if generated:
-        a_file(f"dev/{GENERATED}")(tmp_path)
-    folder = tmp_path / "dev"
-    assert find_content(folder, read_cache(folder), record) is content
-
-
-def test_a_record_that_names_the_project_through_a_link(tmp_path: Path) -> None:
-    made(tmp_path, a_link("also", "project"), a_cache("dev", "project"))
-    folder = tmp_path / "dev"
-    record = Record(tmp_path / "also", accepted=True, qt=QT)
-    assert find_content(folder, read_cache(folder), record) is Content.ACCEPTED
-
-
 def test_a_time_that_is_unknown_equals_no_time(tmp_path: Path) -> None:
     a_cache("dev", str(PROJECT))(tmp_path)
     a_file(f"dev/{GENERATED}")(tmp_path)
@@ -1588,6 +1562,26 @@ def a_build(folder: str, project: str = "project") -> Step:
             [a_build("project/build"), a_file("project/.git")],
             False,
             id="git gives no answer",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_build("project/build/dev"),
+                a_file("project/build/dev/stage/bin/demo"),
+                a_link("project/build/install", "project/build/dev/stage"),
+            ],
+            False,
+            id="a reserved folder that is a link into it",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_build("project/build/dev"),
+                a_folder("outside"),
+                a_link("project/build/install", "outside"),
+            ],
+            True,
+            id="a reserved folder that is a link to elsewhere",
         ),
         pytest.param("outside", [a_build("outside")], False, id="outside"),
         pytest.param("project", [a_build("project")], False, id="the project"),
