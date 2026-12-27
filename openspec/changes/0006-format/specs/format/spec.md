@@ -26,7 +26,7 @@ When git names no file with such a name, the tool SHALL end with 2 and say that 
 
 #### Scenario: Build folder that git does not ignore
 - **WHEN** a project has no `.gitignore`, `build/dev` was configured and has C++ files that git does not track, and `devflow4qt format` runs
-- **THEN** no file in `build/dev` is changed, and a notice has their number and names `.gitignore`
+- **THEN** no file in `build/dev` is changed, and a notice has their names or their number, and names `.gitignore`
 
 #### Scenario: Submodule
 - **WHEN** a submodule has C++ files, and `devflow4qt format` runs in the outer project
@@ -100,7 +100,7 @@ say which file switches which formatter on.
 - **THEN** all files below `third_party/` are unchanged, the others are formatted, and the exit status is 0
 
 ### Requirement: Wrong settings
-Before the tool changes a file of the project, it SHALL see whether the formatters can read the settings of all files of this run. When one cannot, or does not know a key in them, the tool SHALL show its message, end with 2, and name the settings file, the version of the formatter, and how a project
+Before the tool changes a file of the project, it SHALL see whether the formatters can read the settings of all files of this run. When one cannot, or does not know a key in them, the tool SHALL show what is wrong, end with 2, and name the settings file, the version of the formatter, and how a project
 chooses another version.
 
 #### Scenario: Broken settings
@@ -116,7 +116,7 @@ chooses another version.
 - **THEN** no file is changed, the exit status is 2, and the last line names `third_party/.gersemirc`
 
 ### Requirement: What is left out
-A notice SHALL say what the tool has left out and why: files without settings, files that the settings of a formatter leave out, and named paths that are links, of another kind, removed, outside of the project or in another repository, or folders in which no file counts. For more than ten files with the
+A notice SHALL say what the tool has left out and why: files without settings, files that the settings of a formatter leave out or do not cover, and named paths that are links, of another kind, removed, outside of the project or in another repository, or folders in which no file counts. For more than ten files with the
 same reason their number SHALL be enough. What is left out SHALL NOT change the exit status. When nothing is left to format, the last line SHALL say so.
 
 #### Scenario: Kind without settings
@@ -184,7 +184,7 @@ last line SHALL name at most ten such files.
 - **THEN** the same message is shown, and no file is changed
 
 ### Requirement: Result
-Standard output SHALL have the path of every file that was replaced, one in each line, from the current folder and in the order of the names; a name with a line break is quoted. Standard error SHALL say for each formatter that was used its version, how many files it has looked at, and how many
+Standard output SHALL have the path of every file that was replaced, one in each line, as it is reached from the current folder, in the order of the paths in the project; a name with a line break is quoted. Standard error SHALL say for each formatter that was used its version, how many files it has looked at, and how many
 of them have changed.
 
 #### Scenario: Two of ten
