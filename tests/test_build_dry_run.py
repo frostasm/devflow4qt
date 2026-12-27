@@ -664,23 +664,33 @@ def test_a_folder_that_cannot_be_made(place: Place) -> None:
     assert end(place.run("--preset", "mine")) == end(dry)
 
 
-@pytest.mark.parametrize("made_by", ["plain CMake", "an option"])
+@pytest.mark.parametrize("made_by", ["plain CMake", "an option", "a preset"])
 def test_a_generator_with_several_configurations(made_by: str, place: Place) -> None:
     """A dry run sees it in the cache or in the options, and ends as a real run does."""
-    options = [f"-DCMAKE_GENERATOR={SEVERAL}"]
+    options, first = [f"-DCMAKE_GENERATOR={SEVERAL}"], "Debug"
+    configurations = "CMAKE_CONFIGURATION_TYPES"
     if made_by == "plain CMake":
-        place.plain("-G", SEVERAL, "-DCMAKE_CONFIGURATION_TYPES=Release;Debug")
-        options = []
+        place.plain("-G", SEVERAL, f"-D{configurations}=Release;Debug")
+        options, first = [], "Release"
+    elif made_by == "a preset":  # its values win over those of the cache
+        preset = {
+            "name": "mine",
+            "generator": SEVERAL,
+            "binaryDir": "${sourceDir}/build/dev",
+            "cacheVariables": {configurations: "Release;Debug"},
+        }
+        write_presets(place.project, preset)
+        place.plain("-G", SEVERAL, f"-D{configurations}=Debug;Release")
+        options, first = ["--preset", "mine"], "Release"
     dry = place.run(*options, DRY)
     real = place.run(*options)
-    first = "Release" if made_by == "plain CMake" else "Debug"
     cmake = f"{place.data}/programs/cmake-4.4.5/cmake/data/bin/cmake"
-    assert (dry.status, dry.last) == (
-        2,
+    message = (
         "devflow4qt: build/dev has several configurations, which this command does not "
         "build; choose another preset, or build one of them with CMake: "
-        f"{cmake} --build build/dev --config {first}",
     )
+    assert (dry.status, dry.last.startswith(message)) == (2, True)
+    assert dry.last.endswith(f"{cmake} --build build/dev --config {first}")
     assert end(real) == end(dry)
     assert dry.out.splitlines() == commands(real)
     assert len(commands(real)) == 1

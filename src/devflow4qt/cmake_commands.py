@@ -25,6 +25,7 @@ _BUILD_PROGRAM: Final = "CMAKE_MAKE_PROGRAM"
 _RUN_PATH: Final = "CMAKE_INSTALL_RPATH_USE_LINK_PATH"
 # The generator with several configurations that CMake has on every system.
 _SEVERAL_GENERATOR: Final = "Ninja Multi-Config"
+_GENERATORS_OF_NINJA: Final = (NINJA_GENERATOR, _SEVERAL_GENERATOR)
 _CONFIGURATIONS: Final = "CMAKE_CONFIGURATION_TYPES"
 
 # What lets CMake and Ninja print less when nobody watches.
@@ -123,13 +124,14 @@ def configured_program(folder: Path, model: Model) -> BuildProgram:
 
 
 def first_configuration(
-    program: BuildProgram, found: Found, defines: Sequence[str]
+    program: BuildProgram, chosen: Build, found: Found, defines: Sequence[str]
 ) -> str | None:
     """Return the first of several configurations that a dry run finds.
 
     Args:
         program: What is going to build the folder.
-        found: What is in it.
+        chosen: What is built.
+        found: What is in its folder.
         defines: The `-D` of this run.
 
     Returns:
@@ -137,7 +139,8 @@ def first_configuration(
     """
     if program.generator != _SEVERAL_GENERATOR:
         return None
-    values = {**found.cache, **values_of(defines)}
+    of_preset = chosen.preset.values if chosen.preset else {}
+    values = {**found.cache, **of_preset, **values_of(defines)}
     return values.get(_CONFIGURATIONS, "").partition(";")[0] or "Debug"
 
 
@@ -197,7 +200,7 @@ def _build_program(
     generator, path = there.get(GENERATOR, ""), there.get(_BUILD_PROGRAM, "")
     if not (generator or found.keeps_settings or chosen.preset):
         generator = NINJA_GENERATOR
-    if generator == NINJA_GENERATOR and not shutil.which(path):  # none, or gone
+    if generator in _GENERATORS_OF_NINJA and not shutil.which(path):  # none, or gone
         path = ninja
     return BuildProgram(generator, path)
 

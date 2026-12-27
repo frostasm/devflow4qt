@@ -23,17 +23,22 @@ def suggest(arguments: argparse.Namespace, **changes: object) -> str:
     options = argparse.Namespace(**{**vars(arguments), **changes})
     words = [COMMAND, options.command]
     if options.project is not None:
-        words += ["--project", str(options.project)]
+        words += _option("--project", str(options.project))
     if options.preset != DEFAULT_BUILD:
-        words += ["--preset", options.preset]
+        words += _option("--preset", options.preset)
     if options.qt_path is not None:
-        words += ["--qt-path", str(options.qt_path)]
+        words += _option("--qt-path", str(options.qt_path))
     words += define_options(options.defines)
     if options.jobs is not None:
         words += ["--jobs", str(options.jobs)]
     if options.verbose:
         words.append("--verbose")
     return shlex.join(words)
+
+
+def _option(name: str, value: str) -> list[str]:
+    """Return an option; as one word when its value looks like an option itself."""
+    return [f"{name}={value}"] if value.startswith("-") else [name, value]
 
 
 def remove_and(chosen: Build, command: str) -> str | None:

@@ -96,7 +96,9 @@ def choose_build(
             )
         place = preset.folder
         if place.is_relative_to(project):
-            place = place.relative_to(project)
+            relative = place.relative_to(project)
+            # CMake would take a name that begins with a dash for an option.
+            place = place if str(relative).startswith("-") else relative
         output.detail(f"preset {name!r} in {shown(place)} ({origin})")
         return Build(project, place, preset=preset, variables=variables)
     lines = (

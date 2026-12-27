@@ -676,6 +676,7 @@ def test_every_program_gets_the_lock(
             " -DB:BOOL=ON --jobs 2 --verbose",
         ),
         (["--preset", "release", "-j2"], {"preset": "dev", "jobs": 3}, " --jobs 3"),
+        (["--project=-a", "--qt-path=-b"], {}, " --project=-a --qt-path=-b"),
     ],
 )
 def test_a_suggested_command(

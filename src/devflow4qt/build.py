@@ -216,7 +216,7 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
         if output.dry_run:
             last = foretell(shown(chosen.place), qt, choice.expected, output)
             run(command, output)
-            if first := first_configuration(program, found, defines):
+            if first := first_configuration(program, chosen, found, defines):
                 raise _several(chosen, first, command)
         else:
             plan = _Plan(arguments, chosen, found, choice, kept, command)

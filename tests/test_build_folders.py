@@ -351,6 +351,30 @@ def test_a_preset_folder_that_was_moved(
     )
 
 
+def test_a_project_that_begins_with_a_dash(
+    tool: Tool, programs_home: Path, tmp_path: Path
+) -> None:
+    """The line removes a folder, so what follows has to work."""
+    old = write_project(tmp_path / "-demo", STEP)
+    assert tool("build", "--project=-demo", cwd=tmp_path).status == 0
+    project = old.rename(tmp_path / "-moved")
+    result = tool("build", "--project=-moved", cwd=tmp_path)
+    assert result.last.endswith(
+        f": rm -r {project}/build/dev && devflow4qt build --project=-moved"
+    )
+    pasted = paste_suggested(result, tmp_path, programs_home)
+    assert (pasted.returncode, pasted.stderr.splitlines()[-1]) == (0, BUILT)
+
+
+def test_a_build_folder_that_begins_with_a_dash(tool: Tool, tmp_path: Path) -> None:
+    """CMake and `rm` would take its name for an option."""
+    project = write_project(tmp_path / "demo", STEP)
+    write_presets(project, preset("${sourceDir}/-out"))
+    result = tool("build", "--preset", "mine", cwd=project)
+    assert (result.status, (project / "-out/built").exists()) == (0, True)
+    assert result.last.startswith(f"devflow4qt: built {project}/-out ")
+
+
 def test_a_moved_folder_outside_of_the_project(tool: Tool, tmp_path: Path) -> None:
     project = write_project(tmp_path / "demo", STEP)
     write_presets(project, preset("${sourceDir}/../out"))
