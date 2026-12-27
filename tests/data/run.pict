@@ -1,0 +1,109 @@
+# The combinations for tests/test_run_rules.py: what can act on the program that `run` starts,
+# on how it starts and on how it ends. What `run` shares with `build` is in build.pict, as
+# far as it cannot meet the program. No result is written here or in run.tsv: every row has
+# to keep the general rules of tests/rules.py for what comes before the program, which
+# program starts follows from a small model in the test, and how it has to start from the
+# same program started alone.
+#
+# run.tsv is made in this folder with PICT (https://github.com/microsoft/pict) and is never
+# changed by hand. The full check runs it at every commit, so it is small, in two parts:
+# 1. rows that start a program: all pairs within each of two groups of parameters that act on
+#    each other, the choice with the build and the start, and each value once across them.
+#    STEP is in both: a step prints into the output of the program and can read its input.
+# 2. rows that end before a start: each value once, a wrong one in a row of its own, and two
+#    refusals: no name for several programs, and a name that only the last configuring knows.
+# PICT warns of constraints that name a value which `sed` has taken out.
+#
+#   { sed -e '/^IF/,$d' -e 's/, ~[^,]*//g' -e 's/^STATE: .*/STATE: works/' \
+#         -e 's/^STRAY: .*/STRAY: -/' run.pict
+#     echo '{ NAME, TARGET, SET, PLACE, PRESET, PROJECT, JOBS, DEFINE, VERBOSE, FOLDER, BEFORE, STEP } @ 2'
+#     echo '{ BEHIND, END, INPUT, OUTPUT, SIGNALS, CALLER, STEP } @ 2'
+#     echo 'IF [NAME] = "-" THEN [PLACE] = "before" AND [SET] = "one";'
+#     echo 'IF [PROJECT] = "build" THEN [FOLDER] <> "new" AND [PRESET] <> "mine";'
+#     echo 'IF [FOLDER] <> "same" THEN [BEFORE] = "same";'
+#   } > /tmp/run-starts.pict
+#   pin='s/^SET: .*/SET: several/; s/^STRAY: .*/STRAY: -/; s/^JOBS: .*/JOBS: -/
+#       s/^DEFINE: .*/DEFINE: no/; s/^FOLDER: .*/FOLDER: same/; s/^STATE: .*/STATE: works/'
+#   sed -e "$pin" -e 's/^NAME: .*/NAME: -/' run.pict > /tmp/run-unnamed.pict
+#   sed -e "$pin" -e 's/^NAME: .*/NAME: -, ~missing/' -e 's/^BEFORE: .*/BEFORE: removed/' \
+#       run.pict > /tmp/run-gone.pict
+#   { pict /tmp/run-starts.pict /o:1
+#     pict run.pict /o:1 | tail -n +2
+#     pict /tmp/run-unnamed.pict /o:1 | sed -n 2p
+#     pict /tmp/run-gone.pict /o:1 | grep -m 1 '^~missing'; } > run.tsv
+#
+# All pairs of all values are `pict run.pict` (82 rows), all triples `pict run.pict /o:3` (478
+# rows). Both passed on 2026-12-27, the pairs also after the corrections of the code review.
+# No option /r, so that the same model gives the same table. `~` marks a wrong value, with
+# which no program starts; a row has at most one, because it hides the other values of its
+# row. Each end of the program and each status of the tool comes up, and most rows without a
+# wrong value start their program; count that again after a change.
+#
+# NAME: not given; the chosen program; a library; a name that no program has now, which an
+# earlier project can have had.
+NAME: -, given, ~library, ~missing
+# The chosen program: a plain target, one outside of the default target, one whose file has
+# another name and a folder of its own.
+TARGET: plain, excluded, renamed
+# The programs: only the chosen one; also one that is installed and a test; none at all.
+SET: one, several, ~none
+# A word or an option before `--` that the tool does not take.
+STRAY: -, ~word, ~option
+# Where the options stand: before the name, or behind it.
+PLACE: before, behind
+# The arguments of the program: without `--`; `--` alone; words that look like options of
+# the tool, `--` among them; words with a space, signs of a shell and a letter outside of
+# ASCII, and an empty one.
+BEHIND: -, dashes, options, signs
+# How the program ends: with this status, with 200, by SIGTERM or by SIGPIPE.
+END: 0, 2, 3, other, term, pipe
+# What the standard input of the caller is.
+INPUT: pipe, file
+# Where the output goes: two pipes; standard output into a file; standard error into a
+# file; both into one file.
+OUTPUT: pipe, file, errors, both
+# What the caller has set for signals: nothing; SIGHUP, SIGINT and SIGQUIT ignored; SIGUSR1
+# blocked.
+SIGNALS: default, ignored, blocked
+# The caller: as usual; without a display and a locale; with an option of UBSan; with
+# CMAKE_BUILD_PARALLEL_LEVEL=2; with one more open file.
+CALLER: -, bare, ubsan, jobs, open_file
+# --preset: not given; release, asan: builds of the tool; mine: a preset of the project whose
+# folder is outside of the project, with variables that the program must not get.
+PRESET: -, release, asan, mine
+# --project not given, in the folder of the project, in one below it or in the build folder;
+# its absolute path from another folder.
+PROJECT: here, below, build, absolute
+# -j: not given, 1, 4, 0.
+JOBS: -, 1, 4, ~0
+# Whether -DB=1 is given: a dry run cannot know the program then.
+DEFINE: no, yes
+VERBOSE: off, on
+# The build folder before the runs: not there; built by the tool with the same options;
+# configured by plain CMake; left by a failed run of the tool.
+FOLDER: new, same, plain, failed
+# The programs when the folder was built: the same; without the chosen one, but with one
+# that is gone now; with one more; the chosen one with another name of its file.
+BEFORE: same, added, removed, moved
+# The project at the runs: it builds; configuring fails; a build step fails.
+STATE: works, no_configure, no_build
+# A step of the build: none; one that prints; one that reads its standard input, in the
+# console pool of Ninja, where it gets that of Ninja.
+STEP: -, prints, reads
+
+IF [NAME] = "-" THEN [PLACE] = "before" AND [STRAY] <> "word";
+IF [SET] = "none" THEN [TARGET] = "plain" AND [BEFORE] IN {"same", "removed"};
+# In the preset `mine` the build folder is outside of the project.
+IF [PROJECT] = "build" THEN [FOLDER] <> "new" AND [PRESET] <> "mine";
+IF [FOLDER] <> "same" THEN [BEFORE] = "same";
+# What only a program that starts can show.
+IF [NAME] IN {"library", "missing"} OR [SET] = "none" OR [STRAY] <> "-" OR [JOBS] = "0"
+THEN [END] = "0" AND [INPUT] = "pipe" AND [SIGNALS] = "default" AND [STATE] = "works";
+IF [NAME] = "-" AND [SET] = "several"
+THEN [END] = "0" AND [INPUT] = "pipe" AND [SIGNALS] = "default";
+IF [STATE] <> "works"
+THEN [END] = "0" AND [INPUT] = "pipe" AND [SIGNALS] = "default";
+# Nothing is built, or nothing of the project is read.
+IF [NAME] IN {"library", "missing"} OR [SET] = "none" THEN [STEP] = "-";
+IF [STRAY] <> "-" OR [JOBS] = "0"
+THEN [BEFORE] = "same" AND [STEP] = "-" AND [DEFINE] = "no" AND [CALLER] = "-";
