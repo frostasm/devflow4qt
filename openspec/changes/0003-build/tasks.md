@@ -106,12 +106,12 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 15. Settings and sanitizers
 
-- [ ] 15.1 `asan`, and what is missing in a build
-- [ ] 15.2 Scenario: Sanitizers
-- [ ] 15.3 Scenario: Folder of plain CMake
-- [ ] 15.4 Scenario: Flags of the project
-- [ ] 15.5 Scenario: Folder of the tool
-- [ ] 15.6 Scenario: Correction after a failure
+- [x] 15.1 `asan`, and what is missing in a build
+- [x] 15.2 Scenario: Sanitizers
+- [x] 15.3 Scenario: Folder of plain CMake
+- [x] 15.4 Scenario: Flags of the project
+- [x] 15.5 Scenario: Folder of the tool
+- [x] 15.6 Scenario: Correction after a failure
 
 ## 16. Stopping a build
 

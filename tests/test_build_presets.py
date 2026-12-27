@@ -15,6 +15,7 @@ from tests.support import (
     STEP,
     Result,
     cmake_lines,
+    notices,
     paste,
     write_presets,
     write_project,
@@ -50,13 +51,6 @@ def of_the_tool(programs: Mapping[str, Program]) -> str:
         f"-DCMAKE_MAKE_PROGRAM={programs['ninja'].path} "
         f"-DCMAKE_BUILD_TYPE=Debug {RUN_PATH}"
     )
-
-
-def notices(text: str) -> list[str]:
-    mark = "devflow4qt: notice: "
-    return [
-        line.removeprefix(mark) for line in text.splitlines() if line.startswith(mark)
-    ]
 
 
 @pytest.mark.scenario("build", "Preset of the project")
@@ -311,8 +305,8 @@ def test_an_unknown_name(name: str, tool: Tool, tmp_path: Path) -> None:
     result = tool("build", "--preset", name, cwd=project)
     assert (result.status, result.err) == (
         2,
-        f"devflow4qt: there is no build {name!r}; choose one of dev, release, or a "
-        'preset of the project: "one" - The first, "two"\n',
+        f"devflow4qt: there is no build {name!r}; choose one of dev, release, asan, "
+        'or a preset of the project: "one" - The first, "two"\n',
     )
     assert not (project / "build").exists()
 
@@ -535,5 +529,6 @@ def test_the_help_names_the_presets(tool: Tool, tmp_path: Path) -> None:
     text = " ".join(tool("build", "--help", cwd=tmp_path).out.split())
     assert (
         "--preset NAME the build to make: a preset for configuring of the project, or "
-        "else dev (a Debug build) or release (a Release build) (default: dev)" in text
+        "else dev (a Debug build), release (a Release build) or asan (a Debug build "
+        "that finds memory errors, leaks and undefined behavior) (default: dev)" in text
     )

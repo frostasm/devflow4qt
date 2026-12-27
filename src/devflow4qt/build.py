@@ -39,8 +39,14 @@ SUMMARY: Final = "configure the project and build it"
 _CMAKE: Final = "cmake"
 _NINJA: Final = "ninja"
 _DEFAULT_BUILD: Final = "dev"
+# The build of the tool whose programs report their errors while they run.
+_SANITIZED_BUILD: Final = "asan"
 # The builds that the tool sets up itself, with their build types.
-_BUILD_TYPES: Final = {_DEFAULT_BUILD: "Debug", "release": "Release"}
+_BUILD_TYPES: Final = {
+    _DEFAULT_BUILD: "Debug",
+    "release": "Release",
+    _SANITIZED_BUILD: "Debug",
+}
 _DEFINE_FORM: Final = "NAME=VALUE"
 
 # The help of the command, beside its options.
@@ -58,13 +64,19 @@ XDG_DATA_HOME.
 
 Into a pipe or a file, CMake and Ninja are asked to leave out progress and
 status messages; warnings, errors and the output of build steps stay. After a
-build, the last line on standard error names the folder, build type and Qt."""
+build, the last line on standard error names the folder, build type and Qt.
+
+The build asan of the tool is for finding errors: a program that it has built
+reports memory errors, leaks, undefined behavior and wrong use of the standard
+library while it runs."""
 EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
   {COMMAND} build
       a Debug build in build/dev
   {COMMAND} build --preset release -j 4
       a Release build in build/release, with at most 4 jobs at the same time
+  {COMMAND} build --preset asan
+      a Debug build in build/asan, to find errors while its programs run
   {COMMAND} build -DBUILD_TESTING=OFF
       set a variable of CMake; it stays in build/dev
   {COMMAND} build --verbose >build.log 2>&1
@@ -79,6 +91,21 @@ _RUN_PATH: Final = "CMAKE_INSTALL_RPATH_USE_LINK_PATH"
 _NINJA_GENERATOR: Final = "Ninja"
 # The variable of the environment with more folders where CMake looks for programs.
 _PROGRAM_FOLDERS: Final = "CMAKE_PROGRAM_PATH"
+
+# What a new cache of `asan` gets, and what each of its targets is searched for.
+_SANITIZE: Final = "-fsanitize"
+_SANITIZERS: Final = ("address", "undefined")
+_ASSERTIONS: Final = "-D_GLIBCXX_ASSERTIONS"  # of the standard library of C++
+_CXX_LANGUAGE: Final = "CXX"
+_CHECKED_LANGUAGES: Final = ("C", _CXX_LANGUAGE)  # as CMake names them
+# The compilers that `asan` takes, by the variables with which a caller names others.
+_GCC: Final = {"CC": "gcc", "CXX": "g++"}
+# The variables of CMake that name a compiler, or can do so.
+_COMPILERS: Final = (
+    "CMAKE_C_COMPILER",
+    "CMAKE_CXX_COMPILER",
+    "CMAKE_TOOLCHAIN_FILE",
+)
 
 # What lets CMake and Ninja print less when nobody watches.
 _LOG_LEVEL: Final = "--log-level=NOTICE"
@@ -96,12 +123,14 @@ class _Build:
             as it is.
         preset: The preset of the project; None for a build of the tool.
         variables: The variables that configuring gets besides those of the caller.
+        tool_build: The name of the build of the tool; empty with a preset.
     """
 
     place: Path
     build_type: str = ""
     preset: Preset | None = None
     variables: Mapping[str, Value] = field(default_factory=dict)
+    tool_build: str = ""
 
 
 @dataclass(frozen=True)
@@ -124,6 +153,11 @@ class _Found:
         return self.content in (Content.NEW, Content.TRIED, Content.PLAIN_FAILED)
 
     @property
+    def keeps_settings(self) -> bool:
+        """Whether the folder is configured as it is, without settings of the tool."""
+        return self.content in (Content.ACCEPTED, Content.PLAIN)
+
+    @property
     def is_retry(self) -> bool:
         """Whether a run has failed here, and nobody has changed its cache since."""
         return self.record is not None and self.content in (Content.NEW, Content.TRIED)
@@ -141,8 +175,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="NAME",
         default=_DEFAULT_BUILD,
         help="the build to make: a preset for configuring of the project, or else "
-        + " or ".join(f"{name} (a {kind} build)" for name, kind in _BUILD_TYPES.items())
-        + " (default: %(default)s)",
+        "dev (a Debug build), release (a Release build) or asan (a Debug build that "
+        "finds memory errors, leaks and undefined behavior) (default: %(default)s)",
     )
     parser.add_argument(
         "-D",
@@ -185,7 +219,8 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
             options.append(_LOG_LEVEL)
         with _kept_new(folder, found, project, arguments.defines):
             request_model(folder)
-            command = Command((cmake, *options), project, chosen.variables)
+            variables = _configure_variables(chosen, found, options)
+            command = Command((cmake, *options), project, variables)
             if run(command, output, lock=lock):
                 raise _failure("configuring", chosen)
         model = read_model(folder)
@@ -194,6 +229,8 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
             raise _several(chosen, model, cmake, project)
         qt = next(iter(qts_of_files(model.files)), None)
         write_record(folder, Record(project, accepted=True, qt=qt))
+        if chosen.tool_build:
+            _report_settings(chosen, model, output)
         options = _build_options(chosen, arguments.jobs)
         if output.short and _can_be_quiet(folder, model, project):
             options += _QUIET
@@ -257,7 +294,7 @@ def _choose_build(
             f"the project has presets, but none is {name}, so this is the build of the "
             f"tool; choose one with --preset: {presets}"
         )
-    return _Build(Path(BUILDS, name), _BUILD_TYPES[name])
+    return _Build(Path(BUILDS, name), _BUILD_TYPES[name], tool_build=name)
 
 
 def _variables_for_presets(ninja: Path) -> dict[str, Value]:
@@ -390,7 +427,7 @@ def _settings(
     options: list[str] = []
     settings: dict[str, str] = {}
     generator = there.get(_GENERATOR)
-    if found.content not in (Content.ACCEPTED, Content.PLAIN):
+    if not found.keeps_settings:
         settings = {_BUILD_TYPE: chosen.build_type, _RUN_PATH: "ON"}
         if not generator and chosen.preset is None:
             generator = _NINJA_GENERATOR
@@ -403,6 +440,99 @@ def _settings(
         for name, value in settings.items()
         if value and not there.get(name)
     ]
+
+
+def _configure_variables(
+    chosen: _Build, found: _Found, options: Sequence[str]
+) -> Mapping[str, Value]:
+    """Return the variables that configuring gets besides those of the caller.
+
+    CMake reads those of the sanitizers only for what its cache does not have yet, so a
+    folder that is configured as it is does not get them.
+
+    Args:
+        chosen: What is built.
+        found: What is in its folder.
+        options: The options of CMake for configuring.
+    """
+    if chosen.tool_build != _SANITIZED_BUILD or found.keeps_settings:
+        return chosen.variables
+    return {**chosen.variables, **_sanitizer_variables(options)}
+
+
+def _sanitizer_variables(options: Sequence[str]) -> dict[str, Value]:
+    """Return the variables by which CMake makes a new cache with the sanitizers."""
+    variables: dict[str, Value] = {}
+    # A compiler of the caller counts; an empty variable names none, also for CMake.
+    # Another one beside it would bring its own version of the sanitizers.
+    names = {_parts(option.removeprefix("-D"))[0] for option in options}
+    named = any(map(os.environ.get, _GCC)) or not names.isdisjoint(_COMPILERS)
+    if not named and all(map(shutil.which, _GCC.values())):
+        variables = {name: (compiler,) for name, compiler in _GCC.items()}
+    flags = f"{_SANITIZE}={','.join(_SANITIZERS)} -fno-omit-frame-pointer"
+    added = {"CFLAGS": flags, "CXXFLAGS": f"{flags} {_ASSERTIONS}", "LDFLAGS": flags}
+    for name, more in added.items():
+        if os.environ.get(name):
+            variables[name] = (Variable(name), f" {more}")
+        else:
+            variables[name] = (more,)
+    return variables
+
+
+def _report_settings(chosen: _Build, model: Model, output: Output) -> None:
+    """Say what a build of the tool lacks of what its name says, whatever removed it."""
+    place, name, wanted = shown(chosen.place), chosen.tool_build, chosen.build_type
+    # CMake takes a build type in any case of letters.
+    if model.build_type.casefold() != wanted.casefold():
+        found = "has no build type"
+        if model.build_type:
+            found = f"is a {model.build_type} build"
+        output.notice(
+            f"{place} {found}, but {name} is a {wanted} build; "
+            f"-D{_BUILD_TYPE}={wanted} sets it, unless the project sets its own"
+        )
+    if name == _SANITIZED_BUILD and (lacking := _first_without_checks(model)):
+        target, options = lacking
+        output.notice(
+            f"{place} lacks checks of {name}: target {target} has files compiled "
+            f"without {options}; only a new build folder gets them, and not where the "
+            "project replaces the compiler flags"
+        )
+
+
+def _first_without_checks(model: Model) -> tuple[str, str] | None:
+    """Return a target that lacks checks of `asan`, and the options that it lacks."""
+    lacking: dict[str, set[str]] = {}
+    for (target, language), texts in model.flags.items():
+        if language in _CHECKED_LANGUAGES:
+            for text in texts:
+                lacking.setdefault(target, set()).update(_lacking(text, language))
+    for target, checks in lacking.items():
+        if checks:
+            sanitizers = ",".join(name for name in _SANITIZERS if name in checks)
+            options = [f"{_SANITIZE}={sanitizers}"] if sanitizers else []
+            if _ASSERTIONS in checks:
+                options.append(_ASSERTIONS)
+            return target, " and ".join(options)
+    return None
+
+
+def _lacking(flags: str, language: str) -> set[str]:
+    """Return the checks of `asan` that a file with these compiler flags is without."""
+    words = flags.split()
+    sanitizers: set[str] = set()
+    for word in words:  # a later option wins
+        option, _, value = word.partition("=")
+        if option == _SANITIZE:
+            sanitizers.update(value.split(","))
+        elif option == "-fno-sanitize":
+            off = value.split(",")
+            sanitizers = set() if "all" in off else sanitizers.difference(off)
+    lacking = set(_SANITIZERS) - sanitizers
+    names = {word.partition("=")[0] for word in words}
+    if language == _CXX_LANGUAGE and _ASSERTIONS not in names:
+        lacking.add(_ASSERTIONS)
+    return lacking
 
 
 def _build_options(chosen: _Build, jobs: int | None) -> list[str]:

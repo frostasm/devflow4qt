@@ -98,6 +98,14 @@ def cmake_lines(text: str) -> list[str]:
     return [line for line in text.splitlines() if _CMAKE_LINE.fullmatch(line)]
 
 
+def notices(text: str) -> list[str]:
+    """Return the notices of an output, without their mark."""
+    mark = "devflow4qt: notice: "
+    return [
+        line.removeprefix(mark) for line in text.splitlines() if line.startswith(mark)
+    ]
+
+
 def configure_line(programs: Mapping[str, Program], options: str) -> str:
     """Return the line that configures with these options; {ninja} is that of the tool."""
     options = options.format(ninja=programs["ninja"].path)
@@ -109,10 +117,11 @@ def plain_cmake(
     project: Path,
     *options: str,
     env: Mapping[str, str] = {},
+    folder: str = "build/dev",
 ) -> subprocess.CompletedProcess[str]:
-    """Configure `build/dev` as a developer does without the tool."""
+    """Configure a build folder as a developer does without the tool."""
     return subprocess.run(
-        [programs["cmake"].path, "-B", "build/dev", *options],
+        [programs["cmake"].path, "-B", folder, *options],
         cwd=project,
         env={**os.environ, **env},
         capture_output=True,

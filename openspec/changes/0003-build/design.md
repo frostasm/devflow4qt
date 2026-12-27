@@ -187,7 +187,9 @@ After a failure this comes before the question why, because the message of CMake
   a preset with Makefiles. A Ninja in `CMAKE_PREFIX_PATH` would win over it, which is a choice of the user.
 - A folder with a cache keeps its build program. When that file is gone and the generator is Ninja, it gets `-DCMAKE_MAKE_PROGRAM` with the Ninja of the tool.
 - `asan` gets `CFLAGS`, `CXXFLAGS` and `LDFLAGS` behind the values of the caller: `-fsanitize=address,undefined -fno-omit-frame-pointer`, for C++ also `-D_GLIBCXX_ASSERTIONS`. CMake reads them only for a new cache and does not
-  warn about C flags in a project without C, as it would for `-DCMAKE_C_FLAGS`. It also gets `CC=gcc CXX=g++` when both are on the computer and the caller has set neither.
+  warn about C flags in a project without C, as it would for `-DCMAKE_C_FLAGS`. It also gets `CC=gcc CXX=g++` when both are on the computer and the caller has named no
+  compiler: neither with `CC` or `CXX`, nor with `-D` for `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER` or `CMAKE_TOOLCHAIN_FILE`. Two compilers would mix two versions of the sanitizers, and the program would end at its start (tried).
+  In a folder where plain CMake has failed, CMake takes the flags only where its cache has none yet, so `asan` can lack the sanitizers there; the notice of decision 10 says so.
 - A finding of the sanitizer for undefined behavior does not end the program. That stays the default, because the requirements ask for a report; `test` decides how a finding fails a test.
 
 The build is `cmake --build FOLDER [-j N]`, with the variables of the preset. Under the same condition as `--log-level`, `-- --quiet` is added when the generator is Ninja and `ninja --version` says 1.11 or newer. The Ninja that is asked is the one

@@ -39,7 +39,7 @@ runs no code of CMake to find this out.
 |---|---|---|
 | `dev` | Debug | daily work |
 | `release` | Release | `install` |
-| `asan` | GCC, or the compiler in `CC` and `CXX`, Debug, with the sanitizers for addresses, leaks and undefined behavior and the assertions of the standard library | daily work, `check` |
+| `asan` | GCC, or the compiler that the caller names, Debug, with the sanitizers for addresses, leaks and undefined behavior and the assertions of the standard library | daily work, `check` |
 | `strict-gcc` | GCC, Release, warnings are errors | `check` |
 | `coverage` | GCC, Debug, counts the lines that ran | `check` |
 

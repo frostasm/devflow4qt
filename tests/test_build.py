@@ -112,7 +112,7 @@ def test_an_unknown_build(tool: Tool, tmp_path: Path) -> None:
     result = tool("build", "--preset", "no\nname", cwd=project)
     assert (result.status, result.last) == (
         2,
-        "devflow4qt: there is no build 'no\\nname'; choose one of dev, release",
+        "devflow4qt: there is no build 'no\\nname'; choose one of dev, release, asan",
     )
     assert not (project / "build").exists()
 

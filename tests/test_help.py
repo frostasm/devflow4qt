@@ -97,7 +97,7 @@ def test_nothing_is_left_out(
 @pytest.mark.parametrize(
     ("option", "allowed"),
     [
-        ("--preset", "dev (a Debug build) or release (a Release build)"),
+        ("--preset", "dev (a Debug build), release (a Release build) or asan"),
         ("-j", "N of 1 or more"),
         ("-D", "NAME=VALUE"),
     ],
