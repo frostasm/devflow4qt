@@ -4,9 +4,12 @@ import json
 import os
 import platform
 import re
+import select
 import subprocess
 import sys
+import time
 from collections.abc import Generator, Mapping, Sequence
+from io import FileIO
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -14,6 +17,7 @@ import pytest
 
 from devflow4qt.cmake import is_not_found, read_cache
 from devflow4qt.programs import Program
+from tests.processes import LIMIT_S
 
 # For a test that takes a permission away: root has it all the same.
 not_as_root: Final = pytest.mark.skipif(
@@ -22,6 +26,14 @@ not_as_root: Final = pytest.mark.skipif(
 
 # A build step that leaves the file `built` in the build folder.
 STEP: Final = "add_custom_target(step ALL COMMAND ${CMAKE_COMMAND} -E touch built)\n"
+# Makes its standard input the controlling terminal, as a terminal window does for what
+# it starts, and runs a program in it.
+ON_TERMINAL: Final = (
+    sys.executable,
+    "-c",
+    "import os, sys\nos.login_tty(0)\nos.execvp(sys.argv[1], sys.argv[1:])",
+)
+CTRL_C: Final = b"\x03"
 # A line at which configuring fails.
 BROKEN: Final = "no_such_command()\n"
 # The options that configure `build/dev` when it is new; {ninja} is that of the tool.
@@ -214,6 +226,18 @@ def read_terminal(reader: int) -> Generator[bytes]:
         except OSError:  # the other end is closed
             return
         yield data
+
+
+def read_to_end(terminal: FileIO) -> str:
+    """Return what a terminal shows until no program has it open any more."""
+    shown = b""
+    deadline = time.monotonic() + LIMIT_S
+    while select.select([terminal], [], [], max(0, deadline - time.monotonic()))[0]:
+        try:
+            shown += os.read(terminal.fileno(), 65536)
+        except OSError:  # EIO: the last program has closed it
+            return shown.decode(errors="replace")
+    raise AssertionError("a program still has the terminal open")
 
 
 def notices(text: str) -> list[str]:
