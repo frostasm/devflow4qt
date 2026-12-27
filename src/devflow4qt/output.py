@@ -88,7 +88,11 @@ class Output:
         self.last(f"notice: {text}")
 
     def detail(self, text: str) -> None:
-        """Tell something that only `--verbose` shows."""
+        """Tell something that only `--verbose` shows.
+
+        It must not hold the value of a variable of the environment, which can be a
+        secret.
+        """
         if self.verbose:
             self.last(f"detail: {text}")
 

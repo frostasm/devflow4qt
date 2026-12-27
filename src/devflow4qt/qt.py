@@ -93,6 +93,11 @@ class Named:
     by: str
     direct: bool
 
+    @override
+    def __str__(self) -> str:
+        """Return the Qt and its name as a message shows them."""
+        return f"{self.qt} (named by {self.by})"
+
 
 def qt_at(cmake_folder: Path) -> Qt | None:
     """Return the Qt whose `Qt6Config.cmake` is, or was, in this folder.

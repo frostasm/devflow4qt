@@ -6,6 +6,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -147,6 +148,7 @@ def run(
     *,
     lock: int | None = None,
     grace: float | None = None,
+    what: str = "",
 ) -> int:
     """Print a command and run it to its end; a dry run only prints it.
 
@@ -156,6 +158,8 @@ def run(
         lock: An open folder with a lock. The keeper keeps it until it has ended, also when
             the tool is killed; the program does not get it.
         grace: The seconds between the request to stop and the end by force; None is `GRACE`.
+        what: What the command does, for the detail that tells its status and duration;
+            empty for the name of the program.
 
     Returns:
         The status of the program as a shell says it, 0 in a dry run.
@@ -171,6 +175,7 @@ def run(
         return 0
     flush()
     grace = GRACE if grace is None else grace
+    start = time.monotonic()
     reader, writer = os.pipe()
     # The handler closes the pipe, so it has to know it before the keeper starts.
     with os.fdopen(reader), FileIO(writer, "w") as _request.pipe:
@@ -193,7 +198,10 @@ def run(
     if keeper.returncode < 0:  # killed itself, so it could not end the others
         end_session(keeper.pid, grace)
     _request.check()
-    return shell_status(keeper.returncode)
+    status, seconds = shell_status(keeper.returncode), time.monotonic() - start
+    what = what or shown(Path(command.args[0]).name)
+    output.detail(f"{what} ended with status {status} after {seconds:.1f} seconds")
+    return status
 
 
 def ask(command: Command) -> subprocess.CompletedProcess[str]:

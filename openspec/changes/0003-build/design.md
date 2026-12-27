@@ -18,6 +18,7 @@ The design asks CMake and reads its files. It repeats no logic of CMake, such as
 | `qt.py` | a Qt as a folder with a version, the comparison of two, the Qts in `~/Qt`, what names a Qt |
 | `qt_choice.py` | what names a Qt for a build, how it is handed over, and whether CMake has taken it |
 | `missing.py` | what the log and the cache of CMake prove to be missing: a compiler, or a Qt that fits |
+| `foretell.py` | what a dry run says in the place of a result, and what it cannot know |
 | `folder.py` | whom a build folder belongs to, its record `devflow4qt-info.txt`, the lock |
 | `data/ask.cmake`, `data/answer.py` | the question for a preset |
 
@@ -68,8 +69,9 @@ The third question is asked only when the preset changes a variable. When a cond
 error in `ask.cmake` (tried). So no character needs quoting. The options `-D` of this run are not part of
 a question; they are names of their own. The variables that the preset changes count for the build too, because `cmake --build` alone does not know the preset.
 
-Rejected: reading the JSON files in Python, which would repeat inheritance, macros, conditions and versions of the format. In a dry run without CMake the tool only sees whether both files are valid JSON. When one of them has a preset NAME, it prints
-`cmake --preset NAME` and says that only a real run can find out the folder. When none has it, it prints the build of the tool and says that an included file could name such a preset.
+Rejected: reading the JSON files in Python, which would repeat inheritance, macros, conditions and versions of the format. In a dry run without CMake the tool reads both files itself, but only for the names of the presets that are not hidden, for whether they include others, and for whether they are valid JSON. When one of
+them has a preset NAME, or includes others and NAME is no build of the tool, only a real run can find out the folder. The notice that says so has the commands with the word `FOLDER` in its place. They are not printed as commands: without `-B`, a preset that names no folder makes its files beside the sources (tried).
+Otherwise the tool prints its own build, and when there are included files, it says that one of them could have such a preset.
 
 ### 2. Whom a folder belongs to, and its Qt
 
@@ -200,7 +202,7 @@ After a failure this comes before the question why, because the message of CMake
 - A finding of the sanitizer for undefined behavior does not end the program. That stays the default, because the requirements ask for a report; `test` decides how a finding fails a test.
 
 The build is `cmake --build FOLDER [-j N]`, with the variables of the preset. Under the same condition as `--log-level`, `-- --quiet` is added when the generator is Ninja and `ninja --version` says 1.11 or newer. The Ninja that is asked is the one
-that the cache of the folder names, which can be older than that of the tool. A dry run cannot know the generator of a preset in a new folder; it leaves `-- --quiet` out and
+that the cache of the folder names, which can be older than that of the tool. That of the tool is not asked, because its version is known. A dry run cannot know the generator of a preset in a new folder; it leaves `-- --quiet` out and
 says so.
 
 ### 8. Why configuring failed

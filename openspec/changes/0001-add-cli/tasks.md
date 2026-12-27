@@ -80,12 +80,12 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 17. Dry run and details
 
-- [ ] 17.1 The same flow without a change
-- [ ] 17.2 Scenario: Examples are accepted
-- [ ] 17.3 Scenario: Origin of a choice
-- [ ] 17.4 Scenario: Status and duration
-- [ ] 17.5 Scenario: Details of a dry run
-- [ ] 17.6 Scenario: Secret in the environment
-- [ ] 17.7 Scenario: Everything in a file
-- [ ] 17.8 Scenario: Dry run on a new computer
-- [ ] 17.9 Scenario: Dry run with a wrong setting
+- [x] 17.1 The same flow without a change
+- [x] 17.2 Scenario: Examples are accepted
+- [x] 17.3 Scenario: Origin of a choice
+- [x] 17.4 Scenario: Status and duration
+- [x] 17.5 Scenario: Details of a dry run
+- [x] 17.6 Scenario: Secret in the environment
+- [x] 17.7 Scenario: Everything in a file
+- [x] 17.8 Scenario: Dry run on a new computer
+- [x] 17.9 Scenario: Dry run with a wrong setting

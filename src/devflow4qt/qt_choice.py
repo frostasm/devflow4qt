@@ -59,6 +59,11 @@ class Choice:
         return any(name.direct for name in self.expected)
 
     @property
+    def certain(self) -> Named | None:
+        """The Qt that CMake has to take; None when that is open before it runs."""
+        return self.expected[0] if self.is_direct else None
+
+    @property
     def variables(self) -> dict[str, Value]:
         """The variables of the environment with which CMake finds a direct name.
 
@@ -166,6 +171,12 @@ class KeptQt:
     def _is_there(self) -> bool:
         now = qt_at(self.qt.cmake_folder)
         return now is not None and now.is_same(self.qt)
+
+    @property
+    def certain(self) -> Named | None:
+        """The Qt as one that the folder names; None when it is gone."""
+        by = f"{self.place}, which keeps its Qt"
+        return Named(self.qt, by, direct=True) if self._is_there else None
 
     @property
     def variables(self) -> dict[str, Value]:
@@ -345,7 +356,7 @@ def _problem(
 
 def not_accepted(choice: Choice, reason: str) -> str:
     """Return what is wrong when the project has not taken the named Qt."""
-    named = ", ".join(f"{name.qt} (named by {name.by})" for name in choice.expected)
+    named = ", ".join(map(str, choice.expected))
     return f"the project did not accept {named}: {reason}"
 
 

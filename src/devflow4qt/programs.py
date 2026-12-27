@@ -123,7 +123,16 @@ def find_programs(
                     "computer; the version of the tool is used"
                 )
         programs[name] = program or _program_of_the_tool(name, project, output)
+        output.detail(_described(programs[name]))
     return programs
+
+
+def _described(program: Program) -> str:
+    title = " ".join(filter(None, (program.name, program.version)))
+    place = f" at {shown(program.path)}"
+    if not program.path.exists():
+        place = ", not installed yet"
+    return f"{title}{place} (the version of {program.origin})"
 
 
 def _program_of_the_tool(name: str, project: Path, output: Output) -> Program:
@@ -183,16 +192,22 @@ def _provide(
         if output.dry_run:
             if not version:
                 output.unknown(f"which version of {name} is for this computer")
+            elif origin != COMMAND and len(_PLACES[name]) > 1:
+                output.unknown(
+                    f"where the package of {name} {version} has its program; "
+                    "the commands name the place of newer packages"
+                )
             return Program(name, version, folder / _PLACES[name][-1], origin)
     found = version or _installed_version(folder, name)
     if found is None:
         return None
     path = _program_in(folder, name)
     if path is None:
-        raise ToolError(
-            f"{shown(folder)} has no program {name}; "
-            "remove this folder and run the command again"
-        )
+        problem = f"{shown(folder)} has no program {name}; remove this folder"
+        if not output.dry_run:
+            raise ToolError(f"{problem} and run the command again")
+        output.notice(f"a real run would fail, because {problem}")
+        path = folder / _PLACES[name][-1]
     return Program(name, found, path, origin)
 
 
@@ -232,7 +247,7 @@ def _install(
         except OSError as error:
             raise _cannot_make(data, error) from error
     wanted = " ".join(requirements)
-    if run(command, output) != 0:
+    if run(command, output, what=f"installing {wanted} with uv") != 0:
         shutil.rmtree(temporary, ignore_errors=True)
         raise ToolError(
             f"uv could not install {wanted}; see its message above, "

@@ -21,6 +21,7 @@ from tests.support import (
     PREFIXES,
     STEP,
     Result,
+    cmake_lines,
     fake_qt,
     packages,
     plain_cmake,
@@ -76,6 +77,14 @@ WORDS: Final = (
 )
 BUILT_LINE: Final = re.compile(
     r"devflow4qt: built build/dev \(.+\) (?:without Qt 6|with Qt (\S+) in (\S+))"
+)
+
+# The Qt that configuring would get, in the last line of a dry run.
+FORETOLD_QT: Final = re.compile(
+    r" would configure build/dev with Qt (\S+) in (\S+) and then build it;"
+)
+OPEN_QT: Final = re.compile(
+    r"only a real run can find out whether (?:there is a Qt|CMake takes Qt) "
 )
 
 
@@ -230,6 +239,28 @@ def read_bytes(path: Path) -> bytes | None:
     return path.read_bytes() if path.exists() else None
 
 
+def check_dry_run(dry: Result, real: Result) -> None:
+    """Check that a dry run has said what the real run right after it does."""
+    if real.status == 2:
+        assert dry == real
+        return
+    assert dry.status == 0, dry.err
+    configure, build = dry.out.splitlines()
+    if "whether the build program is a Ninja" in dry.err:  # a preset in a new folder
+        build += " -- --quiet"
+    # After a failure the real run does not come to the second one.
+    expected = [configure] if real.status else [configure, build]
+    assert cmake_lines(real.err) == expected
+    foretold = FORETOLD_QT.search(dry.last)
+    # Otherwise it says that this is open.
+    assert bool(foretold) != bool(OPEN_QT.search(dry.err)), dry.err
+    line = BUILT_LINE.fullmatch(real.last)
+    # A folder that has a Qt keeps it, also when the project is built without one.
+    if foretold and line and line[1]:
+        assert foretold[1] == line[1]
+        assert Path(foretold[2]).resolve() == Path(line[2]).resolve()
+
+
 def check_built(run: Result, qt: str, row: Row, setting: Setting) -> None:
     """Check a run that has built with this Qt, or with none."""
     line = BUILT_LINE.fullmatch(run.last)
@@ -313,7 +344,10 @@ def test_qt_of_a_build_folder(
     cache = read_bytes(setting.build / CACHE)
     record = read_bytes(setting.build / "devflow4qt-info.txt")
 
+    dry = tool("build", *options, "--dry-run", cwd=setting.project, env=env)
+    assert snapshot(setting.project) == before
     first = tool("build", *options, cwd=setting.project, env=env)
+    check_dry_run(dry, first)
 
     assert first.status == int(row["STATUS"]), first.err
     if first.status == 0:

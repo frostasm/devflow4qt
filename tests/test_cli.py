@@ -124,7 +124,12 @@ def test_a_command_gets_what_the_user_gave(
         (None, tmp_path, Output()),
         (3, tmp_path, Output(verbose=True, dry_run=True)),
     ]
-    assert capsys.readouterr() == ("", "devflow4qt: built\n" * 2)
+    assert capsys.readouterr() == (
+        "",
+        "devflow4qt: built\n"
+        f"devflow4qt: detail: project {tmp_path} (the current folder)\n"
+        "devflow4qt: built\n",
+    )
 
 
 @pytest.mark.parametrize(

@@ -13,7 +13,15 @@ import pytest
 
 from devflow4qt.cli import COMMANDS, OWN, build_parser
 from devflow4qt.output import Status
-from tests.support import BROKEN, ISOLATED, STEP, Result, fake_qt, write_project
+from tests.support import (
+    BROKEN,
+    ISOLATED,
+    STEP,
+    Result,
+    cmake_lines,
+    fake_qt,
+    write_project,
+)
 
 type Tool = Callable[..., Result]
 
@@ -170,8 +178,9 @@ def test_the_example_that_saves_a_run(
     (line,) = [line for line in lines if "build.log" in line]
     project = write_project(tmp_path / "demo", body)
     assert paste(line, project, programs_home) == status
-    saved = (project / "build.log").read_text(encoding="utf-8").splitlines()
-    assert " -B build/dev " in saved[0]
+    text = (project / "build.log").read_text(encoding="utf-8")
+    saved = text.splitlines()
+    assert " -B build/dev " in cmake_lines(text)[0]
     assert saved[-1].startswith("devflow4qt: ")
     said = "CMake Error" if status else "-- Configuring done"
     assert any(line.startswith(said) for line in saved)

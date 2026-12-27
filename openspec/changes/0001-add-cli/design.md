@@ -144,6 +144,8 @@ It is not printed. When it fails, the tool prints a command that shows the same 
 There is one flow. `run()` prints and starts; in a dry run it prints to standard output and starts nothing. Questions are asked when their program is there. What stays unknown is written to standard error as
 `devflow4qt: notice: only a real run can find out …`. So a dry run cannot forget a step that a real run has, and it never prints a guess as a fact.
 
+Its status is 1 only when it cannot do its own work, such as when a question gets no answer or the output cannot be written. The details of `--verbose` tell status and duration only of printed commands: nobody sees the questions.
+
 ## Tests
 
 - The data folder of the tests is a temporary one, into which the tool installs its programs once for all tests. So the installation is tested too, and the development needs no new package.

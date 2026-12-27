@@ -287,6 +287,8 @@ def find_owner(
 def locked(folder: Path, output: Output) -> Generator[int | None]:
     """Make a build folder when it is not there, and keep other runs out of it.
 
+    A dry run does neither. It only sees whether the folder could be used.
+
     The lock lasts until every descriptor of the open folder is closed, so a process
     that gets this one, as the keeper does with `pass_fds`, keeps it too.
 
@@ -295,21 +297,26 @@ def locked(folder: Path, output: Output) -> Generator[int | None]:
         output: Where a notice is printed.
 
     Yields:
-        The open folder with the lock; None on a file system without locks.
+        The open folder with the lock; None on a file system without locks, and in a
+        dry run.
 
     Raises:
         ToolError: Another run has the lock, the folder cannot be made or opened, or
             locking it fails.
     """
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        if output.dry_run:
+            _check_usable(folder)
+        descriptor = None if output.dry_run else _open(folder)
     except OSError as error:
         raise ToolError(
             f"cannot use {shown(folder)} as the build folder: {error.strerror}; "
             "remove what is in its way, or allow reading and writing there",
             Status.WRONG,
         ) from error
+    if descriptor is None:
+        yield None
+        return
     try:
         yield descriptor if _lock(descriptor, folder, output) else None
     finally:
@@ -335,6 +342,23 @@ def is_disposable(folder: Path, project: Path) -> bool:
         return not _holds_another_build(place)
     except OSError:
         return False
+
+
+def _open(folder: Path) -> int:
+    folder.mkdir(parents=True, exist_ok=True)
+    return os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+
+
+def _check_usable(folder: Path) -> None:
+    """Raise the `OSError` of `_open()`, but make no folder."""
+    if folder.exists(follow_symlinks=False):
+        os.close(_open(folder))  # makes nothing, whatever is there
+        return
+    above = next(p for p in folder.parents if p.exists(follow_symlinks=False))
+    if not above.is_dir():
+        raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR))
+    if not os.access(above, os.W_OK | os.X_OK):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
 
 
 def _lock(descriptor: int, folder: Path, output: Output) -> bool:

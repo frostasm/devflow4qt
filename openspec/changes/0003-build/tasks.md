@@ -120,8 +120,8 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 17. Dry run and details
 
-- [ ] 17.1 The same flow without a change
-- [ ] 17.2 Scenario: Dry run of a preset without CMake
+- [x] 17.1 The same flow without a change
+- [x] 17.2 Scenario: Dry run of a preset without CMake
 
 ## 18. Real Qt, CI and documents
 

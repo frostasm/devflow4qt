@@ -651,9 +651,9 @@ def test_every_program_gets_the_lock(
     project = write_project(tmp_path / "demo", STEP)
     locked_folders = []
 
-    def watched_run(command: Command, output: Output, *, lock: int) -> int:
+    def watched_run(command: Command, output: Output, *, lock: int, what: str) -> int:
         locked_folders.append(Path(f"/proc/self/fd/{lock}").readlink())
-        return run(command, output, lock=lock)
+        return run(command, output, lock=lock, what=what)
 
     monkeypatch.setattr("devflow4qt.build.run", watched_run)
     assert tool("build", cwd=project).status == 0

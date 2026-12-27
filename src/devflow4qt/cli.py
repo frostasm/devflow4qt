@@ -20,10 +20,11 @@ from devflow4qt.output import (
     Stopped,
     ToolError,
     open_streams,
+    shown,
     write,
 )
 from devflow4qt.process import stop_by_signals, stop_if_asked
-from devflow4qt.project import find_project
+from devflow4qt.project import find_project, folder_argument
 
 DISTRIBUTION: Final = "devflow4qt"
 # The system that the tool was tested on, as `platform` names it.
@@ -135,12 +136,6 @@ class Parser(argparse.ArgumentParser):
         return options[names[0]] if names else None
 
 
-def _folder(text: str) -> Path:
-    if text:
-        return Path(text)
-    raise argparse.ArgumentTypeError("FOLDER must not be empty")
-
-
 def _job_count(text: str) -> int:
     if text.isdecimal() and int(text) >= 1:
         return int(text)
@@ -152,7 +147,7 @@ def add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--project",
         metavar="FOLDER",
-        type=_folder,
+        type=folder_argument,
         help="folder of the project (default: searched from the current folder up)",
     )
     parser.add_argument(
@@ -166,12 +161,14 @@ def add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="print the commands and change nothing (default: off)",
+        help="print the commands of a real run to standard output, and change nothing "
+        "(default: off)",
     )
     parser.add_argument(
         "--verbose",
         action="store_true",
-        help="show all that the programs print, also into a pipe or a file "
+        help="show all that the programs print, also into a pipe or a file, and where "
+        "each choice comes from, with the status and duration of each command "
         "(default: off)",
     )
 
@@ -264,7 +261,13 @@ def _start(command: Handler, arguments: argparse.Namespace, output: Output) -> s
             Status.WRONG,
         ) from error
     project = find_project(here, arguments.project)
-    if not project.samefile(here):
+    is_here = project.samefile(here)
+    if output.verbose:
+        origin = "the current folder" if is_here else "above the current folder"
+        if arguments.project is not None:
+            origin = "named by --project"
+        output.detail(f"project {shown(project)} ({origin})")
+    elif not is_here:
         output.notice(f"project: {project}")
     _name_untested_system(output)
     return command(arguments, project, output)

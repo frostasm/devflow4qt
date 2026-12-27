@@ -1,5 +1,6 @@
 """The folder of the project of a command."""
 
+import argparse
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -22,6 +23,13 @@ _PIECE: Final = re.compile(
     """,
     re.DOTALL | re.VERBOSE,
 )
+
+
+def folder_argument(text: str) -> Path:
+    """Accept the value FOLDER of an option of the command line."""
+    if text:
+        return Path(text)
+    raise argparse.ArgumentTypeError("FOLDER must not be empty")
 
 
 def command_names(text: str) -> Iterator[str]:

@@ -10,7 +10,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 from devflow4qt.cmake import (
     CACHE,
@@ -38,6 +38,13 @@ from devflow4qt.folder import (
     read_record,
     write_record,
 )
+from devflow4qt.foretell import (
+    UNKNOWN_FOLDER,
+    foretell,
+    presets_in_files,
+    tell_unknown_preset,
+    tell_unknown_program,
+)
 from devflow4qt.missing import (
     COMPILERS,
     QtRequest,
@@ -49,6 +56,7 @@ from devflow4qt.output import COMMAND, Output, Status, ToolError, shown
 from devflow4qt.presets import Preset, ask_preset, list_presets
 from devflow4qt.process import Command, Value, Variable, ask, run
 from devflow4qt.programs import Program, find_programs
+from devflow4qt.project import folder_argument
 from devflow4qt.qt import (
     FOLDER_VARIABLES,
     Qt,
@@ -121,6 +129,8 @@ examples, in the folder of a project or below it:
       build with this Qt in a new build folder
   {COMMAND} build --verbose >build.log 2>&1
       save a complete run, with all that CMake and Ninja print, in build.log
+  {COMMAND} build --dry-run
+      print the commands of a build in build/dev, and change nothing
 """
 
 # The variables of CMake for the settings of a new folder.
@@ -129,6 +139,9 @@ _BUILD_PROGRAM: Final = "CMAKE_MAKE_PROGRAM"
 _BUILD_TYPE: Final = "CMAKE_BUILD_TYPE"
 _RUN_PATH: Final = "CMAKE_INSTALL_RPATH_USE_LINK_PATH"
 _NINJA_GENERATOR: Final = "Ninja"
+# The one with several configurations that CMake has on every system.
+_SEVERAL_GENERATOR: Final = "Ninja Multi-Config"
+_CONFIGURATIONS: Final = "CMAKE_CONFIGURATION_TYPES"
 # With NEW, `Qt6_ROOT` counts also below `cmake_minimum_required(VERSION 3.12)`.
 _POLICY: Final = "CMAKE_POLICY_DEFAULT_CMP0074"
 # The variable of the environment with more folders where CMake looks for programs.
@@ -231,6 +244,30 @@ class _Found:
         return Path(self.record.qt_path)
 
 
+class _BuildProgram(NamedTuple):
+    """What builds a folder.
+
+    Attributes:
+        generator: The generator of CMake; empty when a dry run cannot know it.
+        path: The build program as the cache names it; empty without one.
+    """
+
+    generator: str
+    path: str
+
+
+class _Configured(NamedTuple):
+    """What the rest of a run needs to know after configuring.
+
+    Attributes:
+        program: What builds the folder.
+        last: The last line of the run, unless building fails.
+    """
+
+    program: _BuildProgram
+    last: str
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Add the options that only this command has."""
     parser.add_argument(
@@ -254,14 +291,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--qt-path",
         metavar="FOLDER",
-        type=_folder,
+        type=folder_argument,
         help="folder of the Qt for a new build folder, such as ~/Qt/6.8.3/gcc_64 "
         "(default: the Qt that a preset or -D names, else the one that CMake finds)",
     )
 
 
 def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
-    """Configure the project and build it.
+    """Configure the project and build it; a dry run only prints how.
 
     Args:
         arguments: The options of the command.
@@ -269,7 +306,7 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
         output: Where the commands and notices go.
 
     Returns:
-        The last line: what was built, and with which Qt.
+        The last line: what was built, or would be, and with which Qt.
 
     Raises:
         Stopped: A signal has asked the tool to stop.
@@ -281,6 +318,8 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
     programs = find_programs((_CMAKE, _NINJA), project, output)
     cmake, ninja = (str(programs[name].path) for name in (_CMAKE, _NINJA))
     chosen = _choose_build(arguments.preset, project, programs, output)
+    if chosen is None:
+        return _foretell_preset(arguments, programs, choice, project, output)
     choice = choice_with_preset(choice, chosen.preset, project)
     folder = project / chosen.place
     check_place(folder, project)
@@ -290,42 +329,142 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
             _look_into(folder, project), choice, arguments.defines, project
         )
         kept = _kept_qt(arguments, chosen, found, choice, project)
-        options = _configure_options(chosen, found, choice, arguments.defines, ninja)
+        options, program = _configure_options(
+            chosen, found, choice, arguments.defines, ninja
+        )
         if output.short:
             options.append(_LOG_LEVEL)
         variables = _configure_variables(chosen, found, options, kept or choice)
-        model = _configure(
-            arguments,
-            chosen,
-            found,
-            choice,
-            kept,
-            command=Command((cmake, *options), project, variables),
-            output=output,
-            lock=lock,
-        )
-        if model.several:
-            # The folder stays new, so another generator can still be chosen for it.
-            raise _several(chosen, model, cmake, project)
-        qt = next(iter(qts_of_files(model.files)), None)
-        kept_path = str(choice.path or found.qt_path or "")
-        kept_qt = qt or found.qt  # also when the project was told to do without it
-        write_record(
-            folder, Record(project, accepted=True, qt=kept_qt, qt_path=kept_path)
-        )
-        if qt and found.is_new and not choice.expected:
-            _name_other_qts(
-                arguments, found, qt, chosen.place, project=project, output=output
+        command = Command((cmake, *options), project, variables)
+        qt = (kept or choice).certain
+        if qt:
+            output.detail(str(qt))
+        if output.dry_run:
+            named = choice.expected
+            last = foretell(shown(chosen.place), qt, named, output)
+            run(command, output)
+            if program.generator == _SEVERAL_GENERATOR:
+                first = _first_configuration(found, arguments.defines)
+                raise _several(chosen, first, command)
+            configured = _Configured(program, last)
+        else:
+            configured = _configure_and_accept(
+                arguments,
+                chosen,
+                found,
+                choice,
+                kept,
+                command=command,
+                output=output,
+                lock=lock,
             )
-        if chosen.tool_build:
-            _report_settings(chosen, model, output)
-        options = _build_options(chosen, arguments.jobs)
-        if output.short and _can_be_quiet(folder, model, project):
+        program, place = configured.program, shown(chosen.place)
+        if program.path not in ("", ninja):
+            output.detail(
+                f"build program of {place}: {shown(program.path)} ({program.generator})"
+            )
+        options = _build_options(chosen.place, arguments.jobs)
+        if output.short and _can_be_quiet(program, programs[_NINJA], project, output):
             options += _QUIET
         command = _build_command((cmake, *options), project, chosen.preset)
-        if run(command, output, lock=lock):
-            raise _failure("building", chosen)
-    return _success(chosen, model, qt)
+        building = f"building {place} with CMake"
+        if run(command, output, lock=lock, what=building):
+            raise _failure(building)
+    return configured.last
+
+
+def _foretell_preset(
+    arguments: argparse.Namespace,
+    programs: Mapping[str, Program],
+    choice: Choice,
+    project: Path,
+    output: Output,
+) -> str:
+    """Say what a dry run knows about a preset before CMake is installed.
+
+    Only CMake can say whether this computer has the preset, and which folder.
+
+    Args:
+        arguments: The options of the run.
+        programs: The programs of the tool.
+        choice: What names a Qt in the options.
+        project: The folder of the project.
+        output: Where the notices go.
+
+    Returns:
+        The last line of the run.
+    """
+    name, cmake = arguments.preset, str(programs[_CMAKE].path)
+    options = ["--preset", name, "-B", UNKNOWN_FOLDER]
+    options += _define_options(arguments.defines)
+    if output.short:
+        options.append(_LOG_LEVEL)
+    variables = _variables_for_presets(programs[_NINJA].path) | choice.variables
+    configuring = Command((cmake, *options), project, variables)
+    options = _build_options(Path(UNKNOWN_FOLDER), arguments.jobs)
+    tell_unknown_preset(name, configuring, Command((cmake, *options), project), output)
+    if output.short:
+        tell_unknown_program(output)
+    if choice.certain:
+        output.detail(str(choice.certain))
+    what, named = f"the preset {name!r}", choice.expected
+    return foretell(what, choice.certain, named, output)
+
+
+def _configure_and_accept(
+    arguments: argparse.Namespace,
+    chosen: _Build,
+    found: _Found,
+    choice: Choice,
+    kept: KeptQt | None,
+    *,
+    command: Command,
+    output: Output,
+    lock: int | None,
+) -> _Configured:
+    """Configure the build folder, and write down that it has the Qt of CMake.
+
+    The arguments and the errors are those of `_configure()`; several configurations are
+    refused too.
+    """
+    model = _configure(
+        arguments,
+        chosen,
+        found,
+        choice,
+        kept,
+        command=command,
+        output=output,
+        lock=lock,
+    )
+    if model.several:
+        # The folder stays new, so another generator can still be chosen for it.
+        raise _several(chosen, model.build_type, command)
+    project = command.folder
+    folder = project / chosen.place
+    qt = next(iter(qts_of_files(model.files)), None)
+    kept_path = str(choice.path or found.qt_path or "")
+    kept_qt = qt or found.qt  # also when the project was told to do without it
+    write_record(folder, Record(project, accepted=True, qt=kept_qt, qt_path=kept_path))
+    if (kept or choice).certain is None:
+        output.detail(_described_qt(qt, choice))
+    if qt and found.is_new and not choice.expected:
+        _name_other_qts(
+            arguments, found, qt, chosen.place, project=project, output=output
+        )
+    if chosen.tool_build:
+        _report_settings(chosen, model, output)
+    path = read_cache(folder).get(_BUILD_PROGRAM, "")
+    program = _BuildProgram(model.generator, path)
+    return _Configured(program, _success(chosen, model, qt))
+
+
+def _described_qt(qt: Qt | None, choice: Choice) -> str:
+    """Return the detail for the Qt that CMake has taken, with what has named it."""
+    if qt is None:
+        return "no Qt 6 (CMake has read none)"
+    named = (str(name) for name in choice.expected if name.qt.is_same(qt))
+    return next(named, f"{qt} (found by CMake)")
 
 
 def _configure(
@@ -359,6 +498,7 @@ def _configure(
         ToolError: Something is missing, the Qt is refused, or configuring has failed.
     """
     project, place = command.folder, shown(chosen.place)
+    configuring = f"configuring {place} with CMake"
     folder = project / chosen.place
     is_lost = arguments.defines and not found.is_new
     lost = "the -D of this run were not kept" if is_lost else ""
@@ -375,7 +515,7 @@ def _configure(
     ):
         request_model(folder)
         log = ConfigureLog(folder)
-        failed = run(command, output, lock=lock)
+        failed = run(command, output, lock=lock, what=configuring)
         model = None if failed else read_model(folder)
         # The proofs of this run, read before the cache of before can be put back.
         events, cache = log.events(), read_cache(folder)
@@ -405,7 +545,7 @@ def _configure(
     if no_qt:
         raise no_qt
     _name_qts(cache, place, output)
-    raise _failure("configuring", chosen)
+    raise _failure(configuring)
 
 
 def suggest(arguments: argparse.Namespace, **changes: object) -> str:
@@ -436,11 +576,19 @@ def suggest(arguments: argparse.Namespace, **changes: object) -> str:
 
 def _choose_build(
     name: str, project: Path, programs: Mapping[str, Program], output: Output
-) -> _Build:
-    """Return the preset of the project with this name, or else the build of the tool."""
+) -> _Build | None:
+    """Return the preset of the project with this name, or else the build of the tool.
+
+    None when only CMake can say whether there is such a preset, and a dry run has not
+    installed it.
+    """
     cmake = programs[_CMAKE].path
     variables = _variables_for_presets(programs[_NINJA].path)
-    preset = ask_preset(cmake, project, name, variables, output)
+    origin = "the default" if name == _DEFAULT_BUILD else "named by --preset"
+    is_there = cmake.exists()
+    preset = None
+    if is_there:
+        preset = ask_preset(cmake, project, name, variables, output)
     if preset:
         if preset.untold:
             output.notice(
@@ -451,8 +599,15 @@ def _choose_build(
         place = preset.folder
         if place.is_relative_to(project):
             place = place.relative_to(project)
+        output.detail(f"preset {name!r} in {shown(place)} ({origin})")
         return _Build(place, preset=preset, variables=variables)
-    lines = list_presets(cmake, project, variables, output)
+    lines = (
+        list_presets(cmake, project, variables, output)
+        if is_there
+        else presets_in_files(name, _BUILD_TYPES, project, output)
+    )
+    if lines is None:
+        return None
     presets = ", ".join(map(shown, lines))
     if name not in _BUILD_TYPES:
         choice = f"choose one of {', '.join(_BUILD_TYPES)}"
@@ -464,7 +619,9 @@ def _choose_build(
             f"the project has presets, but none is {name}, so this is the build of the "
             f"tool; choose one with --preset: {presets}"
         )
-    return _Build(Path(BUILDS, name), _BUILD_TYPES[name], tool_build=name)
+    place = Path(BUILDS, name)
+    output.detail(f"no preset; the build {name} of the tool in {place} ({origin})")
+    return _Build(place, _BUILD_TYPES[name], tool_build=name)
 
 
 def _variables_for_presets(ninja: Path) -> dict[str, Value]:
@@ -658,7 +815,7 @@ def _configure_options(
     choice: Choice,
     defines: Sequence[str],
     ninja: str,
-) -> list[str]:
+) -> tuple[list[str], _BuildProgram]:
     """Return the options of CMake for configuring.
 
     Args:
@@ -667,6 +824,10 @@ def _configure_options(
         choice: What names a Qt.
         defines: The `-D` of this run.
         ninja: The Ninja of the tool.
+
+    Returns:
+        The options, and what builds the folder with them, as far as it is known before
+        CMake has run.
     """
     options, cache = ["-B", str(chosen.place)], found.cache
     values: Mapping[str, str] = {}
@@ -685,8 +846,28 @@ def _configure_options(
         if name not in given
     ]
     there = {**cache, **given}
-    options += _settings(chosen, found, there, ninja)
-    return options + _define_options(defines)
+    program = _build_program(chosen, found, there, ninja)
+    options += _settings(chosen, found, there, program)
+    return options + _define_options(defines), program
+
+
+def _build_program(
+    chosen: _Build, found: _Found, there: Mapping[str, str], ninja: str
+) -> _BuildProgram:
+    """Return what builds the folder, as far as it is known before CMake runs.
+
+    Args:
+        chosen: What is built.
+        found: What is in its folder.
+        there: The variables that have a value without the tool.
+        ninja: The Ninja of the tool.
+    """
+    generator, path = there.get(_GENERATOR, ""), there.get(_BUILD_PROGRAM, "")
+    if not (generator or found.keeps_settings or chosen.preset):
+        generator = _NINJA_GENERATOR
+    if generator == _NINJA_GENERATOR and not shutil.which(path):  # none, or gone
+        path = ninja
+    return _BuildProgram(generator, path)
 
 
 def _searched_again(
@@ -714,7 +895,10 @@ def _searched_again(
 
 
 def _settings(
-    chosen: _Build, found: _Found, there: Mapping[str, str], ninja: str
+    chosen: _Build,
+    found: _Found,
+    there: Mapping[str, str],
+    program: _BuildProgram,
 ) -> list[str]:
     """Return the options for the settings of the tool that count for this run.
 
@@ -722,19 +906,16 @@ def _settings(
         chosen: What is built.
         found: What is in its folder.
         there: The variables that have a value without the tool; an empty one is none.
-        ninja: The Ninja of the tool.
+        program: What has to build the folder.
     """
     options: list[str] = []
     settings: dict[str, str] = {}
-    generator = there.get(_GENERATOR)
     if not found.keeps_settings:
         settings = {_BUILD_TYPE: chosen.build_type, _RUN_PATH: "ON"}
-        if not generator and chosen.preset is None:
-            generator = _NINJA_GENERATOR
-            options += ["-G", generator]
-    program = there.get(_BUILD_PROGRAM, "")
-    if generator == _NINJA_GENERATOR and not shutil.which(program):  # none, or gone
-        options.append(f"-D{_BUILD_PROGRAM}={ninja}")
+    if program.generator != there.get(_GENERATOR, ""):
+        options += ["-G", program.generator]
+    if program.path != there.get(_BUILD_PROGRAM, ""):
+        options.append(f"-D{_BUILD_PROGRAM}={program.path}")
     return options + [
         f"-D{name}={value}"
         for name, value in settings.items()
@@ -837,19 +1018,33 @@ def _lacking(flags: str, language: str) -> set[str]:
     return lacking
 
 
-def _build_options(chosen: _Build, jobs: int | None) -> list[str]:
-    options = ["--build", str(chosen.place)]
+def _build_options(place: Path, jobs: int | None) -> list[str]:
+    options = ["--build", str(place)]
     return options if jobs is None else [*options, "-j", str(jobs)]
 
 
-def _can_be_quiet(folder: Path, model: Model, project: Path) -> bool:
-    """Whether the build program of a folder is a Ninja that has `--quiet`."""
-    program = read_cache(folder).get(_BUILD_PROGRAM)
-    if model.generator != _NINJA_GENERATOR or program is None:
+def _can_be_quiet(
+    program: _BuildProgram, ninja: Program, project: Path, output: Output
+) -> bool:
+    """Whether a build program is a Ninja that has `--quiet`.
+
+    Args:
+        program: The build program.
+        ninja: The Ninja of the tool, whose version is known without a question.
+        project: The folder of the project.
+        output: Where a dry run says that it cannot know it; then the answer is no.
+    """
+    is_ours = program.path == str(ninja.path)
+    if not program.generator or (is_ours and not ninja.version):
+        tell_unknown_program(output)
         return False
-    answer = ask(Command((program, "--version"), project))
-    # Its version begins with two numbers, and can go on with letters.
-    numbers = re.findall(r"\d+", answer.stdout)[:2]
+    if program.generator != _NINJA_GENERATOR or not program.path:
+        return False
+    version = ninja.version
+    if not is_ours:
+        version = ask(Command((program.path, "--version"), project)).stdout
+    # A version begins with two numbers, and can go on with letters.
+    numbers = re.findall(r"\d+", version)[:2]
     return tuple(map(int, numbers)) >= _QUIET_NINJA
 
 
@@ -1107,13 +1302,6 @@ def _define(text: str) -> str:
     raise argparse.ArgumentTypeError(f"it has to be {_DEFINE_FORM}, not {text!r}")
 
 
-def _folder(text: str) -> Path:
-    """Accept the value of `--qt-path`."""
-    if text:
-        return Path(text)
-    raise argparse.ArgumentTypeError("FOLDER must not be empty")
-
-
 def _parts(define: str) -> tuple[str, str]:
     """Return the variable and the value of NAME=VALUE or NAME:TYPE=VALUE."""
     name, _, value = define.partition("=")
@@ -1134,16 +1322,29 @@ def _define_options(defines: Iterable[str]) -> list[str]:
     return [f"-D{define}" for define in defines]
 
 
-def _failure(step: str, chosen: _Build) -> ToolError:
+def _failure(step: str) -> ToolError:
     return ToolError(
-        f"{step} {shown(chosen.place)} with CMake failed; "
-        "correct what is reported above and run the command again"
+        f"{step} failed; correct what is reported above and run the command again"
     )
 
 
-def _several(chosen: _Build, model: Model, cmake: str, project: Path) -> ToolError:
-    args = (cmake, "--build", str(chosen.place), "--config", model.build_type)
-    command = _build_command(args, project, chosen.preset)
+def _first_configuration(found: _Found, defines: Sequence[str]) -> str:
+    """Return the first of several configurations that a dry run finds."""
+    values = {**found.cache, **_values(defines)}
+    return values.get(_CONFIGURATIONS, "").partition(";")[0] or "Debug"
+
+
+def _several(chosen: _Build, build_type: str, configuring: Command) -> ToolError:
+    """Return the end of a run for a folder with several configurations.
+
+    Args:
+        chosen: What is built.
+        build_type: The first of them.
+        configuring: The command that has configured the folder.
+    """
+    cmake = configuring.args[0]
+    args = (cmake, "--build", str(chosen.place), "--config", build_type)
+    command = _build_command(args, configuring.folder, chosen.preset)
     return ToolError(
         f"{shown(chosen.place)} has several configurations, which this command does not "
         "build; choose another preset, or build one of them with CMake: "

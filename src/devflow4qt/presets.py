@@ -13,7 +13,14 @@ from tempfile import TemporaryDirectory
 from typing import Final
 
 from devflow4qt.folder import BUILDS
-from devflow4qt.output import COMMAND, Output, Status, ToolError, shown
+from devflow4qt.output import (
+    COMMAND,
+    Output,
+    Status,
+    ToolError,
+    shown,
+    unreadable,
+)
 from devflow4qt.process import Command, Value, Variable, ask
 from devflow4qt.qt import real_path
 
@@ -93,6 +100,7 @@ def list_presets(
     answer = ask(command)
     if answer.returncode != 0:
         output.failure(command.text(), answer.stderr)
+        read_files(project)  # it names a file that is no valid JSON
         raise ToolError(
             "CMake cannot read the presets of the project; "
             "correct what it reports above",
@@ -104,6 +112,34 @@ def list_presets(
         for line in answer.stdout.splitlines()
         if line.startswith('  "')
     ]
+
+
+def read_files(project: Path) -> tuple[list[str], bool]:
+    """Read the files with the presets of a project without CMake.
+
+    What is in the files that they include, and which conditions a preset has, only CMake
+    can say.
+
+    Args:
+        project: The folder of the project.
+
+    Returns:
+        The names of the presets that are not hidden, and whether other files are included.
+
+    Raises:
+        ToolError: A file cannot be read or is no valid JSON.
+    """
+    names: list[str] = []
+    has_includes = False
+    for file in _FILES:
+        content = _read_json(project / file)
+        match content:
+            case {"include": [_, *_]}:
+                has_includes = True
+        match content:
+            case {"configurePresets": [*presets]}:
+                names += filter(None, map(_offered_name, presets))
+    return names, has_includes
 
 
 def ask_preset(
@@ -148,6 +184,30 @@ def ask_preset(
 
 def _has_presets(project: Path) -> bool:
     return any((project / file).exists() for file in _FILES)
+
+
+def _read_json(path: Path) -> object:
+    """Return the content of a JSON file; None when there is no such file."""
+    try:
+        return json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise unreadable(error) from error
+    except ValueError as error:
+        raise ToolError(
+            f"{shown(path)} is no valid JSON: {error}; correct it", Status.WRONG
+        ) from error
+
+
+def _offered_name(preset: object) -> str | None:
+    """Return the name of a preset in a file; None for a hidden one."""
+    match preset:
+        case {"hidden": True}:
+            return None
+        case {"name": str(name)}:
+            return name
+    return None
 
 
 @contextmanager
