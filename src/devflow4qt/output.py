@@ -48,10 +48,16 @@ class ToolError(Exception):
 class Stopped(BaseException):
     """A signal asked the tool to stop; no `except Exception` catches it."""
 
-    def __init__(self, signal: Signals) -> None:
-        """Keep the signal that stopped the tool."""
-        super().__init__(signal)
+    def __init__(self, signal: Signals, text: str = "") -> None:
+        """Say what has stopped the tool.
+
+        Args:
+            signal: The signal.
+            text: What the last line says besides, such as "; still running: net".
+        """
+        super().__init__(signal, text)
         self.signal = signal
+        self.text = text
 
 
 @dataclass(frozen=True)
@@ -216,11 +222,11 @@ def flush() -> None:
         write(stream, "")
 
 
-def write(stream: TextIO, text: str) -> None:
-    """Write a text out at once.
+def write(stream: TextIO, text: str | bytes) -> None:
+    """Write a text out at once, or bytes as they are.
 
-    After a request to stop, a stream that does not take the text within `PATIENCE` leads
-    to nothing from then on.
+    After a request to stop, a stream that does not take the text within `PATIENCE`, or
+    that nobody reads any more, leads to nothing from then on.
 
     Raises:
         Stopped: Nobody reads the output any more.
@@ -229,12 +235,19 @@ def write(stream: TextIO, text: str) -> None:
     """
     try:
         with _watched():
-            stream.write(text)
+            if isinstance(text, bytes):
+                stream.buffer.write(text)
+            else:
+                stream.write(text)
             stream.flush()
     except _StuckError:
         _discard(stream)
     except OSError as error:
         if error.errno in (errno.EPIPE, errno.EIO):
+            if _Patience.is_limited:
+                # Ctrl-C ends `tee` too, and the last line may still reach a terminal.
+                _discard(stream)
+                return
             # A closed pipe, or a terminal that is gone: stop as after a signal.
             _discard(sys.stdout, sys.stderr)
             raise Stopped(signal.SIGPIPE) from None

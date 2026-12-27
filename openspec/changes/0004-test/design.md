@@ -112,6 +112,7 @@ Only when standard output is no terminal and there is no `--verbose`, `run()` re
 - The function sees a text, read as the answers of programs are, but what is printed are the bytes that have come. A line ends only at `\n`; a last one without an end counts too. All lines of one read are written at once.
 - `run()` reads until the keeper has ended, and then only what is in the pipe at this moment: a program in a session of its own can hold the pipe open and go on writing. `ask()` below the keeper does the same.
 - After a request to stop, the pipe of the keeper closes as before, and `run()` reads on, so that CTest cannot hang while writing.
+- After a request to stop, an output whose reader has gone leads to nothing, and the other one stays: Ctrl-C in `devflow4qt test | tee log` ends `tee` too, and the last line still comes.
 - When writing fails, because the reader has gone or the disk is full, `run()` closes the pipe of the keeper too, reads on without printing, waits for the keeper, and raises only then. Nothing is running any more when it returns.
 
 `progress.py` gets the number and name of every test of the list, because CTest adds fixtures to the chosen ones by itself. It leaves out two forms of lines:
@@ -161,6 +162,7 @@ When CMake is not installed yet and a preset is named, the folder is unknown, as
 - **A new form of the lines of CTest.** Then nothing is left out, and the output is longer, not wrong. A test with the real CTest notices it.
 - **Test files with other commands** in a new CMake. Then the build comes first and the status is 1 instead of 2.
 - **A failed test that prints the next line of CTest itself**, with its number, the total, and the number and name of a test that is running just then. This line is left out, and the one of CTest is printed instead, with its own time. When the run is stopped in between, the last line does not name this test. The same holds for a file of `TEST_INCLUDE_FILES` that prints such lines. CTest has no stream of its own for its lines, and a test that imitates them so exactly was not made by chance.
+- **A program that outlives CTest and writes to its output** gets a closed pipe. Tests are not concerned, because CTest gives them pipes of its own; a program that a file of `TEST_INCLUDE_FILES` leaves behind could be.
 - **The order of the two streams.** The output of CTest goes through the tool, its errors do not. In one file with `2>&1`, an error can stand a few lines too early.
 - **Other tests in the run than in the list**, because an included file says something else each time. Only a chosen test without a result is noticed.
 - **An answer that was asked before the build** counts afterwards as long as no test file has changed since. A build step that changes how tests are found, and no test file, is not noticed.

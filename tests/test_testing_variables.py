@@ -277,7 +277,7 @@ def test_what_a_test_gets_from_ctest(
         for name, case in CASES.items()
     }
     asking = Command((command, "--show-only=json-v1", "--test-dir", str(build)), build)
-    tests = ctest.list_tests(asking, build, Output())
+    tests = ctest.list_tests(asking, build, Output(), None)
     off = [name for name, case in CASES.items() if case.is_off]
     assert switched_off_by(tests, RUN) == off
 

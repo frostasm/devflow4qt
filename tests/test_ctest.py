@@ -2,9 +2,10 @@
 
 # The module is imported as a whole: pytest would take its `Test` and `test_files`
 # for tests.
+import os
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Final
 
@@ -450,6 +451,14 @@ def ctest_of(programs: Mapping[str, Program]) -> str:
     return str(programs["cmake"].path.with_name("ctest"))
 
 
+@pytest.fixture
+def lock(tmp_path: Path) -> Iterator[int]:
+    """An open folder, as the command has the one of the build with its lock."""
+    descriptor = os.open(tmp_path, os.O_RDONLY)
+    yield descriptor
+    os.close(descriptor)
+
+
 def asking(
     programs: Mapping[str, Program],
     build: Path,
@@ -479,7 +488,7 @@ def listed_names(
         ),
         build,
     )
-    return [test.name for test in ctest.list_tests(command, build, Output())]
+    return [test.name for test in ctest.list_tests(command, build, Output(), None)]
 
 
 @pytest.mark.parametrize(
@@ -522,7 +531,7 @@ def test_what_ctest_says_about_each_test(
         'add_test("two\tparts" "not-built-yet")\n',
     )
     folder = {"WORKING_DIRECTORY": str(build)}
-    assert ctest.list_tests(asking(programs, build), build, Output()) == [
+    assert ctest.list_tests(asking(programs, build), build, Output(), None) == [
         ctest.Test(
             1,
             "io",
@@ -553,7 +562,7 @@ def test_the_question_has_the_build_type(
         "endif()\n",
     )
     command = asking(programs, build, "-C", build_type, "-j", "2")
-    tests = ctest.list_tests(command, build, Output())
+    tests = ctest.list_tests(command, build, Output(), None)
     assert [test.name for test in tests] == names
 
 
@@ -565,7 +574,9 @@ def test_the_question_has_the_variables(
         'add_test("$ENV{NAME_OF_THE_TEST}" "true")\n', encoding="utf-8"
     )
     command = asking(programs, build, changes={"NAME_OF_THE_TEST": ("given",)})
-    assert [t.name for t in ctest.list_tests(command, build, Output())] == ["given"]
+    assert [t.name for t in ctest.list_tests(command, build, Output(), None)] == [
+        "given"
+    ]
 
 
 def test_what_an_included_file_prints_stands_before_the_list(
@@ -573,7 +584,7 @@ def test_what_an_included_file_prints_stands_before_the_list(
 ) -> None:
     printed = "execute_process(COMMAND printf 'noise\\n { \\n{}\\n')\n"
     build = written(tmp_path, f'{printed}add_test("a" "true")\n')
-    tests = ctest.list_tests(asking(programs, build), build, Output())
+    tests = ctest.list_tests(asking(programs, build), build, Output(), None)
     assert [test.name for test in tests] == ["a"]
 
 
@@ -602,7 +613,7 @@ def test_the_log_after_an_answer(
     there: bool, programs: dict[str, Program], tmp_path: Path
 ) -> None:
     build = with_log(written(tmp_path, 'add_test("a" "true")\n'), there=there)
-    assert len(ctest.list_tests(asking(programs, build), build, Output())) == 1
+    assert len(ctest.list_tests(asking(programs, build), build, Output(), None)) == 1
     assert_log_as_before(build, there=there)
 
 
@@ -624,6 +635,7 @@ def test_ctest_that_fails_to_list(
     there: bool,
     *,
     programs: dict[str, Program],
+    lock: int,
     tmp_path: Path,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
@@ -631,7 +643,7 @@ def test_ctest_that_fails_to_list(
     (build / "broken.cmake").write_text("no_such_command()\n", encoding="utf-8")
     command = asking(programs, build)
     with pytest.raises(ToolError) as error:
-        ctest.list_tests(command, build, Output())
+        ctest.list_tests(command, build, Output(), lock)
     assert str(error.value) == (
         "CTest has failed to list the tests; the command above shows what it says"
     )
@@ -647,6 +659,7 @@ def test_ctest_that_fails_to_list(
 def test_a_list_that_takes_too_long(
     there: bool,
     programs: dict[str, Program],
+    lock: int,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -656,7 +669,7 @@ def test_a_list_that_takes_too_long(
         text = f'execute_process(COMMAND sleep "{mark}")\n'
         build = with_log(written(tmp_path, text), there=there)
         with pytest.raises(ToolError) as error:
-            ctest.list_tests(asking(programs, build), build, Output())
+            ctest.list_tests(asking(programs, build), build, Output(), lock)
         assert str(error.value) == (
             "ctest gave no answer within 0.5 seconds; try it again"
         )
@@ -669,6 +682,7 @@ def test_a_list_that_is_stopped(
     there: bool, programs: dict[str, Program], tmp_path: Path
 ) -> None:
     tool = """
+import os
 import sys
 from pathlib import Path
 
@@ -680,7 +694,7 @@ build = Path(sys.argv[1])
 command = Command((sys.argv[2], "--test-dir", str(build), "--show-only=json-v1"), build)
 try:
     with stop_by_signals():
-        list_tests(command, build, Output())
+        list_tests(command, build, Output(), os.open(build, os.O_RDONLY))
         print("went on")
 except Stopped as stopped:
     print("stopped by", stopped.signal.name)
@@ -702,6 +716,18 @@ except Stopped as stopped:
     assert_log_as_before(build, there=there)
 
 
+def test_a_ctest_that_cannot_start(
+    lock: int, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """With the lock it runs below a keeper, which says it as a program that fails."""
+    command = Command((str(tmp_path / "gone"), "--show-only=json-v1"), tmp_path)
+    with pytest.raises(ToolError) as error:
+        ctest.list_tests(command, tmp_path, Output(), lock)
+    assert str(error.value).startswith("CTest has failed to list the tests; ")
+    said = f"{tmp_path}/gone: No such file or directory"
+    assert capfd.readouterr().err == f"{command.text()}\n{said}\n"
+
+
 @not_as_root
 def test_a_log_that_cannot_be_kept(
     programs: dict[str, Program], tmp_path: Path
@@ -710,7 +736,7 @@ def test_a_log_that_cannot_be_kept(
     (build / LOG).parent.chmod(0o555)
     try:
         with pytest.raises(ToolError) as error:
-            ctest.list_tests(asking(programs, build), build, Output())
+            ctest.list_tests(asking(programs, build), build, Output(), None)
     finally:
         (build / LOG).parent.chmod(0o755)
     assert str(error.value) == (
@@ -964,7 +990,7 @@ def test_the_names_of_the_report_are_those_of_the_list(
         tmp_path,
         "".join(f'add_test([==[{name}]==] "false")\n' for name in names),
     )
-    listed = ctest.list_tests(asking(programs, build), build, Output())
+    listed = ctest.list_tests(asking(programs, build), build, Output(), None)
     report = ctest.read_report(run_with_report(programs, build))
     assert [ctest.same_name(test.name) for test in listed] == [
         each.name for each in report

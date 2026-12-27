@@ -223,7 +223,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         with stop_by_signals():
             return _run(sys.argv[1:] if argv is None else argv)
     except Stopped as stopped:
-        last = f"stopped by {stopped.signal.name}"
+        last = f"stopped by {stopped.signal.name}{stopped.text}"
     except ToolError as error:  # the output cannot be written
         last = str(error)
     with contextlib.suppress(Stopped, ToolError):  # it can be told nowhere

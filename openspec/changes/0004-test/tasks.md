@@ -4,9 +4,9 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 1. Output of a program, line by line
 
-- [ ] 1.1 `process.run()` with a function for the lines, also when the run is stopped or its output cannot be written
-- [ ] 1.2 `progress.py`: lines that can be left out, tests that are running
-- [ ] 1.3 `Stopped` with a text, up to the last line
+- [x] 1.1 `process.run()` with a function for the lines, also when the run is stopped or its output cannot be written
+- [x] 1.2 `progress.py`: lines that can be left out, tests that are running
+- [x] 1.3 `Stopped` with a text, up to the last line
 
 ## 2. What CTest says
 

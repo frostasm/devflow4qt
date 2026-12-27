@@ -240,7 +240,7 @@ def test_a_failure_ends_with_its_status(
 
 
 def stopped(arguments: argparse.Namespace, project: Path, output: Output) -> str:
-    raise Stopped(signal.SIGTERM)
+    raise Stopped(signal.SIGTERM, "; still running: net")
 
 
 def test_a_stopped_command(
@@ -248,7 +248,8 @@ def test_a_stopped_command(
 ) -> None:
     put_command(monkeypatch, stopped)
     assert main(["build"]) == 1
-    assert capsys.readouterr() == ("", "devflow4qt: stopped by SIGTERM\n")
+    last = "devflow4qt: stopped by SIGTERM; still running: net\n"
+    assert capsys.readouterr() == ("", last)
 
 
 def test_a_stopped_command_whose_terminal_is_gone(

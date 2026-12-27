@@ -298,13 +298,17 @@ def question(running: Command) -> Command:
     return replace(running, args=(program, _SHOW_ONLY, *kept))
 
 
-def list_tests(asking: Command, folder: Path, output: Output) -> list[Test]:
+def list_tests(
+    asking: Command, folder: Path, output: Output, lock: int | None
+) -> list[Test]:
     """Ask CTest which tests there are; the log of the last run stays.
 
     Args:
         asking: What `question()` returns.
         folder: The build folder.
         output: Where a failure is shown.
+        lock: The open build folder with its lock, which is kept until nothing that CTest
+            has started runs any more.
 
     Returns:
         The tests in the order of their numbers.
@@ -314,7 +318,7 @@ def list_tests(asking: Command, folder: Path, output: Output) -> list[Test]:
         ToolError: CTest has failed or takes too long, or the log cannot be kept.
     """
     with _log_kept(folder):
-        answer = ask(asking, limit=LIST_LIMIT)
+        answer = ask(asking, limit=LIST_LIMIT, lock=lock)
     if answer.returncode == 0:
         try:
             return _tests(answer.stdout)

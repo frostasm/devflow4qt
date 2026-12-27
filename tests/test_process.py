@@ -1,24 +1,28 @@
 """Commands as data, their text for a shell, their start and their end."""
 
 import fcntl
+import inspect
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import suppress
+from collections.abc import Callable, Generator, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from threading import Event, Thread
+from typing import NamedTuple, TextIO
 
 import pytest
 
 from devflow4qt import output, process
-from devflow4qt.output import Output, Status, Stopped, ToolError
+from devflow4qt.output import Output, Status, Stopped, ToolError, limit_writing
 from devflow4qt.process import (
     Command,
+    Lines,
     Value,
     Variable,
     ask,
@@ -35,6 +39,9 @@ from tests.processes import (
     unique_mark,
     wait_until,
 )
+
+type Arguments = tuple[str, ...]
+type Start = Callable[[float, str, str], Arguments]
 
 UNUSUAL = (
     *("a b", "", "'", '"', 'it\'s "so"', "$X", "`id`", "a;b", "a\nb\n", "\\", "\u00fc"),
@@ -61,6 +68,7 @@ try:
 except Stopped as stopped:
     print("stopped by", stopped.signal.name)
 """
+TOOL_WITH_LINES = TOOL.replace("grace=", "lines=bool, grace=")
 # Two jobs in process groups of their own, as Ninja starts them. The mark is `$0`.
 JOBS = 'set -m; sleep "$0" & sleep "$0" & echo > ready; wait'
 # A job that goes on after the shell, with its output still open.
@@ -76,9 +84,32 @@ def mark() -> Iterator[str]:
         yield number
 
 
-def tool(grace: float, script: str, mark: str) -> tuple[str, ...]:
-    """Return the arguments that start the tool with a script for bash."""
-    return (sys.executable, "-c", TOOL, str(grace), "bash", "-c", script, mark)
+@pytest.fixture(autouse=True)
+def no_other_stop() -> Iterator[None]:
+    """Let no stop of an earlier test count, nor one of this test for later ones.
+
+    It leaves the requests ignored, also for each new program, and writing limited.
+    """
+    before = {number: signal.getsignal(number) for number in REQUESTS}
+    with requests_heard():
+        yield
+    for number, handler in before.items():
+        signal.signal(number, handler)
+    limit_writing(limited=False)
+
+
+@pytest.fixture(params=[TOOL, TOOL_WITH_LINES], ids=["itself", "lines"])
+def tool(request: pytest.FixtureRequest) -> Start:
+    """What returns the arguments that start the tool with a script for bash.
+
+    The program writes itself, or the tool shows its lines.
+    """
+
+    def arguments(grace: float, script: str, mark: str) -> Arguments:
+        tool = request.param
+        return (sys.executable, "-c", tool, str(grace), "bash", "-c", script, mark)
+
+    return arguments
 
 
 def find_keeper(tool: subprocess.Popen[str], mark: str) -> int:
@@ -229,9 +260,13 @@ def test_the_status_is_passed_on(script: str, status: int, tmp_path: Path) -> No
     assert run(Command(("sh", "-c", script), tmp_path), Output()) == status
 
 
-def test_a_program_that_succeeds_may_leave_a_server(mark: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize("lines", [None, bool], ids=["itself", "lines"])
+def test_a_program_that_succeeds_may_leave_a_server(
+    lines: Lines | None, mark: str, tmp_path: Path
+) -> None:
     script = 'sleep "$0" & echo $! > server'
-    assert run(Command(("sh", "-c", script, mark), tmp_path), Output()) == 0
+    command = Command(("sh", "-c", script, mark), tmp_path)
+    assert run(command, Output(), lines=lines) == 0
     server = int((tmp_path / "server").read_text("utf-8"))
     # It runs: a stopped one would be gone, or ended and not yet collected.
     stat = Path("/proc", str(server), "stat").read_text("utf-8")
@@ -280,7 +315,13 @@ def test_a_failure_is_seen_when_the_caller_ignores_ended_programs(
 
 
 @pytest.mark.parametrize(
-    "start", ["run(command, Output())", "print(ask(command).stdout)"]
+    "start",
+    [
+        "run(command, Output())",
+        "run(command, Output(), lines=bool)",
+        "print(ask(command).stdout)",
+        "print(ask(command, lock=2).stdout)",
+    ],
 )
 def test_input_is_empty(start: str, tmp_path: Path) -> None:
     script = f"""
@@ -308,11 +349,19 @@ command = Command(("wc", "-c"), Path.cwd())
         os.close(end)
 
 
-def run_loudly(command: Command) -> int:
-    return run(command, Output())
+STARTS = pytest.mark.parametrize(
+    "start",
+    [
+        lambda command: run(command, Output()),
+        lambda command: run(command, Output(), lines=bool),
+        ask,
+        lambda command: ask(command, lock=0),
+    ],
+    ids=["run", "lines", "ask", "lock"],
+)
 
 
-@pytest.mark.parametrize("start", [run_loudly, ask])
+@STARTS
 @pytest.mark.parametrize(
     ("arguments", "changes"),
     [((TOO_LONG,), {}), ((), {"A": (TOO_LONG,)})],
@@ -333,7 +382,7 @@ def test_a_text_that_is_too_long_for_the_system(
     )
 
 
-@pytest.mark.parametrize("start", [run_loudly, ask])
+@STARTS
 def test_the_folder_of_the_command_is_gone(
     start: Callable[[Command], object], tmp_path: Path
 ) -> None:
@@ -392,7 +441,7 @@ def test_the_grace_is_half_a_minute(
 
 
 @pytest.mark.parametrize("number", REQUESTS)
-def test_stop(number: signal.Signals, mark: str, tmp_path: Path) -> None:
+def test_stop(number: signal.Signals, tool: Start, mark: str, tmp_path: Path) -> None:
     with started(*tool(30, JOBS, mark), cwd=tmp_path) as process:
         wait_until((tmp_path / "ready").exists)
         # The tool, the keeper, the shell and its two jobs.
@@ -406,7 +455,9 @@ def test_stop(number: signal.Signals, mark: str, tmp_path: Path) -> None:
     assert "Traceback" not in err
 
 
-def test_a_program_that_ignores_the_request(mark: str, tmp_path: Path) -> None:
+def test_a_program_that_ignores_the_request(
+    tool: Start, mark: str, tmp_path: Path
+) -> None:
     with started(*tool(0.3, STUBBORN, mark), cwd=tmp_path) as process:
         wait_until((tmp_path / "ready").exists)
         begin = time.monotonic()
@@ -417,9 +468,10 @@ def test_a_program_that_ignores_the_request(mark: str, tmp_path: Path) -> None:
     assert told(out) == "stopped by SIGTERM"
 
 
+@pytest.mark.parametrize("tool", [TOOL, TOOL_WITH_LINES], ids=["itself", "lines"])
 @pytest.mark.parametrize("moment", ["PRINTED", "BEFORE", "AFTER"])
 def test_a_signal_while_the_keeper_starts(
-    moment: str, mark: str, tmp_path: Path
+    moment: str, tool: str, mark: str, tmp_path: Path
 ) -> None:
     patch = f"""
 import signal, subprocess
@@ -444,14 +496,22 @@ class Popen(subprocess.Popen):
 subprocess.Popen = Popen
 process.flush = lambda: interrupt_at(PRINTED)
 """
-    arguments = (sys.executable, "-c", patch + TOOL, "30", "sleep", mark)
+    arguments = (sys.executable, "-c", patch + tool, "30", "sleep", mark)
     with started(*arguments, cwd=tmp_path) as process:
         out, _ = process.communicate(timeout=LIMIT_S)
         assert marked(mark) == []
     assert out == "before\nstopped by SIGTERM\n"
 
 
-@pytest.mark.parametrize("start", ["run(command, Output())", "ask(command)"])
+@pytest.mark.parametrize(
+    "start",
+    [
+        "run(command, Output())",
+        "run(command, Output(), lines=bool)",
+        "ask(command)",
+        "ask(command, lock=0)",
+    ],
+)
 def test_nothing_starts_after_a_signal(start: str, tmp_path: Path) -> None:
     script = """
 import signal
@@ -480,7 +540,7 @@ except Stopped as stopped:
     ("grace", "script"), [(30, JOBS), (0.3, STUBBORN)], ids=["jobs", "stubborn"]
 )
 def test_the_tool_is_killed(
-    grace: float, script: str, mark: str, tmp_path: Path
+    grace: float, script: str, tool: Start, mark: str, tmp_path: Path
 ) -> None:
     with started(*tool(grace, script, mark), cwd=tmp_path) as process:
         wait_until((tmp_path / "ready").exists)
@@ -495,7 +555,7 @@ def test_the_tool_is_killed(
     ("grace", "script"), [(30, JOBS), (0.3, STUBBORN)], ids=["jobs", "stubborn"]
 )
 def test_the_keeper_is_killed(
-    grace: float, script: str, mark: str, tmp_path: Path
+    grace: float, script: str, tool: Start, mark: str, tmp_path: Path
 ) -> None:
     with started(*tool(grace, script, mark), cwd=tmp_path) as process:
         wait_until((tmp_path / "ready").exists)
@@ -507,7 +567,7 @@ def test_the_keeper_is_killed(
     assert told(out) == "ended with 137"
 
 
-def test_the_keeper_gets_the_request(mark: str, tmp_path: Path) -> None:
+def test_the_keeper_gets_the_request(tool: Start, mark: str, tmp_path: Path) -> None:
     with started(*tool(30, JOBS, mark), cwd=tmp_path) as process:
         wait_until((tmp_path / "ready").exists)
         os.kill(find_keeper(process, mark), signal.SIGTERM)
@@ -516,7 +576,7 @@ def test_the_keeper_gets_the_request(mark: str, tmp_path: Path) -> None:
     assert told(out) == "ended with 143"
 
 
-def test_another_session_is_left_alone(mark: str, tmp_path: Path) -> None:
+def test_another_session_is_left_alone(tool: Start, mark: str, tmp_path: Path) -> None:
     script = (
         'setsid bash -c \'echo $$ > server; mv server ready; sleep "$0"; true\' "$0" &'
         ' sleep "$0"'
@@ -535,7 +595,9 @@ def test_another_session_is_left_alone(mark: str, tmp_path: Path) -> None:
         wait_until(lambda: marked(mark) == [])
 
 
-def test_an_ignored_hangup_stays_ignored(mark: str, tmp_path: Path) -> None:
+def test_an_ignored_hangup_stays_ignored(
+    tool: Start, mark: str, tmp_path: Path
+) -> None:
     script = "echo > ready; until [ -e go ]; do sleep 0.01; done; exit 7"
     with started("nohup", *tool(30, script, mark), cwd=tmp_path) as process:
         wait_until((tmp_path / "ready").exists)
@@ -614,7 +676,30 @@ def test_a_request_to_stop_ends_a_write_that_has_waited(
     os.close(reader)
 
 
-def test_the_lock_is_kept_by_the_keeper_only(mark: str, tmp_path: Path) -> None:
+type StartWithLock = Callable[[Command, int], int]
+
+
+def ask_and_print(command: Command, lock: int) -> int:
+    answer = ask(command, lock=lock)
+    sys.stdout.write(answer.stdout)
+    return answer.returncode
+
+
+STARTS_WITH_LOCK = pytest.mark.parametrize(
+    "start",
+    [
+        lambda command, lock: run(command, Output(), lock=lock),
+        lambda command, lock: run(command, Output(), lock=lock, lines=bool),
+        ask_and_print,
+    ],
+    ids=["itself", "lines", "question"],
+)
+
+
+@STARTS_WITH_LOCK
+def test_the_lock_is_kept_by_the_keeper_only(
+    start: StartWithLock, mark: str, tmp_path: Path
+) -> None:
     def lock() -> int:
         folder = os.open(tmp_path, os.O_RDONLY)
         fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -623,8 +708,7 @@ def test_the_lock_is_kept_by_the_keeper_only(mark: str, tmp_path: Path) -> None:
     held = lock()
     # A server in a session of its own goes on, and does not know of the lock.
     script = 'setsid sleep "$0" & echo $! > server'
-    command = Command(("sh", "-c", script, mark), tmp_path)
-    assert run(command, Output(), lock=held) == 0
+    assert start(Command(("sh", "-c", script, mark), tmp_path), held) == 0
     with pytest.raises(BlockingIOError):
         lock()
     os.close(held)
@@ -634,19 +718,29 @@ def test_the_lock_is_kept_by_the_keeper_only(mark: str, tmp_path: Path) -> None:
     wait_until(lambda: marked(mark) == [])
 
 
+@pytest.mark.parametrize(
+    "start",
+    [
+        "run(command, Output(), lock=folder)",
+        "run(command, Output(), lock=folder, lines=bool)",
+        "ask(command, lock=folder)",
+    ],
+    ids=["itself", "lines", "question"],
+)
 def test_the_lock_is_held_until_the_last_process_has_ended(
-    mark: str, tmp_path: Path
+    start: str, mark: str, tmp_path: Path
 ) -> None:
-    script = """
+    script = f"""
 import fcntl, os, sys
 from pathlib import Path
 
 from devflow4qt.output import Output
-from devflow4qt.process import Command, run
+from devflow4qt.process import Command, ask, run
 
 folder = os.open(".", os.O_RDONLY)
 fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-run(Command(tuple(sys.argv[1:]), Path.cwd()), Output(), lock=folder)
+command = Command(tuple(sys.argv[1:]), Path.cwd())
+{start}
 """
     # The program says that it was asked to stop, and ends when the test allows it.
     program = """
@@ -676,11 +770,373 @@ sleep "$0" & wait
     os.close(folder)
 
 
+# --- The lines of a program
+
+# Has more to say after the request to stop than a pipe holds. Only bash itself writes:
+# a program that it started then would be asked to stop too.
+LOUD_END = """
+trap 'printf "%0300000d\\n" 0; echo > ended; exit' TERM
+echo ready
+sleep "$0" & wait
+"""
+# These end after a while, also when a tool that fails a test lets them go on.
+LOUD_AND_STUBBORN = """
+trap "" TERM PIPE; while [ $SECONDS -lt 20 ]; do echo line; done 2> /dev/null
+"""
+LOUD_JOBS = """
+sleep "$0" & sleep "$0" & while [ $SECONDS -lt 20 ] && echo line; do sleep 0.01; done
+"""
+# Waits until a program has a session of its own, and then writes its last line.
+BESIDE = """
+setsid bash -c 'echo > ready; {}' "$0" &
+until [ -e ready ]; do sleep 0.01; done
+echo last; exit 3
+"""
+
+
+def every_line(_line: str) -> bool:
+    return True
+
+
+def pipe_nobody_reads() -> TextIO:
+    reader, writer = os.pipe()
+    os.close(reader)
+    return open(writer, "w", encoding="utf-8")  # noqa: PTH123 - a pipe
+
+
+def full_disk() -> TextIO:
+    return Path("/dev/full").open("w", encoding="utf-8")
+
+
+def nothing() -> TextIO:
+    return Path(os.devnull).open("w", encoding="utf-8")
+
+
+class FaultError(Exception):
+    """Of a function that gets the lines."""
+
+
+def failing(_line: str) -> bool:
+    raise FaultError
+
+
+class Fault(NamedTuple):
+    """What makes a run fail that shows lines, and how it ends."""
+
+    open_stdout: Callable[[], TextIO]
+    lines: Lines
+    error: type[BaseException]
+
+    @contextmanager
+    def streams(self) -> Generator[None]:
+        """Let the standard streams lead to where this fault happens."""
+        with (
+            self.open_stdout() as stream,
+            nothing() as errors,
+            pytest.MonkeyPatch.context() as patch,
+        ):
+            patch.setattr(sys, "stdout", stream)
+            patch.setattr(sys, "stderr", errors)
+            yield
+
+
+FAULTS = pytest.mark.parametrize(
+    "fault",
+    [
+        Fault(pipe_nobody_reads, every_line, Stopped),
+        Fault(full_disk, every_line, ToolError),
+        Fault(nothing, failing, FaultError),
+    ],
+    ids=["reader", "disk", "function"],
+)
+
+
+@pytest.mark.parametrize("last", [True, False], ids=["last", "without last"])
+def test_a_function_chooses_the_lines(
+    last: bool, capfdbinary: pytest.CaptureFixture[bytes], tmp_path: Path
+) -> None:
+    # A byte that is no text, a line that comes in two parts, one with two signs that end
+    # a line elsewhere, and a last one without an end.
+    script = r"""
+printf 'one\ntwo\xff\r\n\nth'; echo err >&2; sleep 0.2
+printf 'ree\rmore\nfour\nfive'; exit 3
+"""
+    seen: list[str] = []
+
+    def choose(line: str) -> bool:
+        seen.append(line)
+        return line != "four" and (last or line != "five")
+
+    command = Command(("bash", "-c", script), tmp_path)
+    assert run(command, Output(), lines=choose) == 3
+    assert seen == ["one", "two\ufffd\r", "", "three\rmore", "four", "five"]
+    out, err = capfdbinary.readouterr()
+    assert out == b"one\ntwo\xff\r\n\nthree\rmore\n" + (b"five" if last else b"")
+    assert err == f"{command.text()}\nerr\n".encode()
+
+
+def test_lines_that_come_together_are_written_together(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Such a pipe keeps each write apart.
+    reader, writer = os.pipe2(os.O_DIRECT)
+    with open(writer, "w", encoding="utf-8") as stream:  # noqa: PTH123 - a pipe
+        monkeypatch.setattr(sys, "stdout", stream)
+        command = Command(("printf", r"a\nb\nc\nd\n"), tmp_path)
+        assert run(command, Output(), lines=lambda line: line != "b") == 0
+    assert [os.read(reader, 100), os.read(reader, 100)] == [b"a\nc\nd\n", b""]
+    os.close(reader)
+
+
+def test_a_line_is_shown_while_the_program_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # It waits ten seconds for the test to see the first line.
+    script = """
+echo first
+for i in $(seq 1000); do [ -e go ] && echo last && exit; sleep 0.01; done; exit 9
+"""
+    reader, writer = os.pipe()
+    received = []
+
+    def read() -> None:
+        while data := os.read(reader, 100):
+            received.append(data)
+            (tmp_path / "go").touch()
+
+    thread = Thread(target=read)
+    thread.start()
+    with open(writer, "w", encoding="utf-8") as stream:  # noqa: PTH123 - a pipe
+        monkeypatch.setattr(sys, "stdout", stream)
+        status = run(Command(("sh", "-c", script), tmp_path), Output(), lines=bool)
+    thread.join()
+    os.close(reader)
+    assert (status, received) == (0, [b"first\n", b"last\n"])
+
+
+def test_a_slow_reader_gets_every_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(output, "PATIENCE", 0.01)  # a write is woken often
+    reader, writer = os.pipe()
+    received = []
+
+    def read_slowly() -> None:
+        while data := os.read(reader, 20_000):
+            received.append(data)
+            time.sleep(0.002)
+
+    thread = Thread(target=read_slowly)
+    thread.start()
+    with open(writer, "w", encoding="utf-8") as stream:  # noqa: PTH123 - a pipe
+        monkeypatch.setattr(sys, "stdout", stream)
+        command = Command(("seq", "200000"), tmp_path)
+        run(command, Output(), lines=lambda line: line[-1] != "7")
+    thread.join()
+    os.close(reader)
+    expected = [f"{number}\n" for number in range(1, 200_001) if number % 10 != 7]
+    assert b"".join(received).decode() == "".join(expected)
+
+
+@pytest.mark.parametrize(
+    "beside",
+    ['sleep "$0"; true', "while [ $SECONDS -lt 20 ] && echo more; do :; done"],
+    ids=["silent", "loud"],
+)
+def test_a_program_of_another_session_holds_the_output(
+    beside: str, mark: str, capfd: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    command = Command(("bash", "-c", BESIDE.format(beside), mark), tmp_path)
+    assert run(command, Output(), lines=lambda line: line != "more") == 3
+    assert capfd.readouterr().out == "last\n"
+    # The loud one ends itself when nobody reads any more.
+    for pid in marked(mark) if beside.startswith("sleep") else []:
+        os.kill(pid, signal.SIGKILL)
+    wait_until(lambda: marked(mark) == [])
+
+
+@FAULTS
+@pytest.mark.parametrize(
+    ("grace", "script"),
+    [(30, LOUD_END), (0.3, LOUD_AND_STUBBORN), (30, LOUD_JOBS)],
+    ids=["loud end", "stubborn", "jobs"],
+)
+def test_lines_that_cannot_be_shown_stop_the_program(
+    grace: float, script: str, fault: Fault, mark: str, tmp_path: Path
+) -> None:
+    command = Command(("bash", "-c", script, mark), tmp_path)
+    begin = time.monotonic()
+    with fault.streams(), pytest.raises(fault.error) as raised:
+        run(command, Output(), grace=grace, lines=fault.lines)
+    assert marked(mark) == []
+    assert time.monotonic() - begin < 15
+    # It could write all that it had to say, although nobody has seen it.
+    assert (tmp_path / "ended").exists() is (script == LOUD_END)
+    if isinstance(raised.value, Stopped):
+        assert raised.value.signal == signal.SIGPIPE
+    if isinstance(raised.value, ToolError):
+        assert str(raised.value).startswith("cannot write to standard output: No space")
+
+
+def test_a_function_that_has_failed_gets_no_more_lines(tmp_path: Path) -> None:
+    seen = []
+
+    def fail(line: str) -> bool:
+        seen.append(line)
+        raise FaultError
+
+    command = Command(("sh", "-c", "echo a; echo b; sleep 0.1; echo c"), tmp_path)
+    with pytest.raises(FaultError):
+        run(command, Output(), lines=fail)
+    assert seen == ["a"]
+
+
+def wait_for_the_end_of(keeper: int) -> None:
+    def has_ended() -> bool:
+        try:
+            stat = Path("/proc", str(keeper), "stat").read_text("utf-8")
+        except FileNotFoundError:
+            return True
+        return stat.rpartition(")")[2].split()[0] == "Z"
+
+    wait_until(has_ended)
+
+
+@FAULTS
+@pytest.mark.parametrize(
+    "left",
+    [
+        'sleep "$0"',
+        # Only a pipe that is closed ends it before the time for its end is over.
+        'bash -c "trap \\"\\" TERM; while [ \\$SECONDS -lt 20 ] && echo; do :; done" "$0"',
+    ],
+    ids=["silent", "loud"],
+)
+def test_what_a_success_has_left_ends_when_its_lines_cannot_be_shown(
+    left: str, fault: Fault, mark: str, tmp_path: Path
+) -> None:
+    def show(line: str) -> bool:
+        if line:
+            wait_for_the_end_of(int(line))
+        return fault.lines(line) if line else False
+
+    begin = time.monotonic()
+    command = Command(("bash", "-c", f"{left} & echo $PPID", mark), tmp_path)
+    with fault.streams(), pytest.raises(fault.error):
+        run(command, Output(), lines=show)
+    assert marked(mark) == []
+    assert time.monotonic() - begin < 15
+
+
+def test_what_a_success_has_left_ends_after_a_request_to_stop(
+    mark: str, capfd: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def stop(line: str) -> bool:
+        wait_for_the_end_of(int(line))
+        signal.raise_signal(signal.SIGTERM)
+        return True
+
+    command = Command(("bash", "-c", 'sleep "$0" & echo $PPID', mark), tmp_path)
+    with pytest.raises(Stopped) as stopped, stop_by_signals():
+        run(command, Output(), lines=stop)
+    assert marked(mark) == []
+    assert stopped.value.signal == signal.SIGTERM
+    assert capfd.readouterr().out.strip().isdecimal()
+
+
+def test_the_lines_after_a_request_to_stop_are_shown(
+    mark: str, capfd: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    seen = []
+
+    def stop(line: str) -> bool:
+        seen.append(line)
+        if line == "ready":
+            signal.raise_signal(signal.SIGTERM)
+        return True
+
+    command = Command(("bash", "-c", LOUD_END, mark), tmp_path)
+    with pytest.raises(Stopped), stop_by_signals():
+        run(command, Output(), lines=stop)
+    assert marked(mark) == []
+    assert (tmp_path / "ended").exists()
+    assert seen == ["ready", "0" * 300_000]
+    assert capfd.readouterr().out == "".join(f"{line}\n" for line in seen)
+
+
+def test_the_keeper_is_killed_while_the_program_writes(
+    mark: str, tmp_path: Path
+) -> None:
+    script = """
+echo $PPID; sleep "$0" &
+trap "" TERM; while [ $SECONDS -lt 20 ] && echo; do :; done
+"""
+
+    def kill(line: str) -> bool:
+        if line:
+            os.kill(int(line), signal.SIGKILL)
+        return False
+
+    begin = time.monotonic()
+    command = Command(("bash", "-c", script, mark), tmp_path)
+    assert run(command, Output(), lines=kill) == 137
+    assert marked(mark) == []
+    assert time.monotonic() - begin < 15  # it does not wait for a reader
+
+
+@STARTS_WITH_LOCK
+def test_open_files(
+    start: StartWithLock, capfd: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The program gets only the three streams, and the tool keeps nothing open."""
+    folder = Path("/proc/self/fd")
+
+    def open_files() -> list[str]:
+        return sorted(file.name for file in folder.iterdir())
+
+    before = open_files()
+    with tmp_path.joinpath("lock").open("w") as lock:
+        assert start(Command(("ls", str(folder)), tmp_path), lock.fileno()) == 0
+        with pytest.raises(ToolError):
+            start(Command(("true",), tmp_path / "gone"), lock.fileno())
+    assert open_files() == before
+    # The last one is that of the folder itself.
+    assert capfd.readouterr().out == "0\n1\n2\n3\n"
+
+
+def test_a_dry_run_shows_no_lines(
+    capfd: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    command = Command(("touch", "file"), tmp_path)
+    assert run(command, Output(dry_run=True), lines=failing) == 0
+    assert capfd.readouterr() == ("touch file\n", "")
+    assert not (tmp_path / "file").exists()
+
+
 # --- Questions
 
 
-def test_a_question(capfd: pytest.CaptureFixture[str], tmp_path: Path) -> None:
-    script = "pwd; echo $A; cat; printf 'a\\351\\n'; echo why >&2; exit 3"
+type Ask = Callable[..., subprocess.CompletedProcess[str]]
+
+
+def ask_with_lock(
+    command: Command, *, limit: float = process.QUESTION_LIMIT
+) -> subprocess.CompletedProcess[str]:
+    with Path(os.devnull).open(encoding="utf-8") as lock:
+        return ask(command, limit=limit, lock=lock.fileno())
+
+
+# Without a lock and with one a question is another process, and does the same.
+BOTH_WAYS = pytest.mark.parametrize(
+    "ask", [ask, ask_with_lock], ids=["alone", "with lock"]
+)
+
+
+@BOTH_WAYS
+def test_a_question(
+    ask: Ask, capfd: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    script = "pwd; echo $A; cat; printf 'a\\351\\r\\n'; echo why >&2; exit 3"
     answer = ask(Command(("sh", "-c", script), tmp_path, {"A": ("new",)}))
     assert answer.returncode == 3
     assert answer.stdout == f"{tmp_path}\nnew\na\ufffd\n"
@@ -688,23 +1144,75 @@ def test_a_question(capfd: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     assert capfd.readouterr() == ("", "")
 
 
+@BOTH_WAYS
+def test_a_long_answer(ask: Ask, tmp_path: Path) -> None:
+    script = "seq 50000; seq 70000 >&2; seq 60000"
+    answer = ask(Command(("sh", "-c", script), tmp_path))
+    numbers = "".join(f"{number}\n" for number in range(1, 70_001))
+    first, second = (numbers[: numbers.index(end)] for end in ("50001", "60001"))
+    assert (answer.returncode, answer.stdout) == (0, first + second)
+    assert answer.stderr == numbers
+
+
 @pytest.mark.parametrize(
-    "script",
-    ['exec sleep "$0"', JOBS, LEFT, STUBBORN],
-    ids=["program", "jobs", "left", "stubborn"],
+    ("ask", "script"),
+    [
+        *[(ask, script) for script in ('exec sleep "$0"', JOBS, LEFT, STUBBORN)],
+        *[(ask_with_lock, script) for script in (JOBS, STUBBORN)],
+    ],
+    ids=["program", "jobs", "left", "stubborn", "jobs with lock", "stubborn with lock"],
 )
 def test_a_question_without_an_answer(
-    script: str, mark: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ask: Ask, script: str, mark: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    assert process.QUESTION_LIMIT == 60
-    monkeypatch.setattr(process, "QUESTION_LIMIT", 0.2)
+    monkeypatch.setattr(process, "GRACE", 0.3)
     program = shutil.which("bash")
     assert program is not None
     with pytest.raises(ToolError) as error:
-        ask(Command((program, "-c", script, mark), tmp_path))
+        ask(Command((program, "-c", script, mark), tmp_path), limit=0.2)
     assert str(error.value) == "bash gave no answer within 0.2 seconds; try it again"
     assert error.value.status == Status.FAILED
     assert marked(mark) == []
+
+
+def test_a_question_may_take_a_minute() -> None:
+    assert inspect.signature(ask).parameters["limit"].default == 60
+
+
+def test_another_session_does_not_hold_up_a_question_with_lock(
+    mark: str, tmp_path: Path
+) -> None:
+    script = BESIDE.format("while [ $SECONDS -lt 20 ] && echo more; do :; done")
+    begin = time.monotonic()
+    answer = ask_with_lock(Command(("bash", "-c", script, mark), tmp_path))
+    assert time.monotonic() - begin < 15
+    lines = answer.stdout.splitlines()
+    assert (answer.returncode, set(lines) - {"more"}) == (3, {"last"})
+    wait_until(lambda: marked(mark) == [])  # it ends when nobody reads any more
+
+
+def test_a_question_with_lock_may_leave_a_server(mark: str, tmp_path: Path) -> None:
+    # As a run does it. The server holds both outputs open.
+    script = 'sleep "$0" & echo told'
+    answer = ask_with_lock(Command(("sh", "-c", script, mark), tmp_path))
+    assert (answer.returncode, answer.stdout, answer.stderr) == (0, "told\n", "")
+    (server,) = marked(mark)
+    os.kill(server, signal.SIGKILL)
+    wait_until(lambda: marked(mark) == [])
+
+
+def test_the_keeper_of_a_question_is_killed(mark: str, tmp_path: Path) -> None:
+    script = 'kill -KILL $PPID; echo told; sleep "$0"'
+    answer = ask_with_lock(Command(("bash", "-c", script, mark), tmp_path))
+    assert answer.returncode == 137
+    assert marked(mark) == []
+
+
+def test_a_question_with_lock_that_cannot_start(tmp_path: Path) -> None:
+    # The keeper says it, as for `run()`.
+    answer = ask_with_lock(Command(("/none/program",), tmp_path))
+    told = "/none/program: No such file or directory\n"
+    assert (answer.returncode, answer.stdout, answer.stderr) == (127, "", told)
 
 
 @pytest.mark.parametrize(
@@ -726,26 +1234,38 @@ def test_a_question_that_cannot_start(
     assert error.value.status == Status.FAILED
 
 
+# Ends itself at the moment of the request, which wins all the same.
+ANSWER = 'kill -TERM "$TOOL"; echo > ready'
+
+
 @pytest.mark.parametrize(
-    "script",
-    # The last one ends itself at the moment of the request, which wins all the same.
-    [JOBS, LEFT, STUBBORN, 'kill -TERM "$PPID"; echo > ready'],
-    ids=["jobs", "left", "stubborn", "answer"],
+    ("lock", "script"),
+    [
+        *[(None, script) for script in (JOBS, LEFT, STUBBORN, ANSWER)],
+        *[(0, script) for script in (JOBS, STUBBORN, ANSWER)],
+    ],
+    ids=[
+        *("jobs", "left", "stubborn", "answer"),
+        *("jobs with lock", "stubborn with lock", "answer with lock"),
+    ],
 )
 def test_a_request_to_stop_ends_a_question(
-    script: str, mark: str, tmp_path: Path
+    lock: int | None, script: str, mark: str, tmp_path: Path
 ) -> None:
     # A question changes nothing, so nothing of it has to come to its end.
-    tool = """
-import sys
+    tool = f"""
+import os, sys
 from pathlib import Path
 
+from devflow4qt import process
 from devflow4qt.output import Stopped
 from devflow4qt.process import Command, ask, stop_by_signals
 
+process.GRACE = 0.3
+os.environ["TOOL"] = str(os.getpid())
 try:
     with stop_by_signals():
-        ask(Command(tuple(sys.argv[1:]), Path.cwd()))
+        ask(Command(tuple(sys.argv[1:]), Path.cwd()), lock={lock})
         print("went on")
 except Stopped as stopped:
     print("stopped by", stopped.signal.name)
@@ -773,18 +1293,6 @@ def test_the_handlers_are_put_back() -> None:
         assert [signal.getsignal(number) for number in REQUESTS] == before
 
 
-@pytest.fixture
-def handlers() -> Iterator[None]:
-    """Put back the handlers of signals, which a stop leaves as ignored."""
-    before = {number: signal.getsignal(number) for number in REQUESTS}
-    try:
-        yield
-    finally:
-        for number, handler in before.items():
-            signal.signal(number, handler)
-
-
-@pytest.mark.usefixtures("handlers")
 def test_a_stop_ends_what_runs_inside_and_is_then_forgotten() -> None:
     with requests_heard():
         went_on: list[bool] = []
@@ -803,17 +1311,45 @@ def test_a_stop_ends_what_runs_inside_and_is_then_forgotten() -> None:
             stop_if_asked()
 
 
+@pytest.mark.parametrize("by_signal", [True, False])
+def test_a_stop_keeps_its_text(by_signal: bool) -> None:
+    def stop() -> None:
+        with stop_by_signals():
+            if by_signal:
+                signal.raise_signal(signal.SIGTERM)
+            raise Stopped(signal.SIGPIPE, "; still running: net")
+
+    with pytest.raises(Stopped) as stopped:
+        stop()
+    number = signal.SIGTERM if by_signal else signal.SIGPIPE
+    told = (stopped.value.signal, stopped.value.text)
+    assert told == (number, "; still running: net")
+
+
 COMMAND_LINE = """
 import signal, sys
 
 from devflow4qt import cli
-from devflow4qt.output import ToolError
+from devflow4qt.output import Stopped, ToolError
 from devflow4qt.process import Command, run
 
 
 def build(arguments, project, output):
     status = run(Command(PROGRAM, project), output, grace=0.3)
     raise ToolError(f"ended with {status}")
+
+
+def shown(arguments, project, output):
+    seen = []
+
+    def note(line):
+        seen.append(line)
+        return True
+
+    try:
+        run(Command(PROGRAM, project), output, grace=0.3, lines=note)
+    except Stopped as stopped:
+        raise Stopped(stopped.signal, f"; the last line was {seen[-1]}")
 
 
 def interrupted(arguments, project, output):
@@ -824,7 +1360,7 @@ def interrupted(arguments, project, output):
 
 
 PROGRAM = tuple(sys.argv[2:])
-cli.COMMANDS = {"build": build, "interrupted": interrupted}
+cli.COMMANDS = {"build": build, "shown": shown, "interrupted": interrupted}
 cli.find_project = lambda start, named: start
 raise SystemExit(cli.main(sys.argv[1:2]))
 """
@@ -846,10 +1382,18 @@ def test_an_impatient_user(mark: str, tmp_path: Path) -> None:
     assert err.splitlines()[1:] == ["devflow4qt: stopped by SIGINT"]
 
 
-def test_nobody_reads_the_output(mark: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("command", "last"),
+    # The tool itself notices it when it shows the lines, and has nobody to tell it.
+    [("build", ["devflow4qt: ended with 1"]), ("shown", [])],
+    ids=["itself", "lines"],
+)
+def test_nobody_reads_the_output(
+    command: str, last: list[str], mark: str, tmp_path: Path
+) -> None:
     # As with Ninja below CMake: the closed pipe kills only the one that writes.
     script = "sleep \"$0\" & bash -c 'while echo line; do :; done'; exit 1"
-    arguments = (sys.executable, "-c", COMMAND_LINE, "build", "bash", "-c", script)
+    arguments = (sys.executable, "-c", COMMAND_LINE, command, "bash", "-c", script)
     with started(*arguments, mark, cwd=tmp_path) as process:
         assert process.stdout is not None
         assert process.stderr is not None
@@ -858,7 +1402,53 @@ def test_nobody_reads_the_output(mark: str, tmp_path: Path) -> None:
         assert process.wait(LIMIT_S) == 1
         assert marked(mark) == []
         errors = process.stderr.read().splitlines()
-    assert errors[1:] == ["devflow4qt: ended with 1"]
+    assert errors[1:] == last
+
+
+def test_nobody_reads_the_lines_after_a_request_to_stop(
+    mark: str, tmp_path: Path
+) -> None:
+    # As in `devflow4qt test | tee log`, where Ctrl-C ends both: the last line is told
+    # all the same, since standard error leads elsewhere.
+    script = 'trap "echo bye; exit" TERM; echo ready; sleep "$0" & wait'
+    arguments = (sys.executable, "-c", COMMAND_LINE, "shown", "bash", "-c", script)
+    with started(*arguments, mark, cwd=tmp_path) as process:
+        assert process.stdout is not None
+        assert process.stderr is not None
+        assert process.stdout.readline() == "ready\n"
+        process.stdout.close()
+        process.terminate()
+        assert process.wait(LIMIT_S) == 1
+        assert marked(mark) == []
+        errors = process.stderr.read().splitlines()
+    assert errors[1:] == ["devflow4qt: stopped by SIGTERM; the last line was bye"]
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "trap 'echo > ended; exit' TERM; while :; do echo line; done 2> /dev/null",
+        'trap "" TERM; while :; do echo line; done 2> /dev/null',
+    ],
+    ids=["program", "stubborn"],
+)
+def test_a_request_to_stop_while_the_reader_takes_nothing(
+    script: str, mark: str, tmp_path: Path
+) -> None:
+    arguments = (sys.executable, "-c", COMMAND_LINE, "shown", "bash", "-c", script)
+    with started(*arguments, mark, cwd=tmp_path) as process:
+        assert process.stdout is not None
+        assert process.stderr is not None
+        # The end that writes, to see when it takes no more.
+        pipe = os.open(f"/proc/self/fd/{process.stdout.fileno()}", os.O_WRONLY)
+        wait_until(lambda: select.select([], [pipe], [], 0)[1] == [])
+        os.close(pipe)
+        process.terminate()
+        assert process.wait(LIMIT_S) == 1
+        assert marked(mark) == []
+        errors = process.stderr.read().splitlines()
+    assert errors[1:] == ["devflow4qt: stopped by SIGTERM; the last line was line"]
+    assert (tmp_path / "ended").exists() is ("ended" in script)
 
 
 @pytest.mark.parametrize("program", [(), ("false",)], ids=["done", "failed"])
