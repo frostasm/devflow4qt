@@ -1,6 +1,6 @@
 # Decisions
 
-What the requirements of the owner left open, decided with [docs/goal.md](../../../docs/goal.md). Two models of different families, Opus 5.6 and GPT 6.3 Astra, have reviewed them; "tried" means
+What the requirements of the owner left open, decided with [docs/goal.md](../../../../docs/goal.md). Two models of different families, Opus 5.6 and GPT 6.3 Astra, have reviewed them; "tried" means
 with CMake and CTest 4.4.5 and Qt 6.8.3. The status of all is `proposed` until the owner has read them.
 
 | ID | Decision | Reason | Who | Undo |
