@@ -147,7 +147,7 @@ It takes the same way and asks CTest nothing. `after_building()` prints the comm
 
 - whether there are tests with the given names and labels, or any at all;
 - the build type for `-C`, when nothing names one. A `-D` does, then the preset, then the cache of a folder that keeps its settings, also by having none, and only in another folder the build of the tool;
-- whether the tests get `UBSAN_OPTIONS`. That is certain only for a new folder of `asan`, and for a folder that was configured with the file API when the run has no `-D`.
+- whether the tests get `UBSAN_OPTIONS`. That is certain only for a new folder of `asan`, and for a folder that was configured with the file API when the run has no `-D`. A new folder of `asan` whose project has no C or C++, or replaces the flags, does not get them in the real run after all: there the variable has no reader and changes nothing.
 
 When CMake is not installed yet and a preset is named, the folder is unknown, as for `build`. Then the notice with the commands of a real run gets the one of CTest too, and nothing is printed that could be pasted. The texts of `foretell.py` say "the command that builds" instead of "the last command".
 

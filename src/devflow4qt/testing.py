@@ -2,6 +2,7 @@
 
 import argparse
 import difflib
+import os
 import re
 import shlex
 from collections.abc import Mapping, Sequence
@@ -28,10 +29,16 @@ from devflow4qt.presets import Preset
 from devflow4qt.process import Command, Value, run
 from devflow4qt.programs import Program
 from devflow4qt.progress import Progress
-from devflow4qt.sanitizers import checks_undefined
 from devflow4qt.suggest import Arguments, suggest
 from devflow4qt.testing_result import last_line, read_results
-from devflow4qt.testing_variables import platform_variables, sanitizer_options
+from devflow4qt.testing_variables import (
+    HALT,
+    UBSAN_OPTIONS,
+    looks_for_undefined,
+    platform_variables,
+    sanitizer_options,
+    tell_who_goes_on,
+)
 
 SUMMARY: Final = "build the project and run its tests"
 
@@ -63,8 +70,16 @@ has the command that runs the failed tests again. Afterwards the build folder
 has the output of all tests in Testing/Temporary/LastTest.log, and beside it
 devflow4qt.xml, a report in the format of JUnit with a result for each test.
 
-A test fails at the first undefined behavior that the build asan finds.
-Without a display, tests with windows run with QT_QPA_PLATFORM=offscreen.
+When a target is compiled with the sanitizer for undefined behavior, as in the
+build asan, a test fails at its first finding: the tests get halt_on_error=1 in
+UBSAN_OPTIONS. Options that you or the preset have in this variable win, so
+with UBSAN_OPTIONS=halt_on_error=0 in front of the command the tests go on, and
+a finding is only a message in LastTest.log. When tests have passed that change
+the variable themselves in this way, a notice names the first one.
+
+When DISPLAY, WAYLAND_DISPLAY and QT_QPA_PLATFORM have no value, the build and
+the tests get QT_QPA_PLATFORM=offscreen, so most tests with windows need no
+display.
 
 The exit status is 0 only when a chosen test has passed and none has failed,
 not even a fixture. It is 1 when a test or the build has failed, and when only
@@ -176,6 +191,7 @@ class _Steps(Steps):
                 "name a later one in the group dev of pyproject.toml and run uv lock",
                 Status.WRONG,
             )
+        self._output.detail("ctest beside this cmake, of the same version")
 
     @override
     def before_configuring(self, chosen: Build) -> None:
@@ -200,24 +216,55 @@ class _Steps(Steps):
     @override
     def after_building(self, ready: Ready) -> str:
         running = self._command(ready)
+        is_checked = self._looks_for_undefined(ready)
         if self._output.dry_run:
+            self._tell_unknown(ready.build_type, is_checked=is_checked)
             run(running, self._output)
             return ready.last
         tests = self._tests_after_building(ready)
         status = _run_ctest(running, ready, tests, self._output)
         entries = read_results(ready, status, ready.chosen.folder / _REPORT)
+        if is_checked:
+            options = running.environment(os.environ)[UBSAN_OPTIONS]
+            tell_who_goes_on(tests, entries, options, self._output)
         chosen = ctest.chosen(tests, self._given.names, self._given.labels)
         return last_line(ready, status, entries, tests, chosen)
 
     @override
     def foretell(self, building: Command, build_type: str | None) -> Sequence[Command]:
+        self._tell_unknown(build_type, is_checked=None)
         return (self._command_in(UNKNOWN_FOLDER, building, build_type),)
+
+    def _tell_unknown(self, build_type: str | None, *, is_checked: bool | None) -> None:
+        """Say in a dry run what is open about the tests and the command of CTest.
+
+        Args:
+            build_type: The build type; None when it is not known.
+            is_checked: Whether a target has the sanitizer for undefined behavior; None
+                when that is not known.
+        """
+        given = {"names": self._given.names, "labels": self._given.labels}
+        kinds = [kind for kind, words in given.items() if words]
+        tests = f"tests with the given {listed(kinds)}" if kinds else "any tests"
+        self._output.unknown(
+            f"whether there are {tests}, because a dry run does not ask CTest"
+        )
+        if build_type is None:
+            self._output.unknown("the build type, which CTest gets with -C")
+        if is_checked is None:
+            self._output.unknown(
+                "whether a target is compiled with the sanitizer for undefined "
+                f"behavior; CTest then gets {HALT} in {UBSAN_OPTIONS}"
+            )
+
+    def _looks_for_undefined(self, ready: Ready) -> bool | None:
+        return looks_for_undefined(ready, dry_run=self._output.dry_run)
 
     def _command(self, ready: Ready) -> Command:
         """Return the command that runs the chosen tests of a build folder."""
         building, place = ready.building, str(ready.chosen.place)
         command = self._command_in(place, building, ready.build_type)
-        if ready.model is None or not checks_undefined(ready.model):
+        if not self._looks_for_undefined(ready):
             return command
         changes = {**building.changes, **sanitizer_options(building)}
         return replace(command, changes=changes)

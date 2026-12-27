@@ -70,18 +70,18 @@ In every task the tests come first and fail before their code is there. Each sce
 ## 8. Variables of the tests
 
 - [x] 8.1 `testing_variables.py`: `UBSAN_OPTIONS` and `QT_QPA_PLATFORM`, tests with their own
-- [ ] 8.2 Scenario: Undefined behavior
-- [ ] 8.3 Scenario: Option of the caller
-- [ ] 8.4 Scenario: Preset with sanitizers
-- [ ] 8.5 Scenario: Option of a test
-- [ ] 8.6 Scenario: Computer without a display
-- [ ] 8.7 Scenario: Platform of the caller
+- [x] 8.2 Scenario: Undefined behavior
+- [x] 8.3 Scenario: Option of the caller
+- [x] 8.4 Scenario: Preset with sanitizers
+- [x] 8.5 Scenario: Option of a test
+- [x] 8.6 Scenario: Computer without a display
+- [x] 8.7 Scenario: Platform of the caller
 
 ## 9. Dry run, help and documents
 
-- [ ] 9.1 The dry run, the details with `--verbose`
-- [ ] 9.2 Scenario: Dry run with a name
-- [ ] 9.3 The help with its examples, `README.md`, `CHANGELOG.md`, `DEVELOPMENT.md`, `docs/project-interface.md`
+- [x] 9.1 The dry run, the details with `--verbose`
+- [x] 9.2 Scenario: Dry run with a name
+- [x] 9.3 The help with its examples, `README.md`, `CHANGELOG.md`, `DEVELOPMENT.md`, `docs/project-interface.md`
 
 ## 10. All options together
 

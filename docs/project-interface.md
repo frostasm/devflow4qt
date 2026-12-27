@@ -7,8 +7,8 @@ What the tool finds out, a user can also set by hand when calling a command, and
 what was found. A version of Qt that the project itself does not accept is refused.
 
 This page is the target for version 0.5.0. A part is binding from the release whose commands use it, and `CHANGELOG.md` names that
-release. So far there is `build`: it uses the folder of the project, the presets, the versions of CMake and Ninja, and the builds `dev`,
-`release` and `asan` with their folders. Everything that names another command is still to come.
+release. So far there are `build` and `test`: both use the folder of the project, the presets, the versions of CMake and Ninja, and the builds
+`dev`, `release` and `asan` with their folders, and `test` also the tests with their labels. Everything that names another command is still to come.
 
 ## What the tool finds out
 
@@ -17,7 +17,7 @@ release. So far there is `build`: it uses the folder of the project, the presets
 | the folder of the project | the current folder or one above it, up to the one with `.git`, whose `CMakeLists.txt` calls `project()`. When there are several, the user has to name one | `--project` |
 | version and modules of Qt | what the project asks of CMake ([adr-0005](decisions/0005-cmake-tells-which-qt-a-project-needs.md)) | `--qt-version`, `--qt-modules`, `--qt-path` |
 | programs and libraries, and which of them have a rule for the installation | the file API of CMake. An older CMake, which a project can name, does not list libraries that consist only of headers: 3.28.3 does not, 4.4.5 does | the name of the program for `run` |
-| tests and their labels | CTest: the tests that are registered in the build folder. Some, such as those of `gtest_discover_tests()`, are known only after the build. Their properties count as for CTest. When there is none, the tool looks at `BUILD_TESTING` in the build folder for its advice. Only the default target is built, so a test whose program is not part of it, or that needs an installation, has to see to this itself. Test presets are not used, also not their file of resources | names and labels for `test` |
+| tests and their labels | CTest: the tests that are registered in the build folder, for which the `CMakeLists.txt` of the project folder has to call `enable_testing()` or `include(CTest)`. Some, such as those of `gtest_discover_tests()`, are known only after the build. A label is one of the property `LABELS`, and the other properties count as for CTest too. When there is no test, the tool looks at `BUILD_TESTING` in the build folder for its advice. Only the default target is built, so a test whose program is not part of it, or that needs an installation, has to see to this itself. Test presets are not used, also not their file of resources | names and labels for `test` |
 
 `project()` counts when the text of this `CMakeLists.txt` calls it, also within `if()`, but not in a comment or in an argument. The tool
 runs no code of CMake to find this out.
@@ -100,6 +100,8 @@ Python package keeps its own arrangement and adds `devflow4qt` to a group.
 | `build/check` | builds and logs of `check`, which never uses the folder of a preset; every build starts from an empty folder |
 | `build/pre-push` | the build folder of the hook for a push, made anew after a change of Qt |
 | `devflow4qt-info.txt` in each of these folders | the version and the folder of the Qt of this build, and the path of the project |
+| `CTestTestfile.cmake` in each folder of a build | CMake writes these lists of tests, and `test` adds a comment at their end before it configures. CMake writes each list anew where testing is on. One that still has the comment is from an earlier run: `test` then ends with 2 instead of running old tests, and says what helps |
+| `Testing/Temporary/devflow4qt.xml` in the build folder | the report of the last `test` in the format of JUnit, beside the log of CTest |
 | `.qt` | a link to the Qt that `setup qt` has chosen |
 | `.venv/` | made by uv, not by the tool: for a start through `uv run` |
 | `.vscode/` | tasks and the debugger, from `setup vscode` |

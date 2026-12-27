@@ -7,8 +7,11 @@ from enum import Enum
 from typing import Final, cast
 
 from devflow4qt import ctest
+from devflow4qt.build import Ready
+from devflow4qt.output import Output
 from devflow4qt.presets import Preset
 from devflow4qt.process import Command, Value, Variable
+from devflow4qt.sanitizers import checks_undefined
 
 _PLATFORM: Final = "QT_QPA_PLATFORM"
 # Without a value in any of them, a test with a window has nowhere to show it.
@@ -16,7 +19,7 @@ _WINDOWING: Final = ("DISPLAY", "WAYLAND_DISPLAY", _PLATFORM)
 
 UBSAN_OPTIONS: Final = "UBSAN_OPTIONS"
 _HALT_NAME: Final = "halt_on_error"
-_HALT: Final = f"{_HALT_NAME}=1"
+HALT: Final = f"{_HALT_NAME}=1"
 _ON: Final = ("1", "true", "yes")
 _BETWEEN_OPTIONS: Final = re.compile(r"[:,\s]+")
 
@@ -67,6 +70,24 @@ def platform_variables(preset: Preset | None) -> Mapping[str, Value]:
     return {_PLATFORM: ("offscreen",)}
 
 
+def looks_for_undefined(ready: Ready, *, dry_run: bool) -> bool | None:
+    """Whether a target of a build has the sanitizer for undefined behavior.
+
+    Args:
+        ready: The build folder.
+        dry_run: Whether it is as the last run has left it, so that a `-D` of this run
+            can still change how its targets are compiled.
+
+    Returns:
+        None when only a real run can find it out.
+    """
+    if ready.model and not (dry_run and ready.given.defines):
+        return checks_undefined(ready.model)
+    if ready.chosen.is_sanitized and not ready.keeps_settings:
+        return True
+    return None
+
+
 def sanitizer_options(building: Command) -> Mapping[str, Value]:
     """Return `UBSAN_OPTIONS` by which a finding of the sanitizer makes a test fail.
 
@@ -78,10 +99,10 @@ def sanitizer_options(building: Command) -> Mapping[str, Value]:
         that the build gets, which win.
     """
     if not building.environment(os.environ).get(UBSAN_OPTIONS):
-        return {UBSAN_OPTIONS: (_HALT,)}
+        return {UBSAN_OPTIONS: (HALT,)}
     # Without a change the build has that of the caller, which is only named.
     own = building.changes.get(UBSAN_OPTIONS) or (Variable(UBSAN_OPTIONS),)
-    return {UBSAN_OPTIONS: (f"{_HALT}:", *own)}
+    return {UBSAN_OPTIONS: (f"{HALT}:", *own)}
 
 
 def switched_off_by(tests: Sequence[ctest.Test], options: str) -> list[str]:
@@ -100,6 +121,34 @@ def switched_off_by(tests: Sequence[ctest.Test], options: str) -> list[str]:
     return [
         test.name for test in tests if not _halts(_value_in_test(test, options) or "")
     ]
+
+
+def tell_who_goes_on(
+    tests: Sequence[ctest.Test],
+    entries: Sequence[ctest.Entry],
+    options: str,
+    output: Output,
+) -> None:
+    """Name the tests that have passed, but would do so with a finding too.
+
+    Args:
+        tests: All tests.
+        entries: The result of each test of the run.
+        options: The value of `UBSAN_OPTIONS` in the run.
+        output: Where the notice goes.
+    """
+    passed = {entry.name for entry in entries if entry.outcome is ctest.Outcome.PASSED}
+    names = switched_off_by(
+        [test for test in tests if ctest.same_name(test.name) in passed], options
+    )
+    if not names:
+        return
+    more = f" and {len(names) - 1} more" if len(names) > 1 else ""
+    output.notice(
+        f"{UBSAN_OPTIONS} is changed by the test {names[0]!r}{more}, so undefined "
+        "behavior there is only a message in LastTest.log and no failure; "
+        f"{HALT} in this variable makes it one"
+    )
 
 
 def _halts(options: str) -> bool:

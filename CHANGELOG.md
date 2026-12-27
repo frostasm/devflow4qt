@@ -17,7 +17,17 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - `-D NAME=VALUE`, `-j N` and `--project FOLDER`.
   - `--dry-run` prints the commands and changes nothing. `--verbose` tells where each choice comes from.
   - When a compiler or a Qt is missing, the exit status is 3, and the output has the commands that help.
+- `devflow4qt test` builds a project as `build` does, with the same options, and runs its tests with CTest, on Linux:
+  - `NAME...` and `--label LABEL` choose tests by their exact names and labels. A name or a label that no test has is an error, and so
+    is a project without tests.
+  - The last line says how many tests have passed and failed, and has the command that runs the failed ones again. Into a pipe or a
+    file, the lines of CTest about tests that start and pass are left out.
+  - `Testing/Temporary/devflow4qt.xml` in the build folder is a report in the format of JUnit.
+  - A finding of the sanitizer for undefined behavior makes a test fail, unless `UBSAN_OPTIONS` says otherwise.
+  - Without a display, the build and the tests get `QT_QPA_PLATFORM=offscreen`.
+  - It needs a CMake of 3.21 or later, which matters only for a project that names its own version.
 - The tool installs CMake 4.4.5 and Ninja 1.13.0 for itself with uv. A project can choose other versions in the group `dev` of its
   `pyproject.toml`.
 - Of [what the tool uses of a project](docs/project-interface.md), `build` uses the folder of the project, the presets, the versions
-  of CMake and Ninja, and the build folders with their `devflow4qt-info.txt`.
+  of CMake and Ninja, and the build folders with their `devflow4qt-info.txt`. `test` uses the same, and the tests that are registered
+  for CTest with their labels.
