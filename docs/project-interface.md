@@ -17,7 +17,7 @@ release. So far there is `build`: it uses the folder of the project, the presets
 | the folder of the project | the current folder or one above it, up to the one with `.git`, whose `CMakeLists.txt` calls `project()`. When there are several, the user has to name one | `--project` |
 | version and modules of Qt | what the project asks of CMake ([adr-0005](decisions/0005-cmake-tells-which-qt-a-project-needs.md)) | `--qt-version`, `--qt-modules`, `--qt-path` |
 | programs and libraries, and which of them have a rule for the installation | the file API of CMake. An older CMake, which a project can name, does not list libraries that consist only of headers: 3.28.3 does not, 4.4.5 does | the name of the program for `run` |
-| tests and their labels | CTest: the tests that are registered in the build folder. Some, such as those of `gtest_discover_tests()`, are known only after the build | names and labels for `test` |
+| tests and their labels | CTest: the tests that are registered in the build folder. Some, such as those of `gtest_discover_tests()`, are known only after the build. Test presets are not used | names and labels for `test` |
 
 `project()` counts when the text of this `CMakeLists.txt` calls it, also within `if()`, but not in a comment or in an argument. The tool
 runs no code of CMake to find this out.
@@ -130,7 +130,6 @@ those of [adr-0002](decisions/0002-four-exit-statuses.md).
 These points are decided with the requirements of the commands:
 
 - Where `check` reads the C++ standard of a library, and how it tries the library from another project.
-- What the output and the exit status are when a test is named that CTest knows only after the build, or not at all.
 - What `install --with-qt` does with a program that does not look for Qt beside itself.
 - Whether a program can come from another index or from a folder when `uv.lock` names one. Not tried yet.
 - Not tried yet: builds without presets that are the same as those of the presets.
