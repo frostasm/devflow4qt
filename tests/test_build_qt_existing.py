@@ -1175,3 +1175,30 @@ def test_plain_cmake_has_not_found_the_qt_of_the_folder(
     result = tool("build", cwd=project, env={PREFIXES: str(new)})
     assert end(result) == built(old)
     assert packages(project) == {old / "lib/cmake"}
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("old", "demo"), ("demo", "old")],
+    ids=["its name sorts after", "its name sorts first"],
+)
+def test_the_qt_of_a_record_of_another_project_does_not_count(
+    *,
+    before: str,
+    after: str,
+    tool: Tool,
+    programs: dict[str, Program],
+    old: Path,
+    new: Path,
+    tmp_path: Path,
+) -> None:
+    """Plain CMake has configured the folder of a moved project anew, with another Qt."""
+    first = write_project(tmp_path / before, CORE)
+    assert end(tool("build", f"--qt-path={old}", cwd=first)) == built(old)
+    project = first.rename(tmp_path / after)
+    options = ("--fresh", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug")
+    env = {PREFIXES: str(new)}
+    plain = plain_cmake(programs, project, *options, env=env)
+    assert plain.returncode == 0, plain.stderr
+    result = tool("build", cwd=project)
+    assert end(result) == built(new, "6.10.1")

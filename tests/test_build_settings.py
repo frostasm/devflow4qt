@@ -408,7 +408,7 @@ def test_flags_of_the_caller_stay(
     ("variables", "on_the_computer", "compilers"),
     [
         ({}, ("gcc", "g++"), f"{GCC} "),
-        ({"CC": "", "CXX": ""}, ("gcc", "g++"), f"{GCC} "),
+        ({"CC": "", "CXX": "", "CFLAGS": ""}, ("gcc", "g++"), f"{GCC} "),
         ({"CC": "mine"}, ("gcc", "g++"), ""),
         ({"CXX": "mine"}, ("gcc", "g++"), ""),
         ({}, ("gcc",), ""),
@@ -602,6 +602,45 @@ def test_the_last_word_about_the_assertions_counts(
     asan = Build(tmp_path, Path("build/asan"), tool_build="asan")
     report_lacking_checks(asan, model, Output())
     expected = [] if are_there else [lacks("demo", "-D_GLIBCXX_ASSERTIONS")]
+    assert notices(capsys.readouterr().err) == expected
+
+
+@pytest.mark.parametrize(
+    ("groups", "missing"),
+    [
+        pytest.param(
+            ["-fsanitize-recover=address,undefined"],
+            "-fsanitize=address,undefined",
+            id="an option that only begins alike",
+        ),
+        pytest.param(
+            ["-fsanitize=address,undefined -DKIND=all -fno-sanitize-recover=all"],
+            "",
+            id="options with all that switch nothing off",
+        ),
+        pytest.param(
+            ["-fsanitize=address,undefined,leak"], "", id="more than the checks"
+        ),
+        pytest.param(
+            ["-fsanitize=undefined", "-fsanitize=address,undefined"],
+            "-fsanitize=address",
+            id="only some files of a language",
+        ),
+    ],
+)
+def test_which_flags_bring_the_sanitizers(
+    groups: list[str],
+    missing: str,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    texts = tuple(f"{text} -D_GLIBCXX_ASSERTIONS" for text in groups)
+    model = Model(
+        "Debug", "Ninja", several=False, flags={("demo", "CXX"): texts}, files=()
+    )
+    asan = Build(tmp_path, Path("build/asan"), tool_build="asan")
+    report_lacking_checks(asan, model, Output())
+    expected = [lacks("demo", missing)] if missing else []
     assert notices(capsys.readouterr().err) == expected
 
 

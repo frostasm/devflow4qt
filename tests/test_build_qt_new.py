@@ -617,7 +617,7 @@ def test_a_refused_variable_does_not_come_back(
     option: str, by: str, tool: Tool, old: Path, tmp_path: Path
 ) -> None:
     project = write_project(tmp_path / "demo", NEWER_IF_THERE)
-    options = [option.format(qt=old), "-DDEMO=ON", f"-D{PREFIXES}=/other"]
+    options = [option.format(qt=old), "-DDEMO=ON", f"-D{PREFIXES}=/other;{old}"]
     result = tool("build", *options, cwd=project)
     assert result.status == 1
     assert f"did not accept Qt 6.8.3 in {old} (named by {by}): " in result.last
@@ -1065,6 +1065,29 @@ def test_a_name_of_a_failed_run_counts(
     assert record.qt_path == (str(old) if options[0] == "--qt-path" else "")
 
 
+def test_other_libraries_of_a_failed_run_stay_beside_a_direct_name(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    """A folder for CMake can have a Qt and other libraries, which only it leads to."""
+    write_project(old, files={"lib/cmake/Other/OtherConfig.cmake": ""})
+    project = write_project(tmp_path / "demo", BROKEN)
+    assert tool("build", f"-D{PREFIXES}={old}", cwd=project).status == 1
+    write_project(project, f"{CORE}find_package(Other REQUIRED CONFIG)\n")
+    result = tool("build", f"--qt-path={new}", cwd=project)
+    assert end(result) == built(new, "6.10.1")
+    assert read_cache(project / "build/dev")[PREFIXES] == str(old)
+
+
+def test_an_option_takes_back_a_name_of_a_failed_run(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", BROKEN)
+    assert tool("build", f"-DQt6_ROOT={old}", cwd=project).status == 1
+    write_project(project, CORE)
+    result = tool("build", "-DQt6_ROOT=", cwd=project, env={PREFIXES: str(new)})
+    assert end(result) == built(new, "6.10.1")
+
+
 def test_a_name_of_a_failed_run_that_does_not_fit(
     tool: Tool, old: Path, new: Path, tmp_path: Path
 ) -> None:
@@ -1104,7 +1127,10 @@ def test_a_qt_of_a_failed_run_that_is_gone(
 @pytest.mark.parametrize(
     "first", ["--qt-path={qt}", "-DQt6_ROOT={qt}", "-DCMAKE_PREFIX_PATH={qt}"]
 )
-@pytest.mark.parametrize("who", ["--qt-path", "-DCMAKE_PREFIX_PATH", "preset"])
+@pytest.mark.parametrize(
+    "who",
+    ["--qt-path", "-DCMAKE_PREFIX_PATH", "preset", "environment of a preset"],
+)
 def test_another_name_replaces_that_of_a_failed_run(
     *, first: str, who: str, tool: Tool, old: Path, new: Path, tmp_path: Path
 ) -> None:
@@ -1114,9 +1140,10 @@ def test_another_name_replaces_that_of_a_failed_run(
     options = [first.format(qt=old), "-DDEMO=ON"]
     assert tool("build", *options, cwd=project).status == 1
     write_project(project, CORE)
-    options = [] if who == "preset" else [f"{who}={new}"]
-    if who == "preset":
-        write_presets(project, {**presets, "cacheVariables": {PREFIXES: str(new)}})
+    kinds = {"preset": "cacheVariables", "environment of a preset": "environment"}
+    options = [] if who in kinds else [f"{who}={new}"]
+    if who in kinds:
+        write_presets(project, {**presets, kinds[who]: {PREFIXES: str(new)}})
     result = tool("build", *options, cwd=project)
     assert result.status == 0
     assert result.last.endswith(f" with Qt 6.10.1 in {new}")

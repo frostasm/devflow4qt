@@ -13,6 +13,7 @@ from devflow4qt.cmake import (
     ConfigureLog,
     Model,
     is_generated,
+    is_not_found,
     read_cache,
     read_model,
     request_model,
@@ -111,6 +112,37 @@ def test_read_values_of_a_cache_that_are_not_plain(tmp_path: Path) -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("written", "value"),
+    [
+        ("''", ""),
+        ("'a'", "a"),
+        ("'a", "'a"),
+        ("a'", "a'"),
+        ("$a'", "$a'"),
+        ('"a"', '"a"'),
+    ],
+)
+def test_only_quotes_at_both_ends_are_those_of_cmake(
+    written: str, value: str, tmp_path: Path
+) -> None:
+    assert write_cache(tmp_path, f"A:STRING={written}\n".encode()) == {"A": value}
+
+
+@pytest.mark.parametrize(
+    ("value", "not_found"),
+    [
+        ("NOTFOUND", True),
+        ("Qt6_DIR-NOTFOUND", True),
+        ("/opt/NOTFOUND", False),
+        ("/opt/my-qt", False),
+        ("", False),
+    ],
+)
+def test_what_says_that_nothing_was_found(value: str, not_found: bool) -> None:
+    assert is_not_found(value) is not_found
+
+
 def test_no_cache(tmp_path: Path) -> None:
     assert read_cache(tmp_path) == {}
     assert read_cache(tmp_path / "nowhere") == {}
@@ -205,6 +237,7 @@ def test_log_with_the_text_of_a_message(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize("whole", [0, 1, 2])
 @pytest.mark.parametrize(
     "end",
     [
@@ -213,12 +246,36 @@ def test_log_with_the_text_of_a_message(tmp_path: Path) -> None:
         '    kind: "find_package-v1"\n    settings:\n      names:\n        - "Qt',
     ],
 )
-def test_log_that_was_cut_off_within_a_text(end: str, tmp_path: Path) -> None:
+def test_log_that_was_cut_off_within_a_text(
+    end: str, whole: int, tmp_path: Path
+) -> None:
+    log = ConfigureLog(tmp_path)
+    before = '  -\n    kind: "message-v1"\n' * whole
+    log_of(tmp_path).write_text(f"\n---\nevents:\n{before}  -\n{end}", encoding="utf-8")
+    assert log.events() == [event("message-v1")] * whole
+
+
+def test_log_that_was_read_in_the_middle_of_an_event(tmp_path: Path) -> None:
+    """What is added to an event of before is no event of this run."""
+    log_of(tmp_path).write_text(
+        '\n---\nevents:\n  -\n    kind: "find_package-v1"\n', encoding="utf-8"
+    )
+    log = ConfigureLog(tmp_path)
+    append(log_of(tmp_path), '    name: "Qt6"\n  -\n    kind: "message-v1"\n')
+    assert log.events() == [event("message-v1")]
+
+
+def test_a_deeper_key_is_not_a_field(tmp_path: Path) -> None:
     log = ConfigureLog(tmp_path)
     log_of(tmp_path).write_text(
-        '\n---\nevents:\n  -\n    kind: "message-v1"\n  -\n' + end, encoding="utf-8"
+        '\n---\nevents:\n  -\n    kind: "find_package-v1"\n'
+        '    version_request:\n      version: "6.5"\n'
+        '        version: "7"\n        exact: true\n'
+        '    settings:\n      names:\n        - "Qt6"\n'
+        '        required: "no name"\n',
+        encoding="utf-8",
     )
-    assert log.events() == [event("message-v1")]
+    assert log.events() == [event("find_package-v1", version="6.5", names="Qt6")]
 
 
 def a_file_for_the_folder(folder: Path) -> Path:
@@ -255,7 +312,8 @@ def test_something_in_the_way_of_the_log(
 
 
 def test_log_of_cmake(programs: dict[str, Program], tmp_path: Path) -> None:
-    body = ISOLATED + "find_package(Qt6 6.9 REQUIRED)\n"
+    # The suffix is a list beside the names, which does not belong to them.
+    body = ISOLATED + "find_package(Qt6 6.9 REQUIRED PATH_SUFFIXES kit)\n"
     project = write_project(tmp_path, body)
     missing = event(
         "find_package-v1",

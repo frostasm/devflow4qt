@@ -268,6 +268,11 @@ def test_a_record_has_the_qt_with_links_resolved(tmp_path: Path) -> None:
             Record(Path("/p"), accepted=False),
             id="a time that is no number",
         ),
+        pytest.param(
+            "project: /p\nno separator\nstate: tried\n",
+            Record(Path("/p"), accepted=False),
+            id="an unknown line before what counts",
+        ),
         pytest.param("", None, id="empty"),
         pytest.param("\0\0\0", None, id="zeros"),
         pytest.param("state: tried\n", None, id="no project"),
@@ -459,7 +464,7 @@ def test_a_cache_that_comes_back_only_after_one_error(
 @not_as_root
 def test_a_cache_that_was_not_changed_is_not_written(tmp_path: Path) -> None:
     """So the reason for the end is told, and not that the cache cannot be written."""
-    a_file(CACHE)(tmp_path)
+    (tmp_path / CACHE).write_bytes(b"old")
     before = (tmp_path / CACHE).stat()
     with without_permission(tmp_path, 0o500), pytest.raises(Stopped):
         stop_after(lambda: None, tmp_path)
@@ -776,6 +781,21 @@ OTHER_HOME = a_cache("build/dev", "other")
             Owner.NOBODY,
             id="a file of the user named like the record",
         ),
+        *(
+            pytest.param(
+                "outside",
+                [a_file(f"outside/{name}")],
+                Owner.NOBODY,
+                id=f"a file of the user named {name}",
+            )
+            for name in (
+                f"{LEFTOVER}0",
+                f"{LEFTOVER}.bak",
+                f"{RECORD}.0123456789",
+                f"{RECORD}.0123456789abcdeg",
+                LEFTOVER.replace(".txt", "-txt"),
+            )
+        ),
         pytest.param(
             "outside",
             [a_file("mine"), a_link(f"outside/{LEFTOVER}", "mine")],
@@ -833,6 +853,30 @@ OTHER_HOME = a_cache("build/dev", "other")
         ),
         pytest.param(
             "project/build",
+            [
+                a_cache("project/build/dev", "project"),
+                a_cache("project/build/x", "zoo"),
+            ],
+            Owner.NOBODY,
+            id="build/ with a folder of another project whose name sorts after",
+        ),
+        pytest.param(
+            "project/build",
+            [
+                a_cache("project/build/dev", "project"),
+                a_file("project/build/install/bin/demo"),
+            ],
+            Owner.UNUSED,
+            id="build/ with what is installed in a reserved folder",
+        ),
+        pytest.param(
+            "project/build",
+            [a_cache("project/build/dev", "project"), a_file("project/build/a/b/c")],
+            Owner.NOBODY,
+            id="build/ with a file two folders below",
+        ),
+        pytest.param(
+            "project/build",
             [a_cache("project/build/dev", "project"), a_file("project/build/notes")],
             Owner.NOBODY,
             id="build/ with a file",
@@ -867,6 +911,12 @@ OTHER_HOME = a_cache("build/dev", "other")
             Owner.NOBODY,
             id="our builds below another folder than build/",
         ),
+        pytest.param(
+            "project/out/build",
+            [a_cache("project/out/build/dev", "project")],
+            Owner.NOBODY,
+            id="our builds below a build/ that is not that of the project",
+        ),
     ],
 )
 def test_owner(folder: str, steps: list[Step], owner: Owner, tmp_path: Path) -> None:
@@ -897,6 +947,7 @@ OURS = Record(PROJECT, accepted=True, qt=QT)
 TRIED = Record(PROJECT, accepted=False, cache_time=TIME)
 CHANGED = Record(PROJECT, accepted=False, cache_time=TIME - 1)
 KILLED = Record(PROJECT, accepted=False)
+LATER = Record(PROJECT, accepted=False, cache_time=TIME + 1)
 
 
 @pytest.mark.parametrize(
@@ -917,6 +968,7 @@ KILLED = Record(PROJECT, accepted=False)
         pytest.param(None, True, True, Content.PLAIN, id="plain CMake"),
         pytest.param(CHANGED, True, True, Content.PLAIN, id="changed after a try"),
         pytest.param(KILLED, True, True, Content.PLAIN, id="no time, generated"),
+        pytest.param(LATER, True, True, Content.PLAIN, id="an older one is back"),
         pytest.param(None, True, False, Content.PLAIN_FAILED, id="plain CMake failed"),
         pytest.param(
             CHANGED, True, False, Content.PLAIN_FAILED, id="failed after a try"
@@ -1216,6 +1268,22 @@ def test_something_in_the_way(
         f"cannot use {path} as the build folder: {reason}; "
         "remove what is in its way, or allow reading and writing there",
     )
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry run"])
+def test_a_link_to_nothing_above_the_folder(dry_run: bool, tmp_path: Path) -> None:
+    a_link("build", "nowhere/below")(tmp_path)
+
+    def use() -> None:
+        with locked(tmp_path / "build/dev", Output(dry_run=dry_run)):
+            pytest.fail("the folder was locked")
+
+    status, message = failure(use)
+    assert status == Status.WRONG
+    assert message.startswith(
+        f"cannot use {tmp_path / 'build/dev'} as the build folder"
+    )
+    assert not (tmp_path / "nowhere").exists()
 
 
 @not_as_root
@@ -1552,6 +1620,7 @@ def test_disposable_in_a_hook_of_git(
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "other/.git"))
     monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "other"))
     monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "none"))
+    monkeypatch.setenv("GIT_COMMON_DIR", str(tmp_path / "none"))
     project = made(
         tmp_path,
         a_build("project/build"),
@@ -1572,13 +1641,17 @@ def test_disposable_without_git(
     assert is_disposable(project / "build", project) is not repository
 
 
-def test_disposable_with_a_git_that_does_not_start(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "program", ["", "#!/bin/sh\nkill -9 $$\n"], ids=["does not start", "is killed"]
+)
+def test_disposable_with_a_git_that_gives_no_answer(
+    program: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project = made(
         tmp_path, a_build("project/build"), a_known_file("project/a"), a_file("git")
     )
-    (tmp_path / "git").chmod(0o755)  # it is empty, so no program
+    (tmp_path / "git").write_text(program, encoding="utf-8")
+    (tmp_path / "git").chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
     assert not is_disposable(project / "build", project)
 

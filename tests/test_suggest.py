@@ -63,6 +63,8 @@ def home(home: Path) -> Path:
     [
         ([], ""),
         (["--preset", "dev", "--dry-run"], ""),
+        # Its value is a string of its own, not the object of the default.
+        (["--preset=dev"], ""),
         (
             [
                 *("--project", "../a b", "--preset", "release", "-j2", "--verbose"),
@@ -152,6 +154,22 @@ def test_the_beginning_of_the_line(
     monkeypatch.chdir(tool_in_path)
     begin = "devflow4qt" if name else BY_PYTHON
     assert suggest(Arguments("build")) == f"{begin} build"
+
+
+def test_an_installation_in_a_folder_that_sorts_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`uv run` puts `z/bin` into PATH; `a` is where the user has linked the tool."""
+    own = tmp_path / "z/bin"
+    own.mkdir(parents=True)
+    (own / "devflow4qt").write_text("#!/bin/sh\n", encoding="utf-8")
+    (own / "devflow4qt").chmod(0o755)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a/devflow4qt").symlink_to(own / "devflow4qt")
+    monkeypatch.setattr(sys, "executable", str(own / "python"))
+    monkeypatch.setenv("PATH", f"{own}:{tmp_path / 'a'}")
+    monkeypatch.setenv("UV", "uv")
+    assert suggest(Arguments("build")) == "devflow4qt build"
 
 
 def test_the_beginning_without_a_path(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -299,6 +317,32 @@ def test_a_line_for_a_user_in_the_build_folder(
     assert (status, last) == (
         0,
         f"devflow4qt: built build/dev (Debug) with Qt 6.10.1 in {new}",
+    )
+
+
+@pytest.mark.parametrize(
+    ("written", "named"),
+    [
+        ("..", "{project}/build"),
+        ("../..", "{project}"),
+        ("../../+qt", "{project}/+qt"),
+        ("../../-qt", "{project}/-qt"),
+        ("../../../q t", "{above}/q t"),
+    ],
+)
+def test_a_qt_path_of_a_user_in_the_build_folder(
+    written: str, named: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = write_project(tmp_path / "demo")
+    folder = project / "build/dev"
+    folder.mkdir(parents=True)
+    write_record(folder, Record(project, accepted=False))
+    monkeypatch.chdir(folder)
+    arguments = Arguments("build", qt_path=Path(written))
+    line = remove_and(Build(project, Path("build/dev")), arguments)
+    qt_path = shlex.quote(named.format(project=project, above=tmp_path))
+    assert line == (
+        f"cd {project} && rm -rf {folder} && devflow4qt build --qt-path {qt_path}"
     )
 
 
@@ -533,3 +577,61 @@ def test_the_python_of_the_tool_is_not_removed(
     assert remove_and(chosen, arguments)
     monkeypatch.setattr(sys, "executable", str(project / "build/.venv/bin/python"))
     assert remove_and(chosen, arguments) is None
+
+
+def test_a_user_in_a_project_that_is_named_the_long_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With `--project ../demo` the user is in the folder of the project all the same."""
+    project = write_project(tmp_path / "demo")
+    (project / "build").mkdir()
+    write_record(project / "build", Record(project, accepted=False))
+    monkeypatch.chdir(project)
+    chosen = Build(project / "../demo", Path("build"))
+    line = remove_and(chosen, Arguments("build", Path("../demo")))
+    assert line == "rm -rf build && devflow4qt build --project ../demo"
+
+
+@pytest.mark.parametrize("qt", ["build/dev/qt", "out/dev/qt"])
+def test_what_is_behind_a_link_above_the_build_folder_is_not_removed(
+    qt: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`rm` follows this link, so it removes what is in the folder behind it."""
+    project = write_project(tmp_path / "demo")
+    (project / "out/dev/qt").mkdir(parents=True)
+    (project / "build").symlink_to("out")
+    write_record(project / "build/dev", Record(project, accepted=False))
+    monkeypatch.chdir(project)
+    chosen = Build(project, Path("build/dev"))
+    assert remove_and(chosen, Arguments("build"))
+    assert remove_and(chosen, Arguments("build", qt_path=Path(qt))) is None
+
+
+@pytest.mark.parametrize(
+    ("preset", "options", "below"),
+    [
+        pytest.param({}, ["-DKEEP=build/dev/gen"], "", id="an option beside a preset"),
+        pytest.param(
+            {"environment": {"KEEP": "build/dev/gen"}},
+            [],
+            "src",
+            id="a relative path of its environment",
+        ),
+    ],
+)
+def test_what_a_run_with_a_preset_names_is_not_removed(
+    preset: dict[str, object],
+    options: list[str],
+    below: str,
+    tool: Tool,
+    tmp_path: Path,
+) -> None:
+    """Relative paths count from the project, wherever the user is."""
+    old, new = (fake_qt(tmp_path / f"qt/{n}", n) for n in ("6.8.3", "6.10.1"))
+    project = write_project(tmp_path / "demo", CORE, files={"src/a.txt": ""})
+    assert tool("build", "--qt-path", str(old), cwd=project).status == 0
+    write_project(project, CORE, files={"build/dev/gen/a.txt": ""})
+    write_presets(project, {"name": "dev", **preset})
+    result = tool("build", "--qt-path", str(new), *options, cwd=project / below)
+    assert result.status == 2
+    assert "rm -rf " not in result.last

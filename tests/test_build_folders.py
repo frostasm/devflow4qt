@@ -31,6 +31,7 @@ from tests.support import (
     fake_qt,
     git,
     lock,
+    notices,
     paste,
     plain_cmake,
     removes,
@@ -751,3 +752,20 @@ def test_a_record_of_another_project_gives_nothing(
     write_project(project, STEP)
     assert tool("build", cwd=project).status == 0
     assert "FOREIGN" not in read_cache(project / "build/dev")
+
+
+def test_the_options_of_a_failed_run_count_after_a_move_that_leaves_a_link(
+    tool: Tool, tmp_path: Path
+) -> None:
+    """The record has the path of the project as it was then, which is a link now."""
+    project = write_project(tmp_path / "demo", BROKEN)
+    assert tool("build", "-DKIND=mine", cwd=project).status == 1
+    moved = project.rename(tmp_path / "moved")
+    project.symlink_to(moved)
+    write_project(moved, STEP)
+    result = tool("build", cwd=moved)
+    assert result.status == 0, result.err
+    assert notices(result.err) == [
+        "the run before did not finish configuring, so its -DKIND=mine counts again"
+    ]
+    assert read_cache(moved / "build/dev")["KIND"] == "mine"
