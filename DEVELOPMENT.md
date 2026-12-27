@@ -24,7 +24,7 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 | Hypothesis | the search for mutations that no test notices expects it; no test uses it yet | |
 | prek | hooks for commits, their messages and pushes | `.pre-commit-config.yaml` |
 | betterleaks | scan for secrets, as a commit hook and in CI | |
-| `scripts/check.py` | the one full check used by people, agents and CI | |
+| `scripts/check.py` | the one full check used by people, agents and CI, and by the hook for pushes | [Check everything](#check-everything) |
 | `scripts/check` | executable wrapper that runs `scripts/check.py` | |
 | `scripts/check_commit.py` | texts, messages and secrets, for the commit hooks | |
 | `scripts/private_text.py` | text from private lists, for the commit hooks | [Private text](#private-text) |
@@ -105,13 +105,31 @@ Sync failure stops immediately; other independent checks continue and are summar
 Coverage reporting is skipped after failed tests.
 
 Each step prints `==> <label>: <command>` before it runs; the labels are `sync`, `lint`,
-`format`, `typos`, `ty`, `mypy`, `tests` and `coverage`. The last line is `All checks passed.`
-or `Failed steps: <labels>`, with the failed steps in run order. Exit codes are 0 for success,
-1 for failed checks and 2 for invalid command-line usage. uv may reject a stale lock before the
-script starts, using its own exit status. `--help` lists the accepted options. Ctrl-C stops
+`format`, `typos`, `ty`, `mypy`, `tests` and `coverage`. The last line on standard output is
+`All checks passed.` or `Failed steps: <labels>`, with the failed steps in run order. Exit codes are
+0 for success, 1 for failed checks and 2 for invalid command-line usage. uv may reject a stale lock
+before the script starts, using its own exit status. `--help` lists the accepted options. Ctrl-C stops
 the running step and every process of its process group before the check exits, within
 about 30 s; an interrupted check prints no summary line. Keep these lines, labels and exit
 codes stable: CI logs and tools that run `./scripts/check` rely on them.
+
+A check without an option always runs everything. After all steps have passed, it saves a fingerprint
+of what it has checked and the time in `full-check.json` in the common folder of Git, which all
+worktrees share; it keeps the last 20. The fingerprint covers every file that Git tracks or would add,
+the version of Python, the platform and the variables whose names begin with `DEVFLOW4QT_`; the other
+tools are named in `uv.lock`, one of those files. It does not depend on the commit, the branch, the
+index or the folder of the checkout. There is none with a symbolic link that leads out of the checkout
+or a repository inside of it. A failed check also takes the earlier passes of the same files off the
+record; an interrupted one saves and removes nothing. Nothing is saved when the files changed during
+the check: it compares their content, size and times of change before and after, so a file that comes
+and goes again between these two looks stays unseen.
+
+With `--unless-passed`, which only the hook for pushes uses, the check runs nothing and ends with 0
+when the same fingerprint has passed within the last 12 hours, and says so in one line. Otherwise it
+runs everything. The fingerprint does not see ignored files, other programs of the computer, such as
+compilers, or other variables, such as `PATH`: after such a change run the check without the option.
+When the record cannot be changed or a result is not saved, one line on standard error says why, and
+the exit status stays.
 
 Ruff formats the Python code blocks of Markdown files too (```` ```python ```` fences), so the
 check reports an unformatted block in `README.md` or another document; the Ruff hooks format
@@ -188,7 +206,8 @@ repository, skip `prek install` and rely on that repository's hooks. The hooks:
   formatting) rewrite the files they fix;
 - `typos` on staged text files only reports misspellings and never rewrites a file, so fix them
   yourself or add the word to the exceptions described in [Spell checking](#spell-checking);
-- the full check runs before a push. It checks the files of the working tree, so commit or stash
+- the full check runs before a push, unless it has just passed for the same files (see
+  [Check everything](#check-everything)). It checks the files of the working tree, so commit or stash
   other changes first.
 
 A secret that was committed or pushed counts as known to others: replace it first, then clean up.

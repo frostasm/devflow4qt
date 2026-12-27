@@ -224,6 +224,8 @@ def test_push(repository: Path) -> None:
     stage(repository, FULL_CHECK, "raise SystemExit(1)\n")
     git(repository, "commit", "-m", MESSAGE)
     assert "hook id: full-check" in refused(repository, "push", remote, "main")
-    stage(repository, FULL_CHECK, "raise SystemExit(0)\n")
+    # Passes only with the option, with which a check that has just passed counts.
+    stub = 'import sys\n\nraise SystemExit(sys.argv[1:] != ["--unless-passed"])\n'
+    stage(repository, FULL_CHECK, stub)
     git(repository, "commit", "-m", MESSAGE)
     assert "full check" in git(repository, "push", remote, "main")
