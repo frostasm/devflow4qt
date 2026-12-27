@@ -5,6 +5,7 @@ import runpy
 import signal
 import subprocess
 import sys
+from collections.abc import Callable
 from importlib.metadata import version
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import pytest
 from devflow4qt import cli
 from devflow4qt.cli import Handler, main
 from devflow4qt.output import Output, Status, Stopped, ToolError
+from tests.support import Result, end, write_project
 
 DISTRIBUTION = "devflow4qt"
 COMMAND = "devflow4qt"
@@ -65,6 +67,25 @@ def let_write(arguments, project, output):
 
 
 cli.COMMANDS = {"build": let_write, "run": let_write}
+raise SystemExit(cli.main(sys.argv[1:]))
+"""
+
+# The tool with a command that has a result, and other lines beside it.
+WITH_RESULT = """
+import os
+import sys
+
+from devflow4qt import cli
+
+
+def tell(arguments, project, output):
+    os.write(1, b"from a program\\n")
+    output.command("a command")
+    output.result("src/a.cpp")
+    return "done"
+
+
+cli.COMMANDS = {"format": tell}
 raise SystemExit(cli.main(sys.argv[1:]))
 """
 
@@ -201,6 +222,91 @@ def test_standard_output_is_kept_for_a_program(
         0,
         b"" if is_kept else written,
         notice + (written if is_kept else b"") + b"devflow4qt: done\n",
+    )
+
+
+@pytest.mark.parametrize("options", [[], ["--dry-run"]], ids=["real", "dry run"])
+def test_standard_output_has_only_the_result(
+    options: list[str], tmp_path: Path
+) -> None:
+    """In a dry run too, where another command prints its commands there."""
+    (tmp_path / "CMakeLists.txt").write_text("project(demo)\n", encoding="utf-8")
+    argv = ["format", *options, "--project", str(tmp_path)]
+    result = subprocess.run(
+        [sys.executable, "-c", WITH_RESULT, *argv],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (
+        0,
+        "src/a.cpp\n",
+        f"devflow4qt: notice: project: {tmp_path}\n"
+        "from a program\n"
+        "a command\n"
+        "devflow4qt: done\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("argv", "paths"),
+    [
+        ([], None),
+        (["--dry-run"], None),
+        (["--"], []),
+        (["--dry-run", "--"], []),
+        (["a.cpp"], ["a.cpp"]),
+        (["a.cpp", "--"], ["a.cpp"]),
+        (["a.cpp", "--dry-run", "b c.cpp"], ["a.cpp", "b c.cpp"]),
+        (
+            ["a.cpp", "--", "-b.cpp", "--", "--dry-run"],
+            ["a.cpp", "-b.cpp", "--", "--dry-run"],
+        ),
+        ([""], [""]),
+        (["--", ""], [""]),
+    ],
+)
+def test_the_paths_of_format(
+    argv: list[str],
+    paths: list[str] | None,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: Callable[..., Result],
+    tmp_path: Path,
+) -> None:
+    """Nothing behind `--` is an empty list, and not the whole project."""
+    seen = []
+
+    def look(arguments: argparse.Namespace, project: Path, output: Output) -> str:
+        seen.append(arguments.paths)
+        return "done"
+
+    write_project(tmp_path)
+    monkeypatch.setattr(cli, "COMMANDS", {"format": look})
+    assert end(tool("format", *argv, cwd=tmp_path)) == (0, "devflow4qt: done")
+    assert seen == [paths]
+
+
+@pytest.mark.parametrize(
+    ("argv", "problem"),
+    [
+        (["--dry"], "--dry (did you mean --dry-run?)"),
+        (["-a.cpp"], "-a.cpp (a PATH that begins with a dash stands behind --)"),
+        (["a.cpp", "-"], "- (a PATH that begins with a dash stands behind --)"),
+        (["-j", "2"], "-j (a PATH that begins with a dash stands behind --)"),
+    ],
+)
+def test_what_format_does_not_know_is_refused(
+    argv: list[str],
+    problem: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: Callable[..., Result],
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(cli, "COMMANDS", {"format": never})
+    assert end(tool("format", *argv, cwd=tmp_path)) == (
+        2,
+        f"devflow4qt: unrecognized arguments: {problem}; see devflow4qt format --help",
     )
 
 

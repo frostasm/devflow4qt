@@ -87,6 +87,17 @@ class Output:
         """Print a command line without a mark, so that it can be pasted."""
         write(sys.stdout if self.dry_run else sys.stderr, f"{line}\n")
 
+    def result(self, line: str) -> None:
+        """Print a line of the result to the standard output of the caller.
+
+        It is the one that `keep_output()` has kept before.
+        """
+        encoding = sys.stdout.encoding
+        with open(
+            _Kept.number, "w", encoding=encoding, errors=_KEEP_BYTES, closefd=False
+        ) as kept:
+            write(kept, f"{line}\n")
+
     def failure(self, line: str, text: str) -> None:
         """Show a question to a program that has failed.
 
@@ -197,7 +208,7 @@ class _Kept:
 
 
 def keep_output() -> None:
-    """Keep the standard output of the caller for a program that starts later.
+    """Keep the standard output of the caller for a later program, or for the result.
 
     That of the tool and of the programs that it starts leads to standard error from now
     on. The tool never gets it back, so nothing of the tool gets into the data of a user,
@@ -257,7 +268,7 @@ class _Fallback:
 def allow_fallback(*, allowed: bool) -> None:
     """Say whether standard output may tell that standard error cannot be written.
 
-    Not for a command that starts a program: its standard output is that of the program.
+    Not for a command that starts a program or has a result, to which it belongs.
     """
     _Fallback.is_allowed = allowed
 
@@ -336,7 +347,7 @@ def write(stream: TextIO, text: str | bytes) -> None:
                 _discard(stream)
                 return
             # A closed pipe, or a terminal that is gone: stop as after a signal.
-            _discard(sys.stdout, sys.stderr)
+            _discard(stream, sys.stdout, sys.stderr)
             raise Stopped(signal.SIGPIPE) from None
         _discard(stream)
         title = "standard output"

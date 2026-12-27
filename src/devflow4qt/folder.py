@@ -24,9 +24,9 @@ _CMAKE_FILES: Final = "CMakeFiles"
 # The folders of a build in which CMake makes builds of its own: those of FetchContent
 # and of try_compile.
 _OWN_BUILDS: Final = ("_deps", _CMAKE_FILES)
-_REPOSITORY: Final = ".git"  # a folder, or a file in a worktree and a submodule
+REPOSITORY: Final = ".git"  # a folder, or a file in a worktree and a submodule
 # The variables by which git tells its hooks another repository than that of a folder.
-_OF_A_HOOK: Final = (
+HOOK_VARIABLES: Final = (
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -304,7 +304,7 @@ def _holds_more_than_a_build(folder: Path) -> bool:
     for below, folders, files in folder.walk(on_error=_raise):
         way = below.relative_to(folder).parts
         is_own = bool(way) and way[0] in _OWN_BUILDS
-        if not is_own and (_REPOSITORY in (*folders, *files) or PRESETS in files):
+        if not is_own and (REPOSITORY in (*folders, *files) or PRESETS in files):
             return True
         if way and (RECORD in files or (CACHE in files and not is_own)):
             return True
@@ -316,10 +316,10 @@ def _may_hold_files_of_git(folder: Path) -> bool:
 
     Without a repository around the folder, there is nothing to ask.
     """
-    around = ((above / _REPOSITORY).exists() for above in (folder, *folder.parents))
+    around = ((above / REPOSITORY).exists() for above in (folder, *folder.parents))
     if not any(around):
         return False
-    question = Command(("git", "ls-files"), folder, dict.fromkeys(_OF_A_HOOK))
+    question = Command(("git", "ls-files"), folder, dict.fromkeys(HOOK_VARIABLES))
     try:
         answer = ask(question)
     except ToolError:

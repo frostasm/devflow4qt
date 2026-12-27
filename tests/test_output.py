@@ -95,7 +95,22 @@ signal.pthread_sigmask(signal.SIG_UNBLOCK, (signal.SIGALRM,))
 signal.setitimer(signal.ITIMER_REAL, 0.05)
 Output().last("x" * 10_000_000)
 """
-# A line for the script above: only the three standard streams can be open meanwhile.
+# Has a result and lines of the tool, and ends without writing out what still waits.
+WITH_RESULT = """
+import os
+
+from devflow4qt.output import Output, keep_output, open_streams
+
+open_streams()
+keep_output()
+output = Output(dry_run=DRY_RUN)
+output.last("told")
+output.command("line")
+output.result("a \\udcff \\xfc")
+output.result("b")
+os._exit(0)
+"""
+# A line for a script above: only the three standard streams can be open meanwhile.
 TOO_MANY_FILES = """
     import resource
     allowed, most = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -218,6 +233,10 @@ def test_an_alarm_of_the_caller_that_waits_is_not_taken(
         ("run",),
         ("run", "--dry-run"),
         ("--jobs=1", "run"),
+        ("format", "--typo"),
+        ("format",),
+        ("format", "--dry-run"),
+        ("--verbose", "format"),
     ],
     ids=[
         "wrong option",
@@ -225,12 +244,16 @@ def test_an_alarm_of_the_caller_that_waits_is_not_taken(
         "no project",
         "no project, dry",
         "option before",
+        "format, wrong option",
+        "format, no project",
+        "format, no project, dry",
+        "format, option before",
     ],
 )
 def test_a_run_says_nothing_into_standard_output_when_errors_cannot_be_written(
     arguments: tuple[str, ...], home: Path, tmp_path: Path
 ) -> None:
-    """Standard output is that of the program, from the first line of the tool on."""
+    """Standard output is that of the program or the result, from the first line on."""
     with Path("/dev/full").open("wb") as full:
         result = subprocess.run(
             [sys.executable, "-m", "devflow4qt", *arguments],
@@ -504,6 +527,57 @@ def test_errors_that_cannot_be_written_do_not_get_into_the_kept_output(
     )
     os.close(errors)
     assert (result.returncode, result.stdout) == (status, b"")
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(
+    ("encoding", "letter"), [("utf-8", b"\xc3\xbc"), ("ascii", b"\\xfc")]
+)
+def test_only_the_result_goes_to_the_kept_output(
+    dry_run: bool, encoding: str, letter: bytes
+) -> None:
+    """At once, and with the bytes of a path as they are."""
+    result = subprocess.run(
+        [sys.executable, "-c", WITH_RESULT.replace("DRY_RUN", str(dry_run))],
+        env={**os.environ, "PYTHONIOENCODING": encoding},
+        capture_output=True,
+        timeout=LIMIT_S,
+        check=True,
+    )
+    assert (result.stdout, result.stderr) == (
+        b"a \xff " + letter + b"\nb\n",
+        b"devflow4qt: told\nline\n",
+    )
+
+
+@pytest.mark.parametrize(
+    ("open_output", "status", "told"),
+    [
+        (
+            full_disk,
+            4,
+            "devflow4qt: cannot write to standard output: No space left on device; "
+            "make room, or lead it to another place\n",
+        ),
+        (unread_pipe, 3, ""),
+    ],
+    ids=["full", "gone"],
+)
+def test_a_result_that_cannot_be_written(
+    open_output: Callable[[], int], status: int, told: str
+) -> None:
+    """It ends the tool as any other line does, and without a traceback."""
+    kept = open_output()
+    result = subprocess.run(
+        [sys.executable, "-c", UNWRITABLE.replace("LINE", 'Output().result("a")')],
+        stdout=kept,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        timeout=LIMIT_S,
+        check=False,
+    )
+    os.close(kept)
+    assert (result.returncode, result.stderr) == (status, told)
 
 
 def test_too_many_open_files_to_keep_standard_output() -> None:

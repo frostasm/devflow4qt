@@ -4,10 +4,10 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 1. What everything else builds on
 
-- [ ] 1.1 The command in `cli.py` with its options, `--` with an empty list, no `--jobs`, its kept standard output and the help of `--dry-run`; `formatting.py` for an empty list. Scenario: Empty list
-- [ ] 1.2 `ask_bytes()`, the error for no answer, `Output.result()`
-- [ ] 1.3 `formatters.py`: the shared types, `at_once()` with a signal, a program that cannot start and one that gives no answer
-- [ ] 1.4 `programs.py`: the versions of the tool for clang-format and gersemi, and how gersemi starts; a fixture with both for the tests
+- [x] 1.1 The command in `cli.py` with its options, `--` with an empty list, no `--jobs`, its kept standard output and the help of `--dry-run`; `formatting.py` for an empty list. Scenario: Empty list
+- [x] 1.2 `ask_bytes()`, the error for no answer, `Output.result()`
+- [x] 1.3 `formatters.py`: the shared types, `at_once()` with a signal, a program that cannot start and one that gives no answer
+- [x] 1.4 `programs.py`: the versions of the tool for clang-format and gersemi, and how gersemi starts; a fixture with both for the tests
 
 ## 2. The parts, independent of each other: each has files of its own
 

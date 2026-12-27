@@ -21,13 +21,21 @@ from typing import Any, Final, override
 from devflow4qt.output import COMMAND, Output, Status, ToolError, shown, unreadable
 from devflow4qt.process import Command, ask, run
 
+CLANG_FORMAT: Final = "clang-format"
+GERSEMI: Final = "gersemi"
+
 # Where the package of a program has it, below the folder of its installation. The last
 # place is that of the version of the tool. Older packages of Ninja have a script of
-# Python there, so their place stands first.
+# Python there, so their place stands first. gersemi has no program file: its script in
+# `bin` does not find its packages. Its place is that of the module which Python runs.
 _PLACES: Final = {
     "cmake": ("cmake/data/bin/cmake",),
     "ninja": ("ninja/data/bin/ninja", "bin/ninja"),
+    CLANG_FORMAT: ("clang_format/data/bin/clang-format",),
+    GERSEMI: ("gersemi/__main__.py",),
 }
+# The packages that a program needs beside its own. Each has a version too.
+_NEEDS: Final = {GERSEMI: ("pyyaml",)}  # to read its settings
 _LOCK_FILE: Final = "uv.lock"  # also the origin of a version that it fixes
 _PYPROJECT: Final = "pyproject.toml"
 _GROUP: Final = "dev"
@@ -44,7 +52,9 @@ class Program:
     Attributes:
         name: Its name, which is that of its package.
         version: Its version; empty when a dry run cannot know it.
-        path: The program itself, which a dry run may not have installed.
+        path: The program itself, which a dry run may not have installed. For gersemi
+            the module `gersemi/__main__.py`, which cannot be started alone; see
+            `gersemi_command()`.
         origin: Who has named the version: `devflow4qt` or `uv.lock`.
     """
 
@@ -127,6 +137,25 @@ def find_programs(
     return programs
 
 
+def gersemi_command(
+    program: Program, arguments: Sequence[str], folder: Path
+) -> Command:
+    """Return the command that starts gersemi with the Python of the tool.
+
+    Args:
+        program: That of `find_programs()`.
+        arguments: Those of gersemi. It gets `--no-cache` besides, because it would take a
+            file with the same size and time of change for the same file.
+        folder: Where it starts. No file in it, such as a `yaml.py`, is taken for a module
+            of Python.
+    """
+    return Command(
+        (sys.executable, "-P", "-m", GERSEMI, "--no-cache", *arguments),
+        folder,
+        {"PYTHONPATH": (str(program.path.parents[1]),)},
+    )
+
+
 def _described(program: Program) -> str:
     title = " ".join(filter(None, (program.name, program.version)))
     place = f" at {shown(program.path)}"
@@ -136,13 +165,18 @@ def _described(program: Program) -> str:
 
 
 def _program_of_the_tool(name: str, project: Path, output: Output) -> Program:
-    versions = resources.files("devflow4qt").joinpath("data", "programs.json")
-    version = json.loads(versions.read_text(encoding="utf-8"))[name]
-    requirements = [f"{name}=={version}"]
+    data = resources.files("devflow4qt").joinpath("data", "programs.json")
+    versions = json.loads(data.read_text(encoding="utf-8"))
+    packages = (name, *_NEEDS.get(name, ()))
     program = _provide(
-        name, version, requirements, origin=COMMAND, project=project, output=output
+        name,
+        versions[name],
+        [f"{package}=={versions[package]}" for package in packages],
+        origin=COMMAND,
+        project=project,
+        output=output,
     )
-    assert program is not None  # noqa: S101 - its one line has no marker
+    assert program is not None  # noqa: S101 - its lines have no marker
     return program
 
 
@@ -173,7 +207,7 @@ def _provide(
 
     Args:
         name: The program.
-        version: The version of the only requirement; empty when uv has to choose.
+        version: The version of the program; empty when uv has to choose.
         requirements: What uv is asked to install.
         origin: Who has named the requirements.
         project: The folder of the project.
@@ -182,7 +216,10 @@ def _provide(
     Returns:
         The program, or None when no requirement is for this computer.
     """
-    folder = data_folder() / "programs" / f"{name}-{version or _digest(requirements)}"
+    # The version of a program does not tell those of the packages that it needs.
+    is_alone = version and len(requirements) == 1
+    choice = version if is_alone else _digest(requirements)
+    folder = data_folder() / "programs" / f"{name}-{choice}"
     try:
         there = folder.exists()
     except OSError as error:
@@ -310,8 +347,11 @@ def _digest(requirements: Sequence[str]) -> str:
 
 def _installed_version(folder: Path, name: str) -> str | None:
     """Return the version of the package in a folder; None when it is not there."""
-    for found in folder.glob(f"{name}-*.dist-info"):
-        return found.name.removeprefix(f"{name}-").removesuffix(".dist-info")
+    for found in folder.glob("*.dist-info"):
+        # The package can be spelled in another way, such as `clang_format`.
+        package, _, version = found.name.removesuffix(".dist-info").rpartition("-")
+        if _normalized(package) == name:
+            return version
     return None
 
 

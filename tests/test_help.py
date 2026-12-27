@@ -27,6 +27,16 @@ from tests.support import (
 type Tool = Callable[..., Result]
 
 HELPED = [(), *((name,) for name in COMMANDS)]
+# With this mark for the command whose examples cannot work yet.
+WITH_EXAMPLES = [
+    pytest.param(
+        command,
+        marks=pytest.mark.xfail(reason="format does nothing yet")
+        if command == ("format",)
+        else (),
+    )
+    for command in HELPED
+]
 
 
 def examples(text: str) -> list[str]:
@@ -128,6 +138,13 @@ def test_the_allowed_values(
     assert allowed in said[argument]
 
 
+def test_what_differs_in_the_options_of_format(tool: Tool, tmp_path: Path) -> None:
+    said = descriptions(tool("format", "--help", cwd=tmp_path).out)
+    assert "paths of the files that a real run would replace" in said["--dry-run"]
+    assert {"-h", "--project", "--dry-run", "--verbose"} <= said.keys()
+    assert said.keys().isdisjoint({"-j", "--jobs"})
+
+
 @pytest.mark.parametrize("command", HELPED)
 def test_every_help_has_the_statuses_and_an_example(
     command: tuple[str, ...], tool: Tool, tmp_path: Path
@@ -179,7 +196,7 @@ def paste(line: str, project: Path, programs_home: Path) -> int:
     ).returncode
 
 
-@pytest.mark.parametrize("command", HELPED)
+@pytest.mark.parametrize("command", WITH_EXAMPLES)
 def test_the_examples_work_when_pasted(
     command: tuple[str, ...],
     tool: Tool,

@@ -336,6 +336,27 @@ def git(folder: Path, *arguments: str) -> None:
     )
 
 
+def git_project(folder: Path, files: Mapping[str, str] = {}, body: str = "") -> Path:
+    """Write a project of CMake in a git repository, all of it in the first commit.
+
+    It needs no settings of the user and takes none, as `git()` does, which changes the
+    repository further.
+
+    Args:
+        folder: The folder of the project, which is the root of the repository.
+        files: As for `write_project()`.
+        body: As for `write_project()`.
+
+    Returns:
+        The folder of the project.
+    """
+    write_project(folder, body, files=files)
+    git(folder, "init", "--quiet")
+    git(folder, "add", "--all")
+    git(folder, "commit", "--quiet", "--message", "first")
+    return folder
+
+
 def contents(folder: Path) -> dict[str, bytes]:
     """Return every file and folder below a folder, each file with its content."""
     return {

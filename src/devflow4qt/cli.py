@@ -12,7 +12,7 @@ from importlib.metadata import metadata, version
 from pathlib import Path
 from typing import Any, Final, NamedTuple, NoReturn, Self, cast, override
 
-from devflow4qt import build, running, testing
+from devflow4qt import build, formatting, running, testing
 from devflow4qt.output import (
     COMMAND,
     Output,
@@ -75,6 +75,7 @@ COMMANDS: Mapping[str, Handler] = {
     "build": build.build,
     "test": testing.test,
     "run": running.run,
+    "format": formatting.format_sources,
 }
 
 
@@ -88,6 +89,11 @@ class Own(NamedTuple):
     has_names: bool = False  # whether it takes any words, such as names of tests
     # Whether it takes one NAME, and gives what stands behind `--` to a program.
     starts_program: bool = False
+    # Whether it takes any paths. An empty list behind `--` differs from none at all.
+    has_paths: bool = False
+    has_jobs: bool = True  # whether it takes `--jobs`
+    # Whether standard output is its result, so that no line of the tool may get there.
+    has_result: bool = False
 
 
 OWN: Mapping[str, Own] = {
@@ -105,6 +111,15 @@ OWN: Mapping[str, Own] = {
         running.DESCRIPTION,
         running.EXAMPLES,
         starts_program=True,
+    ),
+    "format": Own(
+        formatting.SUMMARY,
+        formatting.add_arguments,
+        formatting.DESCRIPTION,
+        formatting.EXAMPLES,
+        has_paths=True,
+        has_jobs=False,
+        has_result=True,
     ),
 }
 
@@ -138,6 +153,8 @@ class Parser(argparse.ArgumentParser):
         self.commands: dict[str, Parser] = {}
         self.has_names = False
         self.starts_program = False
+        self.has_paths = False
+        self.has_result = False
 
     @override
     def error(self, message: str) -> NoReturn:
@@ -190,8 +207,9 @@ class Parser(argparse.ArgumentParser):
             line = suggest(Arguments.of(given), dry_run=dry_run)
             example = f", as in {line}" if line.isprintable() else ""
             hints.append(f"arguments of the program stand after --{example}")
-        elif self.has_names and not similar:
-            hints.append("a NAME that begins with a dash stands behind --")
+        elif (self.has_names or self.has_paths) and not similar:
+            word = "NAME" if self.has_names else "PATH"
+            hints.append(f"a {word} that begins with a dash stands behind --")
         hint = f" ({' '.join(hints)})" if hints else ""
         self.error(f"unrecognized arguments: {shown(' '.join(unknown))}{hint}")
 
@@ -222,26 +240,38 @@ def _job_count(text: str) -> int:
     raise argparse.ArgumentTypeError(f"N has to be a number of 1 or more, not {text!r}")
 
 
-def add_common(parser: argparse.ArgumentParser) -> None:
-    """Add the options that the commands share."""
+def add_common(
+    parser: argparse.ArgumentParser, *, has_jobs: bool = True, has_result: bool = False
+) -> None:
+    """Add the options that the commands share.
+
+    Args:
+        parser: That of a command.
+        has_jobs: As in `Own`.
+        has_result: As in `Own`.
+    """
     parser.add_argument(
         "--project",
         metavar="FOLDER",
         type=folder_argument,
         help="folder of the project (default: searched from the current folder up)",
     )
-    parser.add_argument(
-        "-j",
-        "--jobs",
-        metavar="N",
-        type=_job_count,
-        help="run at most N jobs at the same time, N of 1 or more "
-        "(default: as CMake and CTest decide)",
-    )
+    if has_jobs:
+        parser.add_argument(
+            "-j",
+            "--jobs",
+            metavar="N",
+            type=_job_count,
+            help="run at most N jobs at the same time, N of 1 or more "
+            "(default: as CMake and CTest decide)",
+        )
+    printed = "commands of a real run"
+    if has_result:
+        printed = "paths of the files that a real run would replace"
     parser.add_argument(
         _DRY_RUN,
         action="store_true",
-        help="print the commands of a real run to standard output, and change nothing "
+        help=f"print the {printed} to standard output, and change nothing "
         "(default: off)",
     )
     parser.add_argument(
@@ -288,7 +318,11 @@ def build_parser() -> Parser:
             own.add_arguments(chosen)
             chosen.has_names = own.has_names
             chosen.starts_program = own.starts_program
-        add_common(chosen)
+            chosen.has_paths = own.has_paths
+            chosen.has_result = own.has_result
+            add_common(chosen, has_jobs=own.has_jobs, has_result=own.has_result)
+        else:
+            add_common(chosen)
         chosen.set_defaults(parser=chosen)
         parser.commands[name] = chosen
     return parser
@@ -322,7 +356,9 @@ def _run(argv: Sequence[str]) -> Status:
     named = next(
         (parser.commands[word] for word in argv if word in parser.commands), None
     )
-    allow_fallback(allowed=named is None or not named.starts_program)
+    allow_fallback(
+        allowed=named is None or not (named.starts_program or named.has_result)
+    )
     parser.refuse_early_option(argv)
     argv, behind = _divided(argv, parser)
     arguments, unknown = parser.parse_known_args(
@@ -332,10 +368,16 @@ def _run(argv: Sequence[str]) -> Status:
         # argparse knows only the first group of names, and calls the others unknown.
         words = [*arguments.names, *unknown]
         unknown = [word for word in words if word.startswith("-")]
-        arguments.names = [*words, *behind]
+        arguments.names = [*words, *(behind or ())]
+    elif arguments.parser.has_paths:
+        words = [*arguments.paths, *unknown]
+        unknown = [word for word in words if word.startswith("-")]
+        # `--` with nothing behind it is an empty list, as `xargs` can give it.
+        has_list = bool(words) or behind is not None
+        arguments.paths = [*words, *(behind or ())] if has_list else None
     elif arguments.parser.starts_program:
         arguments.names, unknown = _name_and_rest(arguments, unknown)
-        arguments.behind = [*unknown, *behind]
+        arguments.behind = [*unknown, *(behind or ())]
     if unknown:
         arguments.parser.refuse(unknown, arguments)
     if arguments.command is None:
@@ -347,7 +389,8 @@ def _run(argv: Sequence[str]) -> Status:
         starts_program=arguments.parser.starts_program,
     )
     try:
-        if output.starts_program and not output.dry_run:
+        is_for_program = output.starts_program and not output.dry_run
+        if is_for_program or arguments.parser.has_result:
             keep_output()
         last = _start(COMMANDS[arguments.command], arguments, output)
         status = Status.DONE
@@ -360,7 +403,7 @@ def _run(argv: Sequence[str]) -> Status:
 
 def _divided(
     argv: Sequence[str], parser: Parser
-) -> tuple[Sequence[str], Sequence[str]]:
+) -> tuple[Sequence[str], Sequence[str] | None]:
     """Take what stands behind the first `--` away from argparse.
 
     It treats `--` differently in different places and versions of Python.
@@ -370,13 +413,15 @@ def _divided(
         parser: The parser of the tool.
 
     Returns:
-        What argparse gets, and the names or the arguments of a program; all arguments
-        and none for a command that has neither.
+        What argparse gets, and the names, the paths or the arguments of a program;
+        all arguments and None without `--`, and for a command that has none of these.
     """
     command = parser.commands.get(argv[0]) if argv else None
-    is_divided = command and (command.has_names or command.starts_program)
+    is_divided = command and (
+        command.has_names or command.starts_program or command.has_paths
+    )
     if not is_divided or "--" not in argv:
-        return argv, ()
+        return argv, None
     place = argv.index("--")
     return argv[:place], argv[place + 1 :]
 

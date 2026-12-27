@@ -60,10 +60,11 @@ def details(text: str) -> list[str]:
 
 
 def of_the_tool(programs: Mapping[str, Program]) -> list[str]:
-    """Return the details of the programs when the project names no version."""
+    """Return the details of the programs of a build of the tool's own versions."""
     return [
-        f"{name} {program.version} at {program.path} (the version of devflow4qt)"
-        for name, program in programs.items()
+        f"{name} {programs[name].version} at {programs[name].path} "
+        "(the version of devflow4qt)"
+        for name in ("cmake", "ninja")
     ]
 
 

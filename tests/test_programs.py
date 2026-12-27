@@ -16,12 +16,24 @@ from typing import Final
 import pytest
 
 from devflow4qt.output import Output, Status, ToolError
-from devflow4qt.programs import Program, data_folder, find_programs
+from devflow4qt.process import ask
+from devflow4qt.programs import (
+    CLANG_FORMAT,
+    GERSEMI,
+    Program,
+    data_folder,
+    find_programs,
+    gersemi_command,
+)
 from tests.support import contents, lock, not_as_root, write_pyproject
 
 UV_ADDRESS: Final = "https://docs.astral.sh/uv/getting-started/installation/"
 CMAKE_PLACE: Final = "cmake/data/bin/cmake"
 NINJA_PLACE: Final = "bin/ninja"
+CLANG_FORMAT_PLACE: Final = "clang_format/data/bin/clang-format"
+GERSEMI_PLACE: Final = "gersemi/__main__.py"
+# What uv is asked for; the parser for YAML is not in the wheel of gersemi.
+GERSEMI_REQUIREMENTS: Final = ("gersemi==0.30.0", "pyyaml==6.0.5")
 # The first line of `--version`; the Ninja of the package has a longer one.
 VERSION_LINES: Final = {"cmake": "cmake version {}", "ninja": "{}.git"}
 
@@ -70,14 +82,18 @@ def assert_runs(program: Program) -> None:
 
 
 def install_line(data: Path, name: str, requirement: str, uv: str) -> str:
-    """Return the line of the design for one program of a version."""
+    """Return the line of the design for one program of a version.
+
+    Several requirements stand in one text, with a space between them.
+    """
+    requirements = " ".join(map(shlex.quote, requirement.split()))
     final = data / "programs" / name
     temporary = f"{final}.{os.getpid()}.tmp"
     quoted = shlex.quote(str(data))
     return (
         f"mkdir -p {quoted} && {shlex.quote(uv)} pip install --directory {quoted} "
         f"--python {shlex.quote(sys.executable)} --only-binary :all: --link-mode copy "
-        f"--target {shlex.quote(temporary)} {shlex.quote(requirement)} "
+        f"--target {shlex.quote(temporary)} {requirements} "
         f"&& mv -T {shlex.quote(temporary)} {shlex.quote(str(final))}"
     )
 
@@ -174,6 +190,100 @@ def test_install(
     assert contents(project) == {}
 
 
+def test_install_the_formatters(
+    data: Path, project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The folder of gersemi does not have its version alone: more is in it."""
+    programs = find_programs((CLANG_FORMAT, GERSEMI), project, Output())
+    folders = sorted(path.name for path in (data / "programs").iterdir())
+    assert folders[0] == "clang-format-23.1.8"
+    assert re.fullmatch(r"gersemi-[0-9a-f]{16}", folders[1])
+    assert len(folders) == 2
+    clang_format, gersemi = (data / "programs" / name for name in folders)
+    assert programs == {
+        "clang-format": Program(
+            "clang-format", "23.1.8", clang_format / CLANG_FORMAT_PLACE, "devflow4qt"
+        ),
+        "gersemi": Program("gersemi", "0.30.0", gersemi / GERSEMI_PLACE, "devflow4qt"),
+    }
+    assert capsys.readouterr().err.splitlines() == [
+        install_line(data, folders[0], "clang-format==23.1.8", uv_path()),
+        install_line(data, folders[1], " ".join(GERSEMI_REQUIREMENTS), uv_path()),
+    ]
+    assert "clang-format version 23.1.8" in version_line(programs[CLANG_FORMAT].path)
+    answer = ask(gersemi_command(programs[GERSEMI], ("--version",), project))
+    assert answer.stdout.startswith("gersemi 0.30.0\n")
+    assert contents(project) == {}
+
+
+@pytest.mark.usefixtures("installed")
+def test_a_second_call_for_the_formatters_starts_nothing(
+    programs: Mapping[str, Program],
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hide_uv(tmp_path, monkeypatch)
+    found = find_programs((CLANG_FORMAT, GERSEMI), project, Output(verbose=True))
+    assert found == {name: programs[name] for name in (CLANG_FORMAT, GERSEMI)}
+    assert capsys.readouterr().err == (
+        "devflow4qt: detail: clang-format 23.1.8 at "
+        f"{found[CLANG_FORMAT].path} (the version of devflow4qt)\n"
+        "devflow4qt: detail: gersemi 0.30.0 at "
+        f"{found[GERSEMI].path} (the version of devflow4qt)\n"
+    )
+
+
+@pytest.mark.parametrize("changed", ["Python", "computer"])
+def test_gersemi_belongs_to_a_python_and_a_computer(
+    changed: str, data: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A part of it is compiled for one minor version of Python."""
+
+    def folders() -> list[str]:
+        names = (CLANG_FORMAT, GERSEMI)
+        found = find_programs(names, project, Output(dry_run=True))
+        return [
+            str(found[name].path.relative_to(data / "programs")).partition("/")[0]
+            for name in names
+        ]
+
+    clang_format, gersemi = folders()
+    if changed == "Python":
+        monkeypatch.setattr(platform, "python_version", lambda: "3.99.0")
+    else:
+        monkeypatch.setattr(sysconfig, "get_platform", lambda: "linux-aarch64")
+    assert folders()[0] == clang_format
+    assert folders()[1] != gersemi
+
+
+@pytest.mark.usefixtures("home")  # gersemi makes a folder for its cache there
+def test_the_start_of_gersemi(
+    programs: Mapping[str, Program], project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No file of the project and no package of the user takes the place of its own."""
+    for folder in (project, project / "of the user"):
+        folder.mkdir(exist_ok=True)
+        (folder / "yaml.py").write_text("raise SystemExit(9)\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(project / "of the user"))
+    (project / ".gersemirc").write_text("indent: 2\n", encoding="utf-8")
+    (project / "a.cmake").write_text("if(A)\n  set(B 1)\nendif()\n", encoding="utf-8")
+    command = gersemi_command(programs[GERSEMI], ("--check", "a.cmake"), project)
+    place = programs[GERSEMI].path.parent.parent
+    assert command.text() == (
+        f"env PYTHONPATH={shlex.quote(str(place))} {shlex.quote(sys.executable)} "
+        "-P -m gersemi --no-cache --check a.cmake"
+    )
+    answer = ask(command)
+    assert (answer.returncode, answer.stdout, answer.stderr) == (0, "", "")
+    # What a user pastes does the same.
+    pasted = subprocess.run(
+        ["sh", "-c", command.text()], cwd=project, capture_output=True, check=False
+    )
+    assert (pasted.returncode, pasted.stdout, pasted.stderr) == (0, b"", b"")
+
+
 def test_a_second_call_starts_nothing(
     installed: Mapping[str, Program],
     project: Path,
@@ -187,11 +297,14 @@ def test_a_second_call_starts_nothing(
 
 
 def test_left_overs(data: Path, project: Path) -> None:
-    old = [f"{name}.tmp" for name in ("cmake-4.4.5.1", "ninja-fedcba9876543210.22")]
+    old = [
+        *("cmake-4.4.5.1.tmp", "ninja-fedcba9876543210.22.tmp"),
+        *("clang-format-23.1.8.1.tmp", "gersemi-0123456789abcdef.1.tmp"),
+    ]
     new = "cmake-4.4.5.2.tmp"
     # Nothing that has another name is from an installation, however old it is.
     of_others = [
-        *("cmake-.1.tmp", "cmake-4.4.5.old.tmp", "clang-format-1.1.tmp"),
+        *("cmake-.1.tmp", "cmake-4.4.5.old.tmp", "clang-tidy-1.1.tmp"),
         *("my-cmake-4.4.5.1.tmp", "ninja-1.13.0.1.tmp.tmp", "work.tmp"),
         *("cmake-backup.2026.tmp", "ninja-fedcba987654321.22.tmp"),
     ]
@@ -256,15 +369,31 @@ def test_a_link_to_nothing_in_the_place_of_the_folder(
     )
 
 
+@pytest.mark.parametrize(
+    ("name", "place", "package"),
+    [
+        ("ninja", NINJA_PLACE, "ninja==1.13.0"),
+        # Its folder is named by its package, as `clang_format-23.1.8.dist-info`.
+        (CLANG_FORMAT, CLANG_FORMAT_PLACE, "clang-format==23.1.8"),
+        (GERSEMI, GERSEMI_PLACE, " ".join(GERSEMI_REQUIREMENTS)),
+    ],
+)
 def test_a_package_without_the_program(
-    data: Path, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    *,
+    name: str,
+    place: str,
+    package: str,
+    data: Path,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    uv_that_then(tmp_path, monkeypatch, 'rm "$target/bin/ninja"')
+    uv_that_then(tmp_path, monkeypatch, f'rm "$target/{place}"')
     with pytest.raises(ToolError) as error:
-        find_programs(("ninja",), project, Output())
+        find_programs((name,), project, Output())
     assert error.value.status == Status.FAILED
     assert str(error.value) == (
-        "the package ninja==1.13.0 has no program ninja at the known places; "
+        f"the package {package} has no program {name} at the known places; "
         "report this to devflow4qt"
     )
     assert list((data / "programs").iterdir()) == []
@@ -389,6 +518,29 @@ def test_a_dry_run_installs_nothing(
     out = (
         f"{install_line(data, 'cmake-4.4.5', 'cmake==4.4.5', uv_path())}\n"
         f"{install_line(data, 'ninja-1.13.0', 'ninja==1.13.0', uv_path())}\n"
+    )
+    assert capsys.readouterr() == (out, "")
+    assert not data.parent.exists()
+
+
+def test_a_dry_run_names_the_formatters(
+    data: Path, project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    names = (CLANG_FORMAT, GERSEMI)
+    programs = find_programs(names, project, Output(dry_run=True))
+    folder = programs[GERSEMI].path.parents[1]
+    assert programs == {
+        "clang-format": Program(
+            "clang-format",
+            "23.1.8",
+            data / "programs/clang-format-23.1.8" / CLANG_FORMAT_PLACE,
+            "devflow4qt",
+        ),
+        "gersemi": Program("gersemi", "0.30.0", folder / GERSEMI_PLACE, "devflow4qt"),
+    }
+    out = (
+        f"{install_line(data, 'clang-format-23.1.8', 'clang-format==23.1.8', uv_path())}\n"
+        f"{install_line(data, folder.name, ' '.join(GERSEMI_REQUIREMENTS), uv_path())}\n"
     )
     assert capsys.readouterr() == (out, "")
     assert not data.parent.exists()

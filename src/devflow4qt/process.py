@@ -38,6 +38,10 @@ _KEEPER: Final = Path(__file__).with_name("keeper.py")
 _IGNORED_BY_PYTHON: Final = (signal.SIGPIPE, signal.SIGXFSZ)
 
 
+class NoAnswerError(ToolError):
+    """A program has given no answer in time."""
+
+
 @dataclass(frozen=True)
 class Variable:
     """Stands for the value of a variable of the caller, which is empty without it."""
@@ -505,11 +509,30 @@ def ask(
         helps: What the message says that helps when it takes too long.
 
     Raises:
+        NoAnswerError: The program takes too long.
         Stopped: A signal has asked the tool to stop.
-        ToolError: The program cannot start or takes too long.
+        ToolError: The program cannot start.
     """
-    if lock is not None:
-        return _ask_below_keeper(command, limit, lock, helps)
+    if lock is None:
+        answer = ask_bytes(command, limit=limit, helps=helps)
+    else:
+        answer = _ask_below_keeper(command, limit, lock, helps)
+    # Read as `subprocess` does it for a text.
+    texts = [
+        TextIOWrapper(BytesIO(output), "utf-8", errors="replace").read()
+        for output in (answer.stdout, answer.stderr)
+    ]
+    return subprocess.CompletedProcess(answer.args, answer.returncode, *texts)
+
+
+def ask_bytes(
+    command: Command, *, limit: float = QUESTION_LIMIT, helps: str = "try it again"
+) -> subprocess.CompletedProcess[bytes]:
+    """Do what `ask()` does without a lock, and leave the answer as it is.
+
+    Nothing is decoded, and the ends of the lines stay. The arguments and the errors are
+    those of `ask()`. Several threads can ask at the same time.
+    """
     _request.check()
     try:
         program = subprocess.Popen(
@@ -519,8 +542,6 @@ def ask(
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            encoding="utf-8",
-            errors="replace",
             start_new_session=True,
         )
     except OSError as error:
@@ -538,8 +559,8 @@ def ask(
 
 def _ask_below_keeper(
     command: Command, limit: float, lock: int, helps: str
-) -> subprocess.CompletedProcess[str]:
-    """Do what `ask()` does with a lock."""
+) -> subprocess.CompletedProcess[bytes]:
+    """Do what `ask()` does with a lock, and leave the answer as it is."""
     deadline = time.monotonic() + limit
     answer = (bytearray(), bytearray())
     with _below_keeper(command, GRACE, lock, count=2) as (keeper, looks):
@@ -550,17 +571,12 @@ def _ask_below_keeper(
             if time.monotonic() >= deadline:
                 raise _no_answer(command, limit, helps)
     status = shell_status(keeper.returncode)
-    # Read as `subprocess` does it without a lock.
-    texts = [
-        TextIOWrapper(BytesIO(text), "utf-8", errors="replace").read()
-        for text in answer
-    ]
-    return subprocess.CompletedProcess(command.args, status, *texts)
+    return subprocess.CompletedProcess(command.args, status, *map(bytes, answer))
 
 
 def _answer_of(
-    program: subprocess.Popen[str], command: Command, limit: float, helps: str
-) -> tuple[str, str]:
+    program: subprocess.Popen[bytes], command: Command, limit: float, helps: str
+) -> tuple[bytes, bytes]:
     """Wait for the end of a question, and return its output and its errors."""
     deadline = time.monotonic() + limit
     while True:
@@ -572,10 +588,10 @@ def _answer_of(
                 raise _no_answer(command, limit, helps) from None
 
 
-def _no_answer(command: Command, limit: float, helps: str) -> ToolError:
+def _no_answer(command: Command, limit: float, helps: str) -> NoAnswerError:
     """Return the end of a tool that has waited long enough for a question."""
     name = Path(command.args[0]).name
-    return ToolError(f"{name} gave no answer within {limit:g} seconds; {helps}")
+    return NoAnswerError(f"{name} gave no answer within {limit:g} seconds; {helps}")
 
 
 def _cannot_start(command: Command, error: OSError) -> ToolError:
