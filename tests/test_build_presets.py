@@ -8,8 +8,8 @@ from typing import Final
 import pytest
 
 from devflow4qt.cmake import read_cache
-from devflow4qt.folder import Record, read_record
 from devflow4qt.programs import Program
+from devflow4qt.record import Record, read_record
 from tests.support import (
     BROKEN,
     STEP,

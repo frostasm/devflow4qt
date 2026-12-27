@@ -12,14 +12,15 @@ from typing import Final
 
 import pytest
 
-from devflow4qt.build import suggest
 from devflow4qt.cli import build_parser
 from devflow4qt.cmake import read_cache
-from devflow4qt.folder import RECORD, Record, locked, read_record
+from devflow4qt.folder import locked
 from devflow4qt.output import Output
 from devflow4qt.process import Command, run
 from devflow4qt.programs import Program
 from devflow4qt.qt import Qt
+from devflow4qt.record import RECORD, Record, read_record
+from devflow4qt.suggest import suggest
 from tests.support import (
     BROKEN,
     BUILT,

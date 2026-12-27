@@ -17,21 +17,16 @@ import pytest
 
 from devflow4qt.cmake import read_cache
 from devflow4qt.folder import (
-    RECORD,
-    Content,
     Owner,
-    Record,
     check_place,
-    find_content,
     find_owner,
     is_disposable,
-    kept_cache,
     locked,
-    read_record,
-    write_record,
 )
+from devflow4qt.found import Content, find_content
 from devflow4qt.output import Output, Status, Stopped, ToolError
 from devflow4qt.qt import Qt
+from devflow4qt.record import RECORD, Record, kept_cache, read_record, write_record
 from tests.support import not_as_root
 
 CACHE = "CMakeCache.txt"

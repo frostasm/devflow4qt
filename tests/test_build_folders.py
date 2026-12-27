@@ -14,8 +14,8 @@ from typing import Final
 import pytest
 
 from devflow4qt.cmake import CACHE, read_cache
-from devflow4qt.folder import RECORD, Record, read_record
 from devflow4qt.programs import Program
+from devflow4qt.record import RECORD, Record, read_record
 from tests.processes import LIMIT_S, requests_heard, wait_until
 from tests.support import (
     BROKEN,

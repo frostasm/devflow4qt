@@ -10,17 +10,25 @@ The design asks CMake and reads its files. It repeats no logic of CMake, such as
 
 ## Modules
 
-| Module in `src/devflow4qt/` | What it does |
-|---|---|
-| `build.py` | the flow of the command, the settings of `dev`, `release` and `asan`, the messages |
-| `presets.py` | asks CMake for the presets of the project |
-| `cmake.py` | reads what CMake leaves in a folder: `CMakeCache.txt`, the file API and the log; it starts nothing |
-| `qt.py` | a Qt as a folder with a version, the comparison of two, the Qts in `~/Qt`, what names a Qt |
-| `qt_choice.py` | what names a Qt for a build, how it is handed over, and whether CMake has taken it |
-| `missing.py` | what the log and the cache of CMake prove to be missing: a compiler, or a Qt that fits |
-| `foretell.py` | what a dry run says in the place of a result, and what it cannot know |
-| `folder.py` | whom a build folder belongs to, its record `devflow4qt-info.txt`, the lock |
-| `data/ask.cmake`, `data/answer.py` | the question for a preset |
+| Module in `src/devflow4qt/` | What it does | What it knows nothing about |
+|---|---|---|
+| `build.py` | the options, the help and the flow of the command, its last lines | the options of CMake, the record |
+| `build_choice.py` | what is built: a preset, or `dev`, `release` or `asan` of the tool, and in which folder | what is in the folder, Qt |
+| `found.py` | what is in the build folder, which Qt it keeps, what a failed run leaves there, when it is accepted | how CMake is started |
+| `folder.py` | whom a build folder belongs to, where it may be, the lock | what is in it |
+| `record.py` | the record `devflow4qt-info.txt`, and a cache that is put back; both are written as a whole | what they mean for a run |
+| `defines.py` | the form of `-D NAME=VALUE`, and which one counts | what a variable means |
+| `cmake_commands.py` | the commands that configure and build, with their options and variables | what CMake answers |
+| `sanitizers.py` | how `asan` gets its checks, and which ones a target lacks | when a folder gets them |
+| `presets.py` | asks CMake for the presets of the project | what is built with them |
+| `cmake.py` | reads what CMake leaves in a folder: `CMakeCache.txt`, the file API and the log; it starts nothing | what it means for a run |
+| `qt.py` | a Qt as a folder with a version, the comparison of two, the Qts in `~/Qt`, what names a Qt | builds |
+| `qt_choice.py` | what names a Qt for a build, how it is handed over, whether CMake has taken it, the refusal | how a command to paste is made |
+| `qt_ways.py` | the ways to a build with another Qt, which the messages offer | whether a Qt is the right one |
+| `suggest.py` | a run as a line to paste, with some options changed, also one that removes the folder first | why it is offered |
+| `missing.py` | what the log and the cache of CMake prove to be missing: a compiler, or a Qt that fits | what helps, except for a compiler |
+| `foretell.py` | what a dry run says in the place of a result, and what it cannot know | the steps of a run |
+| `data/ask.cmake`, `data/answer.py` | the question for a preset | what the answer is for |
 
 ## The flow
 

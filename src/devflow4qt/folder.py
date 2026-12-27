@@ -1,27 +1,19 @@
-"""Whom a build folder belongs to, what is in it, its record, and its lock."""
+"""Whom a build folder belongs to, where it may be, and its lock."""
 
-import contextlib
 import errno
 import fcntl
 import os
-import re
-import secrets
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
 from typing import Final, NoReturn
 
-from devflow4qt.cmake import CACHE, HOME_VARIABLE, is_generated, read_cache
+from devflow4qt.cmake import CACHE, HOME_VARIABLE, read_cache
 from devflow4qt.output import Output, Status, ToolError, shown, unreadable
-from devflow4qt.qt import Qt, real_path
+from devflow4qt.qt import real_path
+from devflow4qt.record import RECORD, Record, is_leftover, read_record
 
-RECORD: Final = "devflow4qt-info.txt"
-# A new record takes the place of the old one when it is complete. Its name is that of
-# the record with random digits behind it; a killed run can leave such a file.
-_SUFFIX_BYTES: Final = 8
-_LEFTOVER: Final = re.compile(rf"{re.escape(RECORD)}\.[0-9a-f]{{{2 * _SUFFIX_BYTES}}}")
 PLACE_VARIABLE: Final = "CMAKE_CACHEFILE_DIR"  # where the cache was configured
 BUILDS: Final = "build"  # the folder of a project for its build folders
 # The folders below build/ that the tool keeps for itself (docs/project-interface.md).
@@ -38,23 +30,6 @@ _NO_LOCKS: Final = (
     errno.EINVAL,
 )
 
-# The names and words of the lines of a record.
-_PROJECT: Final = "project"
-_STATE: Final = "state"
-_QT: Final = "qt"
-_QT_VERSION: Final = "qt-version"
-_QT_PATH: Final = "qt-path"
-_DEFINE: Final = "define"
-_CACHE_TIME: Final = "cache-time"
-_ACCEPTED: Final = "accepted"
-_TRIED: Final = "tried"
-_NO_QT: Final = "none"
-
-# A value stays in its line: a line break and a backslash are written with a backslash.
-_ESCAPES: Final = str.maketrans({"\\": "\\\\", "\n": "\\n", "\r": "\\r"})
-_ESCAPE: Final = re.compile(r"\\(.)")
-_LINE_BREAKS: Final = {"n": "\n", "r": "\r"}
-
 
 class Owner(Enum):
     """Whom a build folder belongs to, as seen from a project."""
@@ -64,165 +39,6 @@ class Owner(Enum):
     MOVED = auto()  # made at another place, so CMake refuses it
     OTHER_PROJECT = auto()
     NOBODY = auto()
-
-
-@dataclass(frozen=True)
-class Record:
-    """What the tool has written down about a build folder.
-
-    Attributes:
-        project: The folder of the project.
-        accepted: Whether a run has accepted the folder; else a run has only tried.
-        qt: The Qt of an accepted folder; None for one that was built without Qt 6.
-        qt_path: `--qt-path` as it was written.
-        defines: The `-D` of the failed runs.
-        cache_time: `st_mtime_ns` of the `CMakeCache.txt` that a failed run of the tool
-            has left; 0 when unknown.
-    """
-
-    project: Path
-    accepted: bool
-    qt: Qt | None = None
-    qt_path: str = ""
-    defines: tuple[str, ...] = ()
-    cache_time: int = 0
-
-
-class Content(Enum):
-    """What is in a build folder that the tool may use.
-
-    `NEW` and `TRIED` are new folders: a record of failed runs counts for both.
-    `PLAIN_FAILED` is configured with the settings of a new folder that its cache lacks.
-    """
-
-    NEW = auto()  # no cache
-    ACCEPTED = auto()
-    ACCEPTED_WITHOUT_CACHE = auto()
-    TRIED = auto()  # the cache that a failed run of the tool has left
-    PLAIN = auto()  # plain CMake has made it
-    PLAIN_FAILED = auto()  # plain CMake has failed, or the tool was killed
-
-
-def find_content(
-    folder: Path, cache: Mapping[str, str], record: Record | None
-) -> Content:
-    """Tell what is in a build folder.
-
-    Args:
-        folder: The build folder.
-        cache: The values of its cache, as `read_cache` returns them.
-        record: Its record. It counts only when the cache names no other project.
-
-    Returns:
-        The first row of the table of the design that fits.
-
-    Raises:
-        ToolError: The folder cannot be read, or its cache has gone meanwhile.
-    """
-    home = cache.get(HOME_VARIABLE)
-    if record and home and real_path(home) != real_path(record.project):
-        record = None
-    if record and record.accepted:
-        return Content.ACCEPTED if cache else Content.ACCEPTED_WITHOUT_CACHE
-    if not cache:
-        return Content.NEW
-    if record and record.cache_time and record.cache_time == _cache_time(folder):
-        return Content.TRIED
-    return Content.PLAIN if is_generated(folder) else Content.PLAIN_FAILED
-
-
-def read_record(folder: Path) -> Record | None:
-    """Return the record of a build folder.
-
-    Args:
-        folder: The build folder.
-
-    Returns:
-        The record; None without one, and for one that names no project or no state.
-
-    Raises:
-        ToolError: The record cannot be read.
-    """
-    try:
-        data = (folder / RECORD).read_bytes()
-    except (FileNotFoundError, NotADirectoryError):
-        return None
-    except OSError as error:
-        raise unreadable(error) from error
-    values: dict[str, str] = {}
-    defines: list[str] = []
-    for line in data.decode(errors="surrogateescape").split("\n"):
-        name, separator, text = line.partition(": ")
-        if not separator:
-            continue
-        value = _ESCAPE.sub(lambda found: _LINE_BREAKS.get(found[1], found[1]), text)
-        if name == _DEFINE:
-            defines.append(value)
-        else:
-            values[name] = value
-    project, state = values.get(_PROJECT), values.get(_STATE)
-    if not project or state not in (_ACCEPTED, _TRIED):
-        return None
-    qt = values.get(_QT, _NO_QT)
-    time = values.get(_CACHE_TIME, "")
-    return Record(
-        project=Path(project),
-        accepted=state == _ACCEPTED,
-        qt=None if qt == _NO_QT else Qt(Path(qt), values.get(_QT_VERSION, "")),
-        qt_path=values.get(_QT_PATH, ""),
-        defines=tuple(defines),
-        cache_time=int(time) if time.isdecimal() else 0,
-    )
-
-
-def write_record(folder: Path, record: Record) -> None:
-    """Replace the record of a build folder as a whole.
-
-    Args:
-        folder: The build folder, which has to be there.
-        record: What to write; the folder of its Qt is written with links resolved.
-
-    Raises:
-        ToolError: The record cannot be written; the old one stays.
-    """
-    state = _ACCEPTED if record.accepted else _TRIED
-    lines = [(_PROJECT, str(record.project)), (_STATE, state)]
-    if record.accepted:
-        lines += _qt_lines(record.qt)
-    if record.qt_path:
-        lines.append((_QT_PATH, record.qt_path))
-    lines += [(_DEFINE, define) for define in record.defines]
-    if record.cache_time:
-        lines.append((_CACHE_TIME, str(record.cache_time)))
-    text = "".join(f"{name}: {value.translate(_ESCAPES)}\n" for name, value in lines)
-    _replace(folder / RECORD, text.encode(errors="surrogateescape"))
-
-
-@contextmanager
-def kept_cache(folder: Path) -> Generator[None]:
-    """Put the cache of a build folder back when what runs inside raises something.
-
-    One that was changed gets the content of before and a new time. So it is newer than
-    what CMake has generated from the other one, and the next build begins with
-    configuring, also without the tool.
-
-    Args:
-        folder: The build folder. When it has no cache, a new one is removed.
-
-    Raises:
-        ToolError: The cache cannot be read, or not be put back; then the new one stays.
-    """
-    cache = folder / CACHE
-    before = _content(cache)
-    try:
-        yield
-    except BaseException:
-        if _content(cache) != before:
-            if before is None:
-                _remove(cache)
-            else:
-                _replace(cache, before)
-        raise
 
 
 def check_place(folder: Path, project: Path) -> None:
@@ -384,59 +200,6 @@ def _lock(descriptor: int, folder: Path, output: Output) -> bool:
     return True
 
 
-def _content(path: Path) -> bytes | None:
-    """Return the content of a file; None when it is not there."""
-    try:
-        return path.read_bytes()
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        raise unreadable(error) from error
-
-
-def _replace(path: Path, content: bytes) -> None:
-    """Give a file of the tool or of CMake a new content, as a whole or not at all."""
-    new = path.with_name(f"{path.name}.{secrets.token_hex(_SUFFIX_BYTES)}")
-    try:
-        # "x" opens only a file that it has made itself, and follows no link, so no
-        # file of the user is written, and only our own one is removed.
-        with new.open("xb") as file:
-            try:
-                file.write(content)
-                file.close()  # a full disk can show only here
-                new.replace(path)
-            finally:
-                # It is gone already when it has replaced the old one.
-                with contextlib.suppress(OSError):
-                    new.unlink()
-    except OSError as error:
-        raise ToolError(
-            f"cannot write {shown(path)}: {error.strerror}; "
-            "allow writing into its folder and keep space free on its disk"
-        ) from error
-
-
-def _remove(path: Path) -> None:
-    try:
-        path.unlink()
-    except OSError as error:
-        raise ToolError(
-            f"cannot remove {shown(path)}: {error.strerror}; "
-            "allow writing into its folder"
-        ) from error
-
-
-def _cache_time(folder: Path) -> int:
-    """Return `st_mtime_ns` of the cache that has just been read."""
-    try:
-        return (folder / CACHE).stat().st_mtime_ns
-    except OSError as error:
-        raise ToolError(
-            f"cannot read {shown(folder / CACHE)}: {error.strerror}; "
-            "run the command again when nothing else changes the folder"
-        ) from error
-
-
 def home_of(cache: Mapping[str, str], record: Record | None) -> Path | None:
     """Return the project that a folder was made for, when the folder says it.
 
@@ -456,7 +219,7 @@ def _is_unused(folder: Path, project: Path) -> bool:
         return True
     if not folder.is_dir():
         return False
-    entries = [entry for entry in folder.iterdir() if not _is_leftover(entry)]
+    entries = [entry for entry in folder.iterdir() if not is_leftover(entry)]
     if not entries:
         return True
     return real_path(folder) == real_path(project / BUILDS) and all(
@@ -473,16 +236,7 @@ def _holds_only_ours(folder: Path, project: Path) -> bool:
     return all(
         entry.is_dir() and _holds_only_ours(entry, project)
         for entry in folder.iterdir()
-        if not _is_leftover(entry)
-    )
-
-
-def _is_leftover(entry: Path) -> bool:
-    """Whether this is a new record that a killed write has left; a link is not."""
-    return (
-        _LEFTOVER.fullmatch(entry.name) is not None
-        and entry.is_file()
-        and not entry.is_symlink()
+        if not is_leftover(entry)
     )
 
 
@@ -500,9 +254,3 @@ def _holds_another_build(folder: Path) -> bool:
 
 def _raise(error: OSError) -> NoReturn:
     raise error
-
-
-def _qt_lines(qt: Qt | None) -> list[tuple[str, str]]:
-    if qt is None:
-        return [(_QT, _NO_QT)]
-    return [(_QT, str(real_path(qt.cmake_folder))), (_QT_VERSION, qt.version)]

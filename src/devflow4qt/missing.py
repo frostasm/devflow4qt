@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Final, override
 
 from devflow4qt.cmake import is_not_found
+from devflow4qt.output import Status, ToolError
 from devflow4qt.qt import Qt
 
 _LANGUAGES: Final = {"CMAKE_C_COMPILER": "C", "CMAKE_CXX_COMPILER": "C++"}
@@ -116,6 +117,21 @@ def missing_compilers(
         for variable, language in _LANGUAGES.items()
         if found.get(variable) == "false" and is_not_found(cache.get(variable, ""))
     ]
+
+
+def no_compiler(languages: Sequence[str], place: str) -> ToolError:
+    """Return the end of a run in which CMake has found no compiler for languages.
+
+    Args:
+        languages: The languages, as `missing_compilers` returns them.
+        place: The build folder as a message shows it.
+    """
+    package = "g++" if "C++" in languages else "gcc"
+    return ToolError(
+        f"CMake has found no {' and '.join(languages)} compiler for {place}; "
+        f"install one, on Ubuntu with: sudo apt install {package}",
+        Status.MISSING,
+    )
 
 
 def _is_for_qt6(event: Mapping[str, str]) -> bool:

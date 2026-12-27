@@ -1,12 +1,13 @@
 """The Qt of a build: what names one, and whether CMake has taken it."""
 
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
 from devflow4qt.cmake import CACHE, Model, is_not_found
+from devflow4qt.defines import name_and_value
 from devflow4qt.missing import QtRequest, QtSearches
 from devflow4qt.output import Status, ToolError, shown
 from devflow4qt.presets import Preset
@@ -33,7 +34,7 @@ _OF_QT6, _OF_EITHER = FOLDER_VARIABLES
 # others can name a Qt 5.
 _LEAD_TO_A_QT: Final = (_OF_QT6, ROOT_VARIABLES[0])
 # What helps after a refusal, when no command can be offered.
-OR_NONE: Final = "name one that it accepts, or none"
+_OR_NONE: Final = "name one that it accepts, or none"
 
 
 class QtRefusedError(ToolError):
@@ -132,16 +133,25 @@ def choice_with_preset(choice: Choice, preset: Preset | None, project: Path) -> 
     return replace(choice, expected=expected_qts(named))
 
 
-def names_a_qt(name: str, value: str, project: Path, *, prefixes: bool) -> bool:
-    """Whether a variable of `-D` is there to name a Qt.
+def defines_without_qt(
+    defines: Iterable[str], project: Path, *, prefixes: bool = False
+) -> tuple[str, ...]:
+    """Return the `-D` that are not there to name a Qt.
 
     Args:
-        name: The variable.
-        value: Its value.
+        defines: The `-D`, each as NAME=VALUE.
         project: The folder of the project, where CMake runs.
-        prefixes: Whether a `CMAKE_PREFIX_PATH` with a Qt 6 counts too; it can also
+        prefixes: Whether a `CMAKE_PREFIX_PATH` with a Qt 6 is left out too; it can also
             lead to other libraries.
     """
+    return tuple(
+        define
+        for define in defines
+        if not _names_a_qt(*name_and_value(define), project, prefixes=prefixes)
+    )
+
+
+def _names_a_qt(name: str, value: str, project: Path, *, prefixes: bool) -> bool:
     if name == PREFIX_VARIABLE:
         named = named_by({name: value}, "", environment=False, base=project)
         return prefixes and bool(named)
@@ -275,7 +285,7 @@ def check_taken(
     place: str,
     is_plain: bool,
     lost: str,
-    again: Callable[[], str] | None,
+    again: Callable[[], str | None],
     searches: QtSearches,
     offer: Callable[[QtRequest], str | None],
 ) -> None:
@@ -300,7 +310,7 @@ def check_taken(
     problem = _problem(choice, taken, place, configured=bool(model))
     failed = searches.failed
     if problem is None and choice.is_direct and failed:
-        problem = not_accepted(choice, f"CMake has found no {failed} for {place}")
+        problem = _not_accepted(choice, f"CMake has found no {failed} for {place}")
     if problem is None:
         return
     # Another way to name a Qt does not help with one that is too old.
@@ -313,10 +323,10 @@ def check_taken(
     elif len(taken) > 1:
         helps = "name one of them with --qt-path"
     else:
-        helps = (offer(failed) if failed and too_old else None) or OR_NONE
-    if again and choice.is_direct and not too_old:
+        helps = (offer(failed) if failed and too_old else None) or _OR_NONE
+    if choice.is_direct and not too_old and (command := again()):
         helps += (
-            f"; if cmake_minimum_required of the project is below 3.12, run: {again()}"
+            f"; if cmake_minimum_required of the project is below 3.12, run: {command}"
         )
     if is_plain:
         helps += (
@@ -324,6 +334,42 @@ def check_taken(
             "so give the variables of plain CMake again with -D"
         )
     raise QtRefusedError("; ".join(filter(None, (problem, lost, helps))))
+
+
+def no_qt_found(
+    choice: Choice,
+    searches: QtSearches,
+    *,
+    place: str,
+    lost: str,
+    offer: Callable[[QtRequest], str | None],
+) -> ToolError | None:
+    """Return the end of a run in which a required search for Qt 6 has found none.
+
+    Args:
+        choice: What names a Qt.
+        searches: The searches of CMake for Qt 6.
+        place: The build folder as a message shows it.
+        lost: What of this run gets lost; empty for nothing.
+        offer: Prints the commands for the Qts of `~/Qt` that a search accepts.
+
+    Returns:
+        The error; None when the run shows no such search.
+    """
+    request = searches.failed
+    if request is None:
+        return None
+    wanted = f"CMake has found no {request} for {place}"
+    if choice.is_direct:
+        status, wanted = Status.FAILED, _not_accepted(choice, wanted)
+        too_old = searches.rules_out(choice.expected[0].qt)
+        helps = (offer(request) if too_old else None) or _OR_NONE
+    else:
+        status = Status.MISSING
+        helps = offer(request) or (
+            f"install {request} and name its folder with --qt-path"
+        )
+    return ToolError("; ".join(filter(None, (wanted, lost, helps))), status)
 
 
 def _taken(model: Model | None, cache: Mapping[str, str]) -> list[Qt]:
@@ -351,10 +397,10 @@ def _problem(
         reason = f"CMake has configured {place} without Qt 6"
     else:
         return None
-    return not_accepted(choice, reason)
+    return _not_accepted(choice, reason)
 
 
-def not_accepted(choice: Choice, reason: str) -> str:
+def _not_accepted(choice: Choice, reason: str) -> str:
     """Return what is wrong when the project has not taken the named Qt."""
     named = ", ".join(map(str, choice.expected))
     return f"the project did not accept {named}: {reason}"
