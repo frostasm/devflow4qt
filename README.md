@@ -60,6 +60,8 @@ uvx --from git+https://github.com/frostasm/devflow4qt devflow4qt build
 - It installs CMake and Ninja for itself, not into the system. The project needs a compiler and a Qt.
 - It prints every command that it starts, so you can go on with plain CMake in the same folder.
 - A build folder keeps its Qt. When CMake would take another one, the build stops and says how to go on.
+- A CMake below 4.0, which a project can choose, prints the variables in the `environment` of a preset with their values. So a
+  token that a preset passes on is in the log then, as with plain CMake.
 
 `devflow4qt build --help` has every option, with examples.
 

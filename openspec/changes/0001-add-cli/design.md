@@ -36,6 +36,8 @@ wrong and what helps. An unexpected exception keeps its traceback: that is a fau
 - When the output cannot be written for another reason, such as a full disk, the status is 1 and never the 120 of Python. A standard stream that the caller has closed leads to `/dev/null` from the start, so that no other file gets its number.
 - When nobody reads the output any more, as in `devflow4qt build 2>&1 | head -1` or after the terminal was closed, writing fails with `BrokenPipeError` or `EIO`. The tool then stops as after a signal, without a message, and leads both streams to
   `/dev/null`, so that Python does not complain when it ends. It does not watch for a reader that has gone while the tool writes nothing.
+- When a reader is there but takes nothing, a write waits as long as the reader wants. After a request to stop it waits for a second at most; then this stream leads to `/dev/null`, and only the last line can be missing. A timer wakes each
+  write every second for this. Asking `poll()` is not enough: a terminal can say that it is ready, and then take only a part of a line (tried).
 - `cli.py` prints the notice for a system that was not tested, once in every run of a command that builds, tests or checks.
 
 ### 2. argparse with three changes
@@ -64,7 +66,7 @@ mkdir -p DATA && uv pip install --directory DATA --python PYTHON --only-binary :
 
 This is also the line that the tool prints; it does the first and the last step itself, the last one with `os.rename()` after it has seen that the program is in the folder.
 
-- A folder with its final name is complete. An interrupted installation leaves only a folder `.tmp`, which a later installation removes when it is older than a day.
+- A folder with its final name is complete. An interrupted installation leaves only a folder `.tmp`, which a later installation removes when it is older than a day. It knows it by the whole name, `cmake-` or `ninja-` with the version and the number of the process, and leaves everything else alone.
 - Two installations at the same time each make their own; the second `rename` fails because the folder is there, and its copy is removed. No lock is needed.
 - `--directory` keeps the uv settings of the project out, not those of the user, such as a mirror. `--link-mode copy` makes the folder independent of the cache of uv, also when a user has chosen symbolic links.
 - The tool starts the real programs in the packages, `cmake/data/bin/cmake` and `bin/ninja` or in older packages `ninja/data/bin/ninja`. The file `bin/cmake` is a script of Python, which would depend on the Python of the caller.
@@ -112,7 +114,7 @@ appear later, SIGKILL after 30 seconds, and it looks every 0.1 seconds until non
 - **A request to stop wins over a success** that comes at the same moment. An error of the keeper itself ends the session too.
 - **It ends its session also when the program has failed.** A closed output kills Ninja, and CMake ends with 1, but the compilers would go on (tried). After a success nothing is touched, as with plain CMake.
 - **All ways to stop are one.** Ctrl-C, SIGTERM and SIGHUP make the tool close the pipe and wait for the keeper. A tool that is killed closes the pipe too, because the system does it.
-- **A handler in the tool only notes the signal and closes the pipe of the running keeper.** An exception out of the handler could hit `Popen()` after the process exists and before the tool knows it (tried by a reviewer). The handler knows the pipe before
+- **A handler in the tool only notes the signal, closes the pipe of the running keeper and limits the time of writing (1).** An exception out of the handler could hit `Popen()` after the process exists and before the tool knows it (tried by a reviewer). Only the timer of a write raises one, and no process is being started there. The handler knows the pipe before
   the keeper starts. `run()` looks at the note before the start and after the end, and only there raises `Stopped`. From the first signal on all three are ignored until the tool has ended, so a second Ctrl-C changes nothing.
 - The tool sets SIGCHLD to its default. When the caller ignores it, Python would give 0 for a program that has failed (tried).
 - **The keeper treats SIGTERM, SIGINT and SIGHUP like the end of the pipe**, since `pkill -f devflow4qt` or the end of a container reaches it too. It uses handlers and not `SIG_IGN`, which the program would inherit, and
@@ -132,16 +134,18 @@ Rejected:
 - cgroups or `systemd-run`: not everywhere, such as in a container.
 
 Known limits, accepted: Ctrl-Z stops only the tool while Ninja goes on. A build step cannot open `/dev/tty`, so git cannot ask for a password there; CMake shows the message of git.
+A Ninja that writes into a full pipe which nobody empties only notes SIGTERM, so it ends after the 30 seconds (tried).
 
 ### 8. Questions run without a keeper
 
-A question is a start whose output the tool reads and the user does not see, such as `uv export`. It runs nothing of the project and takes a fraction of a second, so the tool always waits for its end and only then looks whether it has to stop. After a minute it ends the question, and the status is 1 with the name of the program.
+A question is a start whose output the tool reads and the user does not see, such as `uv export`. It changes nothing, so nobody has to wait for its end. It runs in a session of its own, and the tool looks every 0.1 seconds. After a minute, or at once after a request to stop, the tool kills everything in this session.
+After a minute the status is 1 with the name of the program. A keeper would cost each run 0.1 seconds; without one, a question goes on to its own end when the tool itself is killed.
 
 It is not printed. When it fails, the tool prints a command that shows the same failure, and then the error output of the program. What the question wrote to standard output is not shown, because an older CMake lists the variables of a preset there.
 
 ### 9. A dry run takes the same way
 
-There is one flow. `run()` prints and starts; in a dry run it prints to standard output and starts nothing. Questions are asked when their program is there. What stays unknown is written to standard error as
+There is one flow. `run()` prints and starts; in a dry run it prints to standard output and starts nothing. Questions are asked when their program is there, and only of the programs of the tool, uv and git. A build program that the project names is not started, not even for its version. What stays unknown is written to standard error as
 `devflow4qt: notice: only a real run can find out …`. So a dry run cannot forget a step that a real run has, and it never prints a guess as a fact.
 
 Its status is 1 only when it cannot do its own work, such as when a question gets no answer or the output cannot be written. The details of `--verbose` tell status and duration only of printed commands: nobody sees the questions.

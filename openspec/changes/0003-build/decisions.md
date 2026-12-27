@@ -1,7 +1,7 @@
 # Decisions
 
 What the requirements of the owner left open, decided with [docs/goal.md](../../../docs/goal.md). Two models of different families, Opus 5.6 and GPT 6.2 Sol, answered the
-questions on their own; "both" means that they agreed. D16 to D40 come from their reviews of the requirements, the design and the plan and from trials with CMake 4.4.5. The status of all is
+questions on their own; "both" means that they agreed. D16 to D48 come from their reviews of the requirements, the design and the plan and from trials with CMake 4.4.5. The status of all is
 `proposed` until the owner has read them; D32 is accepted (2026-12-26).
 
 | ID | Decision | Reason | Who | Undo |
@@ -49,3 +49,8 @@ questions on their own; "both" means that they agreed. D16 to D40 come from thei
 | D41 | The tool does not look at `qt_standard_project_setup(REQUIRES)` itself | tried: Qt 6.4 does not know this argument and builds the project without a word, as with plain CMake. The scenario "Module of Qt" says now that CMake stops because of it | agent | easy |
 | D42 | Before CMake is installed, a dry run prints no command for a preset; the notice has it with the word FOLDER | tried: the command without its folder, pasted for a preset that names none, makes files beside the sources | agent | easy |
 | D43 | `--verbose` tells status and duration only of the printed commands | the tool also asks CMake, uv and Ninja short questions, which nobody sees and which would only be noise | agent | easy |
+| D44 | A command that removes a build folder is shown only for a build of this project, without files that git knows and without folders that the tool keeps for itself | a cache that somebody had copied into `docs/` was enough for `rm -r docs`; found by a reviewer. In doubt, also when git gives no answer, the message says to choose another folder | one model, extended by the agent | easy |
+| D45 | The options of a failed run do not count for a variable that the preset sets, and a notice names those that count again | a preset sets its own values in every run, so also after a failure; and nobody should wonder where an option comes from | both | easy |
+| D46 | After a refused Qt the variables of a failed run of plain CMake stay | they can be many, and the tool cannot give them again. The names of other Qts are removed from the cache one by one instead | one model; it changes an earlier decision of the agent | easy |
+| D47 | With a CMake below 4.0 the values in the environment of a preset can be seen in the output | that CMake prints them itself and has no option against it, so plain CMake does the same. Refusing it would exclude every project that names CMake 3 | agent; one model wanted to refuse such a run | easy |
+| D48 | A dry run starts no build program that the project names, and does not ask uv what a requirement leads to on this computer | it promises to change nothing, and to need no network. The output says what only a real run can find out | agent; one model wanted the second answer from uv | easy |

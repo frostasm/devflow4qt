@@ -138,6 +138,10 @@ settings of the project are wrong, otherwise with 0, even if something is missin
   can find out whether there is a Qt that fits, and the exit status is 0
 - **AND** no file in the project was created or changed, not even one that git ignores, and nothing was installed into the folder of data
 
+#### Scenario: Dry run with a program of the project
+- **WHEN** the project or the cache of its build folder names a build program of its own, and `devflow4qt build --dry-run` runs
+- **THEN** this program is not started
+
 #### Scenario: Dry run with a wrong setting
 - **WHEN** `CMakePresets.json` of the project is not valid JSON, and `devflow4qt build --dry-run` runs
 - **THEN** the exit status is 2, and the last line names this file
@@ -168,6 +172,14 @@ of a program of the project, as `run` does, SHALL add no such line.
 - **WHEN** a source file does not compile, and `devflow4qt build` runs
 - **THEN** the message of the compiler is shown, and the last line begins with `devflow4qt:` and says that the build with CMake failed and
   what to do next
+
+### Requirement: Offered commands
+A command of the tool that a message offers SHALL work when it is pasted into the shell, and in the folder, in which the user has started the tool. It SHALL keep the
+options of the run that still fit.
+
+#### Scenario: Offered command
+- **WHEN** a user has started the tool with `uvx` or `uv run`, or stands in the build folder, and pastes a command that a message offers
+- **THEN** the same tool runs for the same project, also when the command removes the build folder first
 
 ### Requirement: Programs of the tool
 The tool SHALL start CMake, Ninja, the formatters and the analyzers in the versions that adr-0006 (`docs/decisions/`) names. It SHALL
@@ -266,6 +278,10 @@ project, `run` has rules of its own.
 #### Scenario: Program that ignores the request
 - **WHEN** a command that Ninja has started during `devflow4qt build` ignores the requests to stop, and the tool is asked to terminate
 - **THEN** when the tool has ended, at the latest after a minute, neither this command nor Ninja is running
+
+#### Scenario: Reader that has stopped
+- **WHEN** nobody reads the pipe into which `devflow4qt build` writes, although it stays open and is full, and the tool gets SIGTERM
+- **THEN** the tool and all that it has started end as usual, and at most its last line is missing
 
 #### Scenario: Closed terminal
 - **WHEN** the terminal in which `devflow4qt build` runs is closed

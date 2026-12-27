@@ -1,0 +1,34 @@
+checked_by: claude-code:claude-opus-5-6
+range: the whole branch
+corrected_in:
+  - "docs: correct the requirements and designs of build after a review of the whole command"
+  - "fix: end after a signal also when nobody reads, and start less for a question"
+  - "fix: give a preset its own values again, and keep those of plain CMake"
+  - "fix: offer a command that removes a folder only for a proven build"
+note: >-
+  The report of claude-opus-5-6 comes from reading only, that of gpt-6.3-astra also from trials. What CMake does with `~`, `--fresh`, `-D` beside a preset and the
+  environment of a preset was tried with versions from 3.22 to 4.4, `rm` and uv on Ubuntu.
+findings: 33
+taken_over: all others
+same:
+  - [claude-opus-5-6 8, gpt-6.3-astra 10]
+other_way:
+  - finding: claude-opus-5-6 8
+    reason: The tool asks for every variable that a preset sets, so the list of names is gone.
+  - finding: claude-opus-5-6 4
+    reason: The record has the place of the folder now, so it proves a move as well as the cache does. Whether the old project is still there is not asked.
+  - finding: gpt-6.3-astra 7
+    reason: A dry run asks no other Ninja than that of the tool, and says what it cannot know.
+  - finding: gpt-6.3-astra 9
+    reason: A question gets a session of its own and is ended as a whole. A keeper for each question would cost every run about 0.1 seconds.
+  - finding: gpt-6.3-astra 12
+    reason: >-
+      Only the variables of the caller whose values occur in the preset get a mark, so a condition on another one does not disturb any more. In the cases that are left the
+      command is still printed without the uncertain variables, and a notice names them.
+  - finding: gpt-6.3-astra 14
+    reason: >-
+      Every CMake below 4.0 prints these values itself, has no option against it, and does the same without the tool. The requirement and the README say so now (D47).
+rejected:
+  - finding: gpt-6.3-astra 13
+    reason: >-
+      A dry run needs no network. Its output names in both cases what only a real run can find out (D48).

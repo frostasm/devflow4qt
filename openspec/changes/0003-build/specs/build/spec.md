@@ -57,8 +57,16 @@ of the preset, or `build/NAME` when it names none. A preset without a generator 
 - **THEN** the step prints the value of the preset
 
 #### Scenario: Secret in a preset
-- **WHEN** a preset sets `API_TOKEN` to `$penv{CI_TOKEN}` in its `environment`, and `devflow4qt build` runs with it
+- **WHEN** a preset sets `API_TOKEN` to `$penv{CI_TOKEN}` in its `environment`, and `devflow4qt build` runs with it and with CMake 4 or newer
 - **THEN** a build step gets the token, the printed command names `$CI_TOKEN`, and the token is not in the output
+
+#### Scenario: Question about a preset
+- **WHEN** a preset sets, in its `environment` or as variables of CMake, the names by which the tool asks for it, to the path of a file, also with `--dry-run`
+- **THEN** the file is unchanged
+
+#### Scenario: Name of a folder with a tilde
+- **WHEN** a preset names the folder `${sourceDir}/~/out`, and `devflow4qt build` runs with it
+- **THEN** the project is built in this folder, and nothing is new in the home folder
 
 #### Scenario: Preset with a name of the tool
 - **WHEN** `CMakePresets.json` has a preset `dev` that names a Release build and neither a folder nor a generator, and `devflow4qt build` runs
@@ -115,11 +123,17 @@ tool are missing, for whatever reason, a notice SHALL say so. A preset of the pr
 
 ### Requirement: Variables of CMake
 `-D NAME=VALUE`, also `-DNAME=VALUE` and with a type, SHALL be handed over to CMake, as often as it is given. As with CMake, the value stays in the build
-folder, except that a preset sets its own values again in the next run.
+folder, except that a preset sets its own values again in the next run. When the options of a run that did not finish configuring count again, a notice
+SHALL name them.
 
 #### Scenario: Option of a project
 - **WHEN** a project builds its example only with `-DDEMO_BUILD_EXAMPLES=ON`, `devflow4qt build -DDEMO_BUILD_EXAMPLES=ON` runs, and then `devflow4qt build`
 - **THEN** the example is built in both runs
+
+#### Scenario: Options of a failed run
+- **WHEN** a preset sets `A=1`, `devflow4qt build -DA=2 -DB=2` fails with it for an error in `CMakeLists.txt`, a developer corrects it, and `devflow4qt build` runs with
+  the preset
+- **THEN** `A` is 1 and `B` is 2, and a notice names `-DB=2` and not `-DA=2`
 
 #### Scenario: Misspelled option
 - **WHEN** `devflow4qt build -DDEMO_BUILD_EXAMPLE=ON` runs, and the project has no such variable
@@ -169,7 +183,8 @@ computer in `~/Qt`, the place of the official installer, it SHALL name them in a
 
 ### Requirement: Qt that does not fit
 When configuring a new build folder has not led to a Qt that was named, the tool SHALL build nothing, end with 1, and say that the project did not
-accept the named one. When CMake has taken two Qts for one build, the tool SHALL build nothing, end with 1, and name both. The folder stays new.
+accept the named one, or which variable of the caller has led CMake to another one. When CMake has taken two Qts for one build, the tool SHALL build
+nothing, end with 1, and name both. The folder stays new, and what a developer has set in it with plain CMake stays there.
 
 #### Scenario: Named Qt too old
 - **WHEN** a project asks for Qt 6.9, `--qt-path` names 6.8.3, and `CMAKE_PREFIX_PATH` names 6.10.1
@@ -184,6 +199,14 @@ accept the named one. When CMake has taken two Qts for one build, the tool SHALL
 #### Scenario: Two Qts in one build
 - **WHEN** variables of the caller lead `find_package(QT NAMES Qt6 Qt5)` to 6.8.3 and `find_package(Qt6)` to 6.10.1, and `devflow4qt build` runs
 - **THEN** nothing is built, the exit status is 1, and the output names both
+
+#### Scenario: Variable of the caller that wins
+- **WHEN** a project accepts 6.8.3 and 6.10.1, `Qt6_ROOT` of the caller names 6.10.1, and `devflow4qt build -DCMAKE_PREFIX_PATH=FOLDER` names 6.8.3
+- **THEN** nothing is built, the exit status is 1, and the output names `Qt6_ROOT` and the command with `--qt-path` for 6.8.3, which builds the project
+
+#### Scenario: Refused after plain CMake
+- **WHEN** plain CMake with `-DDEMO=ON` has failed in `build/dev`, and `devflow4qt build --qt-path` for a Qt that the project does not accept is refused
+- **THEN** `DEMO` is still on in the next `devflow4qt build`
 
 ### Requirement: Something is missing
 When configuring fails because CMake finds no compiler, or because a required search for Qt 6 finds none that fits, and at most `CMAKE_PREFIX_PATH` names one, the exit status SHALL be 3.
@@ -201,6 +224,7 @@ The reason SHALL be what this run of CMake has shown. Every other failure of CMa
 #### Scenario: No Qt anywhere
 - **WHEN** CMake finds no Qt 6, and `~/Qt` does not exist
 - **THEN** the exit status is 3, and the last line says to install Qt and to name it with `--qt-path`
+- **AND** for a folder that was built with an older Qt than the project needs now, it also names the command that removes this folder
 
 #### Scenario: No compiler
 - **WHEN** no C++ compiler is on the computer, and `devflow4qt build` runs, also with `--preset asan`
@@ -300,15 +324,24 @@ only other build folders of the project. The tool SHALL change nothing in any ot
 - **THEN** nothing is built, the exit status is 2, and the output shows the commands of plain CMake for it
 
 ### Requirement: Commands that remove a folder
-The tool SHALL NOT remove a build folder itself. It SHALL show a command that does so only for a folder in the project that holds no other build folder.
+The tool SHALL NOT remove a build folder itself. It SHALL show a command that does so only for a folder in the project that is a build of this project and holds
+no other build folder, no folder that the tool keeps for itself, no file that git knows, and nothing that the command itself needs.
 
 #### Scenario: Folder around other builds
 - **WHEN** there is `build/dev`, a preset names the folder `build/` itself, and it is built with Qt 6.8.3 and then with `--qt-path` for 6.10.1
 - **THEN** the first run builds the project and leaves `build/dev` as it was
 - **AND** the second one ends with 2, and shows no command that removes `build/`
 
+#### Scenario: Files that are no build
+- **WHEN** a preset names the folder `build/`, git knows a file in it, and it is built with Qt 6.8.3 and then with `--qt-path` for 6.10.1
+- **THEN** the second run ends with 2, and shows no command that removes the folder
+
+#### Scenario: Copied cache
+- **WHEN** a preset names the folder `docs/`, which has files of the project and a copy of the `CMakeCache.txt` of another build, and `devflow4qt build` runs with it
+- **THEN** the exit status is 2, nothing is changed there, and the output shows no command that removes the folder
+
 #### Scenario: Project that was moved
-- **WHEN** a project was built with `devflow4qt build`, its folder gets another name, and `devflow4qt build` runs
+- **WHEN** a project was built with `devflow4qt build`, its folder gets another name, and `devflow4qt build` runs, also after `CMakeCache.txt` was deleted
 - **THEN** the exit status is 2, and the output says that the project was moved or copied and shows the command that removes the build folder
 
 ### Requirement: One build at a time
