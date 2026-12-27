@@ -79,15 +79,15 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 13. Something is missing
 
-- [ ] 13.1 The proofs from the log, the retry with `-U`
-- [ ] 13.2 Scenario: No Qt found
-- [ ] 13.3 Scenario: Qt too old
-- [ ] 13.4 Scenario: No Qt anywhere
-- [ ] 13.5 Scenario: No compiler
-- [ ] 13.6 Scenario: Module of Qt
-- [ ] 13.7 Scenario: Other library
-- [ ] 13.8 Scenario: Other failure after a missing Qt
-- [ ] 13.9 Scenario: Again after a failure
+- [x] 13.1 The proofs from the log, the retry with `-U`
+- [x] 13.2 Scenario: No Qt found
+- [x] 13.3 Scenario: Qt too old
+- [x] 13.4 Scenario: No Qt anywhere
+- [x] 13.5 Scenario: No compiler
+- [x] 13.6 Scenario: Module of Qt
+- [x] 13.7 Scenario: Other library
+- [x] 13.8 Scenario: Other failure after a missing Qt
+- [x] 13.9 Scenario: Again after a failure
 
 ## 14. The Qt of an existing folder
 

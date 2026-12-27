@@ -6,7 +6,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
-from devflow4qt.cmake import Model
+from devflow4qt.cmake import Model, is_not_found
+from devflow4qt.missing import QtRequest, QtSearches
 from devflow4qt.output import Status, ToolError, shown
 from devflow4qt.presets import Preset
 from devflow4qt.process import Value
@@ -29,7 +30,8 @@ _OF_QT6, _OF_EITHER = FOLDER_VARIABLES
 # In `-D` they have to lead to a Qt 6: CMake would take another one without a word. The
 # others can name a Qt 5.
 _LEAD_TO_A_QT: Final = (_OF_QT6, ROOT_VARIABLES[0])
-_NOT_FOUND: Final = "NOTFOUND"
+# What helps after a refusal, when no command can be offered.
+OR_NONE: Final = "name one that it accepts, or none"
 
 
 class QtRefusedError(ToolError):
@@ -92,7 +94,7 @@ def choice_of_options(
         found = named_by(
             {name: value}, f"-D{name}{run}", environment=False, base=project
         )
-        is_set = value and value.rpartition("-")[2] != _NOT_FOUND
+        is_set = value and not is_not_found(value)
         if not found and is_set and name in _LEAD_TO_A_QT:
             raise _no_qt(f"-D{name}={shown(value)}{run}", project / value)
         named += found
@@ -148,6 +150,8 @@ def check_taken(
     place: str,
     left: Sequence[Qt] | None,
     again: Callable[[Mapping[str, str]], str],
+    searches: QtSearches,
+    offer: Callable[[QtRequest], str | None],
 ) -> None:
     """Refuse the Qt that CMake has taken for a new folder when it is not a named one.
 
@@ -159,6 +163,8 @@ def check_taken(
         left: The Qts that a failed run of plain CMake has left in the cache, which CMake
             keeps; None when there was no such run.
         again: Returns the command of this run with variables in the place of `--qt-path`.
+        searches: The searches of CMake for Qt 6.
+        offer: Prints the commands for the Qts of `~/Qt` that a search accepts.
 
     Raises:
         QtRefusedError: CMake has not taken a Qt that was named, or has taken two.
@@ -170,8 +176,13 @@ def check_taken(
         taken = [qt for qt in qts_of_cache(cache) if qt.version]
     is_left = any(qt.is_same(old) for qt in taken for old in left or ())
     problem = _problem(choice, taken, place, is_left=is_left, configured=bool(model))
+    failed = searches.failed
+    if problem is None and choice.is_direct and failed:
+        problem = not_accepted(choice, f"CMake has found no {failed} for {place}")
     if problem is None:
         return
+    # Another way to name a Qt does not help with one that is too old.
+    too_old = choice.is_direct and searches.rules_out(choice.expected[0].qt)
     if len(taken) > 1 and choice.is_direct:
         helps = (
             f"look for what names another one than {choice.expected[0].by} does, "
@@ -180,8 +191,8 @@ def check_taken(
     elif len(taken) > 1:
         helps = "name one of them with --qt-path"
     else:
-        helps = "name one that it accepts, or none"
-    if choice.is_direct:
+        helps = (offer(failed) if failed and too_old else None) or OR_NONE
+    if choice.is_direct and not too_old:
         helps += (
             "; if cmake_minimum_required of the project is below 3.12, run: "
             f"{again(_variables_of_cmake(choice, cache))}"
@@ -214,6 +225,11 @@ def _problem(
         reason = f"CMake has configured {place} without Qt 6"
     else:
         return None
+    return not_accepted(choice, reason)
+
+
+def not_accepted(choice: Choice, reason: str) -> str:
+    """Return what is wrong when the project has not taken the named Qt."""
     named = ", ".join(f"{name.qt} (named by {name.by})" for name in choice.expected)
     return f"the project did not accept {named}: {reason}"
 

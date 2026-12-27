@@ -5,14 +5,22 @@ import os
 import re
 import shlex
 import shutil
-from collections.abc import Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Final
 
-from devflow4qt.cmake import CACHE, Model, read_cache, read_model, request_model
+from devflow4qt.cmake import (
+    CACHE,
+    ConfigureLog,
+    Model,
+    is_not_found,
+    read_cache,
+    read_model,
+    request_model,
+)
 from devflow4qt.folder import (
     BUILDS,
     PLACE_VARIABLE,
@@ -29,11 +37,19 @@ from devflow4qt.folder import (
     read_record,
     write_record,
 )
+from devflow4qt.missing import (
+    COMPILERS,
+    QtRequest,
+    QtSearches,
+    missing_compilers,
+    qt_searches,
+)
 from devflow4qt.output import COMMAND, Output, Status, ToolError, shown
 from devflow4qt.presets import Preset, ask_preset, list_presets
 from devflow4qt.process import Command, Value, Variable, ask, run
 from devflow4qt.programs import Program, find_programs
 from devflow4qt.qt import (
+    FOLDER_VARIABLES,
     Qt,
     installed_qts,
     qts_of_cache,
@@ -41,12 +57,14 @@ from devflow4qt.qt import (
     real_path,
 )
 from devflow4qt.qt_choice import (
+    OR_NONE,
     Choice,
     QtRefusedError,
     check_taken,
     choice_of_options,
     choice_with_preset,
     names_a_qt,
+    not_accepted,
 )
 
 SUMMARY: Final = "configure the project and build it"
@@ -182,6 +200,13 @@ class _Found:
         return self.record is not None and self.content in (Content.NEW, Content.TRIED)
 
     @property
+    def has_qt(self) -> bool:
+        """Whether the folder keeps a Qt, so that another one needs a new folder."""
+        if self.is_new:
+            return False
+        return bool((self.record and self.record.qt) or qts_of_cache(self.cache))
+
+    @property
     def defines(self) -> tuple[str, ...]:
         """The `-D` of the failed runs."""
         return self.record.defines if self.record else ()
@@ -266,19 +291,41 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
         variables = _configure_variables(chosen, found, options, choice)
         with _kept_new(folder, found, project, arguments.defines, choice.path):
             request_model(folder)
+            log = ConfigureLog(folder)
             command = Command((cmake, *options), project, variables)
             failed = run(command, output, lock=lock)
             model = None if failed else read_model(folder)
+            events, cache = log.events(), read_cache(folder)
+            searches = qt_searches(events, cache)
+            offer = partial(
+                _offer_qts,
+                arguments,
+                chosen,
+                found,
+                project=project,
+                output=output,
+            )
             if found.is_new:
                 check_taken(
                     choice,
                     model,
-                    read_cache(folder),
+                    cache,
                     place=shown(chosen.place),
                     left=found.left_qts,
                     again=partial(_with_variables, arguments),
+                    searches=searches,
+                    offer=offer,
                 )
             if model is None:
+                if error := _something_missing(
+                    missing_compilers(events, cache),
+                    searches,
+                    choice,
+                    shown(chosen.place),
+                    offer,
+                ):
+                    raise error
+                _name_qts(cache, shown(chosen.place), output)
                 raise _failure("configuring", chosen)
         if model.several:
             # The folder stays new, so another generator can still be chosen for it.
@@ -489,9 +536,24 @@ def _configure_options(
         # CMake forgets the cache, so it gets the options of the failed runs again.
         options, cache = ["--fresh", *options], {}
         defines = _last_ones([*found.defines, *defines])
-    there = {**cache, **values, **_values(defines)}
+    given = {**values, **_values(defines)}
+    options += _searched_again(cache, given)
+    there = {**cache, **given}
     options += _settings(chosen, found, there, ninja)
     return options + _define_options(defines)
+
+
+def _searched_again(cache: Mapping[str, str], given: Mapping[str, str]) -> list[str]:
+    """Return the options by which CMake tells again what it has not found.
+
+    It writes into its log only what differs from the cache. A value that this run
+    gives counts anyway, and `-U` would remove it too.
+    """
+    return [
+        f"-U{name}"
+        for name in (*FOLDER_VARIABLES, *COMPILERS)
+        if name not in given and is_not_found(cache.get(name, ""))
+    ]
 
 
 def _settings(
@@ -734,6 +796,109 @@ def _name_other_qts(
         f"CMake has taken {qt} for {shown(place)}, and ~/Qt also has "
         f"{', '.join(map(str, others))}; {helps}"
     )
+
+
+def _something_missing(
+    languages: Sequence[str],
+    searches: QtSearches,
+    choice: Choice,
+    place: str,
+    offer: Callable[[QtRequest], str | None],
+) -> ToolError | None:
+    """Return the end of a run for which CMake shows that something is missing.
+
+    Args:
+        languages: The languages without a compiler.
+        searches: The searches for Qt 6.
+        choice: What names a Qt.
+        place: The build folder as a message shows it.
+        offer: Prints the commands for the Qts of `~/Qt` that a search accepts.
+
+    Returns:
+        None when the run does not show why configuring failed.
+    """
+    if languages:
+        package = "g++" if "C++" in languages else "gcc"
+        return ToolError(
+            f"CMake has found no {' and '.join(languages)} compiler for {place}; "
+            f"install one, on Ubuntu with: sudo apt install {package}",
+            Status.MISSING,
+        )
+    request = searches.failed
+    if request is None:
+        return None
+    wanted = f"CMake has found no {request} for {place}"
+    if not choice.is_direct:
+        helps = offer(request) or (
+            f"install {request} and name its folder with --qt-path"
+        )
+        return ToolError(f"{wanted}; {helps}", Status.MISSING)
+    too_old = searches.rules_out(choice.expected[0].qt)
+    helps = (offer(request) if too_old else None) or OR_NONE
+    return ToolError(f"{not_accepted(choice, wanted)}; {helps}")
+
+
+def _offer_qts(
+    arguments: argparse.Namespace,
+    chosen: _Build,
+    found: _Found,
+    request: QtRequest,
+    *,
+    project: Path,
+    output: Output,
+) -> str | None:
+    """Print the commands that build with the Qts of `~/Qt` that a search accepts.
+
+    Args:
+        arguments: The options of the run.
+        chosen: What is built.
+        found: What was in the build folder.
+        request: What the search accepts.
+        project: The folder of the project.
+        output: Where the commands go.
+
+    Returns:
+        What helps, for the last line; None when no command can help: there is no
+        such Qt, or the preset names another one.
+    """
+    qts = [qt for qt in installed_qts(Path.home()) if request.accepts(qt)]
+    of_the_preset = choice_with_preset(Choice((), None), chosen.preset, project)
+    if not qts or of_the_preset.is_direct:
+        return None
+    # A name of -D beside --qt-path would be a second one.
+    defines = [
+        define
+        for define in _last_ones([*found.defines, *arguments.defines])
+        if not names_a_qt(*_parts(define), project, prefixes=False)
+    ]
+    commands = []
+    for qt in qts:
+        command = suggest(arguments, qt_path=qt.folder, defines=defines)
+        if found.has_qt:
+            line = _remove_and(chosen.place, project, command)
+            if line is None:
+                folders = " or ".join(shown(qt.folder) for qt in qts)
+                return f"a new build folder gets one with --qt-path: {folders}"
+            command = line
+        commands.append(command)
+    for command in commands:
+        output.command(command)
+    return "build with a Qt of ~/Qt by one of the commands above, the newest first"
+
+
+def _name_qts(cache: Mapping[str, str], place: str, output: Output) -> None:
+    """Name the Qt of a failed configuring and the others; a missing module is usual."""
+    qt = next((qt for qt in qts_of_cache(cache) if qt.version), None)
+    if qt is None:
+        return
+    text = f"{place} has {qt}"
+    others = [other for other in installed_qts(Path.home()) if not other.is_same(qt)]
+    if others:
+        text += (
+            f", and ~/Qt also has {', '.join(map(str, others))}; "
+            "--qt-path names one of them for a new build folder"
+        )
+    output.notice(text)
 
 
 def _remove_and(place: Path, project: Path, command: str) -> str | None:

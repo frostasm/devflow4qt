@@ -32,7 +32,16 @@ SAMPLE_LOG = (DATA / "configure-log.yaml").read_text(encoding="utf-8")
 
 
 def event(kind: str, **fields: str) -> dict[str, str]:
-    names = ("kind", "name", "variable", "found", "required", "version", "names")
+    names = (
+        "kind",
+        "name",
+        "variable",
+        "found",
+        "required",
+        "version",
+        "exact",
+        "names",
+    )
     return dict.fromkeys(names, "") | {"kind": kind} | fields
 
 
@@ -45,6 +54,7 @@ SAMPLE_EVENTS = [
         name="QT",
         found="/opt/qt/lib/cmake/Qt6/Qt6Config.cmake",
         required="optional",
+        exact="false",
         names="Qt6;Qt5",
     ),
     event(
@@ -53,6 +63,7 @@ SAMPLE_EVENTS = [
         found="null",
         required="required_explicit",
         version="6.9",
+        exact="false",
         names="Qt6",
     ),
 ]
@@ -252,6 +263,7 @@ def test_log_of_cmake(programs: dict[str, Program], tmp_path: Path) -> None:
         found="null",
         required="required_explicit",
         version="6.9",
+        exact="false",
         names="Qt6",
     )
     log = ConfigureLog(project / "build")

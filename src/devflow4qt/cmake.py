@@ -32,6 +32,7 @@ _EVENT_FIELDS: Final = (
     "found",
     "required",
     "version",
+    "exact",
     "names",
 )
 # Where a field stands in an event, when it is not a key of the event itself.
@@ -39,6 +40,9 @@ _FIELD_PATHS: Final = {
     ("found", "path"): "found",
     ("settings", "required"): "required",
     ("version_request", "version"): "version",
+    # It follows and has also the upper end of a range, such as `6.5...<6.8`.
+    ("version_request", "version_complete"): "version",
+    ("version_request", "exact"): "exact",
 }
 _NAMES_PATH: Final = ("settings", "names")
 
@@ -80,6 +84,11 @@ def read_cache(folder: Path) -> dict[str, str]:
     return cache
 
 
+def is_not_found(value: str) -> bool:
+    """Whether a value of the cache says that CMake has found nothing."""
+    return value.rpartition("-")[2] == "NOTFOUND"
+
+
 class ConfigureLog:
     """What a run of CMake adds to its `CMakeConfigureLog.yaml`."""
 
@@ -97,9 +106,10 @@ class ConfigureLog:
 
         Returns:
             For each event its `kind`, `name`, `variable`, `found`, `required`,
-            `version` and `names`; empty when the event has no such key. `found` is
-            `false`, `null` or the path that was found, `version` the version that was
-            asked for, and `names` a list of CMake, such as `Qt6;Qt5`. An event that
+            `version`, `exact` and `names`; empty when the event has no such key.
+            `found` is `false`, `null` or the path that was found, `version` the
+            version or range that was asked for, `exact` whether only this version
+            will do, and `names` a list of CMake, such as `Qt6;Qt5`. An event that
             was cut off within a text is not there.
 
         Raises:

@@ -89,7 +89,7 @@ def test_every_variable_is_asked_for(cmake: Path, project: Path) -> None:
     assert set(ASKED) == {
         *("CMAKE_BUILD_TYPE", "CMAKE_CONFIGURATION_TYPES", "CMAKE_PREFIX_PATH"),
         *("CMAKE_INSTALL_RPATH_USE_LINK_PATH", "Qt6_DIR", "QT_DIR"),
-        *("Qt6_ROOT", "QT_ROOT"),
+        *("Qt6_ROOT", "QT_ROOT", "CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER"),
     }
 
 

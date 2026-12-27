@@ -3,12 +3,10 @@
 "The Qt of the system" is a stand-in to which `CMAKE_PREFIX_PATH` of the caller leads.
 """
 
-import os
 import platform
 import re
 import subprocess
-import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
@@ -22,6 +20,7 @@ from tests.support import (
     BROKEN,
     BUILT,
     ISOLATED,
+    KIT,
     NEW,
     STEP,
     Result,
@@ -31,6 +30,7 @@ from tests.support import (
     notices,
     paste,
     plain_cmake,
+    run_as_user,
     write_presets,
     write_project,
 )
@@ -48,8 +48,6 @@ NEWER_IF_THERE: Final = f"{ISOLATED}find_package(Qt6 6.9 QUIET)\n{STEP}"
 IF_THERE: Final = f"{ISOLATED}find_package(Qt6 QUIET COMPONENTS Core)\n{STEP}"
 
 PREFIXES: Final = "CMAKE_PREFIX_PATH"
-# The folder of a version in ~/Qt for this computer.
-KIT: Final = "gcc_arm64" if platform.machine() in ("aarch64", "arm64") else "gcc_64"
 OR_NONE: Final = "name one that it accepts, or none"
 CONFIGURING_FAILED: Final = (
     "devflow4qt: configuring build/dev with CMake failed; "
@@ -86,15 +84,6 @@ def packages(project: Path) -> set[Path]:
         for name, value in read_cache(project / "build/dev").items()
         if re.fullmatch(r"QT_DIR|Qt6\w*_DIR", name)
     }
-
-
-def run_as_user(
-    line: str, folder: Path, programs_home: Path, env: Mapping[str, str] = {}
-) -> None:
-    """Run a line that the tool suggests in a shell, as a user pastes it."""
-    scripts = Path(sys.executable).parent  # there is the command `devflow4qt`
-    path = f"{scripts}:{os.environ['PATH']}"
-    paste([line], folder, {"PATH": path, "XDG_DATA_HOME": str(programs_home), **env})
 
 
 @pytest.fixture
@@ -239,7 +228,7 @@ def test_a_path_with_special_characters(
     (project / "build").rename(tmp_path / "first")
     paste(cmake_lines(result.err), project)
     assert packages(project) == {qt / "lib/cmake"}
-    write_project(project, NEWER_IF_THERE)
+    write_project(project, STEP)
     (project / "build").rename(tmp_path / "second")
     result = tool("build", "--qt-path", str(qt), cwd=project)
     assert result.status == 1
@@ -508,7 +497,7 @@ def test_a_named_qt_that_is_too_old(
             1,
             f"devflow4qt: the project did not accept Qt 6.8.3 in {old} "
             f"(named by --qt-path): CMake has taken Qt 6.10.1 in {new} for build/dev; "
-            f"{OR_NONE}{old_policy(f'-DQt6_DIR={old}/lib/cmake/Qt6')}",
+            f"{OR_NONE}",
         )
         assert len(cmake_lines(result.err)) == 1
         assert not (folder / "built").exists()
@@ -529,7 +518,7 @@ def test_a_named_qt_that_is_not_needed(tool: Tool, old: Path, tmp_path: Path) ->
         1,
         f"devflow4qt: the project did not accept Qt 6.8.3 in {old} "
         "(named by --qt-path): CMake has configured build/dev without Qt 6; "
-        f"{OR_NONE}{old_policy(f'-DQt6_DIR={old}/lib/cmake/Qt6')}",
+        f"{OR_NONE}",
     )
     assert not (project / "build/dev/built").exists()
     # A refused name does not come back.
@@ -878,7 +867,7 @@ def test_refused_where_plain_cmake_has_failed(
         1,
         f"devflow4qt: the project did not accept Qt 6.8.3 in {old} "
         f"(named by --qt-path): CMake has taken Qt 6.10.1 in {new} for build/dev; "
-        f"{OR_NONE}{old_policy(f'-DQt6_DIR={old}/lib/cmake/Qt6')}{hint}",
+        f"{OR_NONE}{hint}",
     )
     folder = project / "build/dev"
     cache_time = (folder / "CMakeCache.txt").stat().st_mtime_ns

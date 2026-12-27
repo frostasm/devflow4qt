@@ -35,7 +35,8 @@ exit status:
   0  done
   1  it failed, or it was stopped
   2  wrong arguments or settings
-  3  something is missing, such as uv; the output says how to get it
+  3  something is missing, such as uv, a compiler or Qt; the output says how
+     to get it
 """
 _ABOUT: Final = """\
 It starts CMake and Ninja, which it installs with uv into

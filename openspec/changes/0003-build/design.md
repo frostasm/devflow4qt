@@ -17,6 +17,7 @@ The design asks CMake and reads its files. It repeats no logic of CMake, such as
 | `cmake.py` | reads what CMake leaves in a folder: `CMakeCache.txt`, the file API and the log; it starts nothing |
 | `qt.py` | a Qt as a folder with a version, the comparison of two, the Qts in `~/Qt`, what names a Qt |
 | `qt_choice.py` | what names a Qt for a build, how it is handed over, and whether CMake has taken it |
+| `missing.py` | what the log and the cache of CMake prove to be missing: a compiler, or a Qt that fits |
 | `folder.py` | whom a build folder belongs to, its record `devflow4qt-info.txt`, the lock |
 | `data/ask.cmake`, `data/answer.py` | the question for a preset |
 
@@ -124,7 +125,7 @@ It is handed over
 - for a new folder whenever there is a direct name (5), no matter who gives it. Also a preset with `Qt6_DIR` needs it, because of `QT NAMES`;
 - for a folder that has a Qt when `--qt-path` has named it once, or when its cache is gone.
 
-In a folder where plain CMake has failed, `-U` removes `Qt6_DIR`, `QT_DIR` and the compilers that the cache calls `NOTFOUND`, and nothing else. Without this CMake does not write the second failure into its log (tried).
+In a folder that is not configured with `--fresh`, `-U` removes `Qt6_DIR`, `QT_DIR` and the compilers when the cache calls them `NOTFOUND` and this run gives them no value, with `-D` or by the preset, and nothing else. CMake searches for them in each run anyway, but writes into its log only what differs from the cache: without `-U` the second run of the same failure would end with 1 (tried), also in a folder that was built before the project needed a Qt.
 
 With `cmake_minimum_required` below 3.12 CMake ignores `Qt6_ROOT`. Step 8 notices it, and the message shows the same command with `-DQt6_DIR=…` in the place of `--qt-path`, and `-DQT_DIR=…` too when the cache has this name.
 
@@ -205,7 +206,7 @@ The status is 3 only with a proof from this run. The tool remembers `CMakeFiles/
 | Proof | Meaning |
 |---|---|
 | the last event `find-v1` for `CMAKE_C_COMPILER` or `CMAKE_CXX_COMPILER` has `found: false`, and the cache calls this compiler `NOTFOUND` | no compiler |
-| the last event `find_package-v1` is for `Qt6`, or for `QT` with `Qt6` in its names, it is required and `found: null`, the cache has `Qt6_DIR-NOTFOUND` or `QT_DIR-NOTFOUND`, | no Qt that fits; `version_request` says which one was asked for |
+| the last event `find_package-v1` is for `Qt6`, or for `QT` with `Qt6` in its names, it is required and `found: null`, the cache has `Qt6_DIR-NOTFOUND` or `QT_DIR-NOTFOUND`, | no Qt that fits; `version_request` says which one was asked for, with `EXACT` and the upper end of a range |
 
 When no Qt fits and a direct name is there, the status is 1 all the same: the project did not accept the named one. For a folder that has a Qt, the commands also remove the folder (9).
 

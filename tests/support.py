@@ -2,6 +2,7 @@
 
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -29,6 +30,9 @@ NEW: Final = (
 )
 # The last line after `dev` of a project without Qt.
 BUILT: Final = "devflow4qt: built build/dev (Debug) without Qt 6"
+
+# The folder of a version in ~/Qt for this computer.
+KIT: Final = "gcc_arm64" if platform.machine() in ("aarch64", "arm64") else "gcc_64"
 
 # CMake code in front of find_package() that hides the Qt of this computer.
 ISOLATED: Final = """\
@@ -141,6 +145,15 @@ def paste(lines: list[str], project: Path, env: Mapping[str, str] = {}) -> None:
         text=True,
         check=True,
     )
+
+
+def run_as_user(
+    line: str, folder: Path, programs_home: Path, env: Mapping[str, str] = {}
+) -> None:
+    """Run a line that the tool suggests in a shell, as a user pastes it."""
+    scripts = Path(sys.executable).parent  # there is the command `devflow4qt`
+    path = f"{scripts}:{os.environ['PATH']}"
+    paste([line], folder, {"PATH": path, "XDG_DATA_HOME": str(programs_home), **env})
 
 
 def write_pyproject(folder: Path, dev: str, more: str = "") -> None:
