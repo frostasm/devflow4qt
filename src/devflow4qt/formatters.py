@@ -42,8 +42,8 @@ class Result(NamedTuple):
     """What a formatter has found out about its files.
 
     Attributes:
-        looked_at: The number of files that it has got to see, also those that stay as
-            they are and those that it refuses.
+        looked_at: The number of its files, also those that stay as they are and those
+            that cannot be formatted, but not those in `left_out`.
         changes: The files that it would change.
         refusals: The files that cannot be formatted.
         left_out: The files that its settings leave out, which only formatting has shown.

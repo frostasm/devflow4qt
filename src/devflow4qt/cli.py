@@ -47,10 +47,10 @@ _STATUS_OF_PROGRAM: Final = """\
   after the start of the program, the status is that of the program
 """
 _ABOUT: Final = """\
-It starts CMake and Ninja, which it installs with uv into
-~/.local/share/devflow4qt, or below XDG_DATA_HOME, and prints each command that
-it starts. It builds in the folder build/ of a project. It never removes a
-build folder: delete one that you do not need any more."""
+It installs CMake, Ninja, clang-format and gersemi when it needs them, with uv
+into ~/.local/share/devflow4qt, or below XDG_DATA_HOME, and prints the commands
+that install, build and test. It builds in the folder build/ of a project. It
+never removes a build folder: delete one that you do not need any more."""
 _EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
   {COMMAND} build
@@ -59,6 +59,8 @@ examples, in the folder of a project or below it:
       build the project there and run all its tests
   {COMMAND} run
       build the project there and start its program
+  {COMMAND} format
+      format its C, C++ and CMake files
   {COMMAND} build --help
       every option of build
 """

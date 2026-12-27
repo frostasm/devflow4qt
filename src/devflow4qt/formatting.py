@@ -1,10 +1,23 @@
 """The command `format`: format the source files of a project."""
 
 import argparse
+import os
+from collections import defaultdict
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from itertools import chain
 from pathlib import Path
 from typing import Final
 
-from devflow4qt.output import COMMAND, Output
+from devflow4qt.clang_format import ClangFormat
+from devflow4qt.formatters import Formatter, Result
+from devflow4qt.gersemi import Gersemi
+from devflow4qt.names import MOST_LISTED, some
+from devflow4qt.output import COMMAND, Output, ToolError, shown
+from devflow4qt.process import stop_if_asked
+from devflow4qt.programs import CLANG_FORMAT, GERSEMI, Program, find_programs
+from devflow4qt.replacing import replace, why_not
+from devflow4qt.sources import Group, Language, Selection, select
+from devflow4qt.temporary import private_folder
 
 SUMMARY: Final = "format the C, C++ and CMake files of the project"
 
@@ -13,7 +26,7 @@ DESCRIPTION: Final = """\
 Format the C, C++ and CMake files of a project, as its settings say.
 
 clang-format formats C and C++, and gersemi formats CMake. The tool installs
-with uv what a run needs of them. It needs neither Qt nor a compiler nor CMake.
+them with uv when a run needs them. It needs no Qt, no compiler and no CMake.
 
 Without a PATH these files below the folder of the project count, when git
 tracks them or would add them:
@@ -21,34 +34,42 @@ tracks them or would add them:
   CMake      CMakeLists.txt .cmake
 QML files do not count yet.
 
-A file is formatted only when the settings of its formatter are in its folder
-or in one above it, up to the root of the git work tree: .clang-format or
+A formatter takes a file only when its settings are in the folder of the file
+or above it, up to the root of the git work tree: .clang-format or
 _clang-format for C and C++, and .gersemirc, which can be empty, for CMake.
 
-Files of others that git tracks count too. To leave a folder out, put a
+Files of others count too, when git tracks them. To leave a folder out, put a
 .clang-format with "DisableFormat: true" and a .gersemirc with
 "disable_formatting: true" into it.
 
-A file is written only when it changes, and is then replaced as a whole. Do not
-edit files meanwhile: what an editor saves in the moment of the replacement is
-lost.
+Only files that change are written, each as a whole. Do not edit files
+meanwhile: a save in the moment of the replacement is lost.
 
-Standard output has the path of each changed file, and nothing else. The exit
-status is 0 also when files have changed. It is 1 when a file could not be
-formatted; the others are formatted all the same. --dry-run is no check: it
-ends with 0 also when files would change."""
+Standard output has only the paths of the changed files. The exit status is 0
+also when files have changed, and 1 when a file could not be formatted; the
+others still are. format does not check the code, and --dry-run is no check:
+it ends with 0 also when files would change."""
 EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
   {COMMAND} format
       format the files of the project
   {COMMAND} format CMakeLists.txt src
       format this file, and the files of the project below the folder src
-  git diff -z --name-only --relative HEAD | xargs -0 {COMMAND} format --
-      format the files that differ from the last commit, without new ones that
-      git does not track yet
+  {{ git diff -z --name-only --relative --diff-filter=d HEAD; \\
+    git ls-files -zo --exclude-standard; }} | xargs -0 {COMMAND} format --
+      format the files that differ from the last commit, also new ones
   {COMMAND} format --dry-run
       print the paths of the files that would change, and change nothing
 """
+
+_FORMATTERS: Final = {
+    Language.C: CLANG_FORMAT,
+    Language.CXX: CLANG_FORMAT,
+    Language.CMAKE: GERSEMI,
+}
+# What each formatter is for, in the order of a run.
+_KINDS: Final = {CLANG_FORMAT: "C and C++", GERSEMI: "CMake"}
+_NOTHING_CHANGED: Final = "this dry run has changed nothing"
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -82,4 +103,180 @@ def format_sources(arguments: argparse.Namespace, project: Path, output: Output)
     """
     if arguments.paths is not None and not arguments.paths:
         return "no file is named, so there is nothing to format"
-    raise NotImplementedError
+    selection = select(project, arguments.paths, output)
+    groups = _by_formatter(selection.groups)
+    # Without a file that counts, not even the settings for their versions are read.
+    needed = find_programs(tuple(groups), project, output) if groups else {}
+    programs = [program for program in needed.values() if _is_there(program, output)]
+    checked, results = _ask(programs, groups, output)
+    _tell_refusals(results, output)
+    replaced, stayed = _replace_all(results, output)
+    _tell_left_out((selection, *checked, *results), output)
+    _tell_numbers(programs, results, replaced, output)
+    if last := _outcome(results, replaced, stayed, output):
+        return last
+    if len(programs) < len(needed):
+        return (
+            "only a real run can find out which files it would format; "
+            f"{_NOTHING_CHANGED}"
+        )
+    what = "what was named is left out"
+    if arguments.paths is None:
+        what = "the settings leave out every file of the project"
+    return f"there is nothing to format; {what}"
+
+
+def _by_formatter(groups: Iterable[Group]) -> dict[str, list[Group]]:
+    """Return the groups of each formatter that has some, in the order of a run."""
+    found: dict[str, list[Group]] = {name: [] for name in _KINDS}
+    for group in groups:
+        found[_FORMATTERS[group.language]].append(group)
+    return {name: own for name, own in found.items() if own}
+
+
+def _is_there(program: Program, output: Output) -> bool:
+    """Whether a formatter can be asked; a dry run says what it cannot know without it."""
+    if not output.dry_run or program.path.exists():
+        return True
+    output.unknown(
+        f"which {_KINDS[program.name]} files {program.name} would change, because it is "
+        "not installed yet"
+    )
+    return False
+
+
+def _ask(
+    programs: Sequence[Program], groups: Mapping[str, Sequence[Group]], output: Output
+) -> tuple[list[Selection], list[Result]]:
+    """Let the formatters look at all settings, and only then at the files.
+
+    Returns:
+        What the settings let through, and what formatting has given, both in the order of
+        the programs.
+    """
+    with private_folder() as work:
+        formatters = [_formatter(program, work, output) for program in programs]
+        checked = [
+            formatter.check(groups[program.name])
+            for program, formatter in zip(programs, formatters, strict=True)
+        ]
+        results = [
+            formatter.format(selection.groups)
+            for formatter, selection in zip(formatters, checked, strict=True)
+        ]
+    return checked, results
+
+
+def _formatter(program: Program, work: Path, output: Output) -> Formatter:
+    if program.name == GERSEMI:
+        return Gersemi(program, work, output)
+    return ClangFormat(program, output)
+
+
+def _tell_refusals(results: Iterable[Result], output: Output) -> None:
+    """Say why files cannot be read or formatted."""
+    refusals = [refusal for result in results for refusal in result.refusals]
+    for path, message, line in sorted(refusals, key=lambda one: os.fsencode(one.path)):
+        if line:
+            output.failure(line, message)
+        else:
+            output.notice(f"{_shown(path)} cannot be read: {message}")
+
+
+def _replace_all(
+    results: Iterable[Result], output: Output
+) -> tuple[set[Path], set[Path]]:
+    """Replace the files that change, and print the path of each; a dry run only looks.
+
+    Returns:
+        The files that a real run replaces, and those that stay as they are.
+    """
+    changes = [change for result in results for change in result.changes]
+    replaced, stayed = set(), set()
+    for original, content in sorted(
+        changes, key=lambda change: os.fsencode(change.original.path)
+    ):
+        stop_if_asked()
+        path = original.path
+        reason = why_not(original) if output.dry_run else replace(original, content)
+        if reason is None:
+            replaced.add(path)
+            output.result(_shown(path))
+        else:
+            stayed.add(path)
+            output.notice(f"{_shown(path)} stays as it is: {reason}")
+    return replaced, stayed
+
+
+def _tell_left_out(parts: Iterable[Selection | Result], output: Output) -> None:
+    """Say what is left out, with one notice for each reason."""
+    found = defaultdict[str, list[Path]](list)
+    for left in chain.from_iterable(part.left_out for part in parts):
+        found[left.reason].extend(left.paths)
+    for reason, paths in found.items():
+        few = len(paths) <= MOST_LISTED
+        what = ", ".join(_names(paths)) if few else _files(len(paths))
+        output.notice(f"left out: {what}: {reason}")
+
+
+def _tell_numbers(
+    programs: Sequence[Program],
+    results: Sequence[Result],
+    replaced: Collection[Path],
+    output: Output,
+) -> None:
+    """Pass on the notices of the formatters, and say how many files each has changed."""
+    for result in results:
+        for notice in result.notices:
+            output.notice(notice)
+    changed = "would change" if output.dry_run else "changed"
+    for program, result in zip(programs, results, strict=True):
+        count = sum(change.original.path in replaced for change in result.changes)
+        output.last(
+            f"{program.name} {program.version}: {_files(result.looked_at)}, {count} "
+            f"{changed}"
+        )
+
+
+def _outcome(
+    results: Sequence[Result],
+    replaced: Collection[Path],
+    stayed: Collection[Path],
+    output: Output,
+) -> str:
+    """Return the last line of a run; empty when there was no file to format.
+
+    Raises:
+        ToolError: Files cannot be formatted.
+    """
+    refused = {refusal.path for result in results for refusal in result.refusals}
+    total = sum(result.looked_at for result in results)
+    count = f"{len(replaced)} of {_files(total)}"
+    if failed := refused.union(stayed):
+        names = some(_names(failed), str)
+        if not output.dry_run:
+            raise ToolError(f"cannot format {names}; see above; formatted {count}")
+        return (
+            f"a real run would fail, because it cannot format {names}; it would format "
+            f"{count}; {_NOTHING_CHANGED}"
+        )
+    if replaced and output.dry_run:
+        return f"a real run would format {count}; {_NOTHING_CHANGED}"
+    if replaced:
+        return f"formatted {count}"
+    if total:
+        return f"{_files(total)} {'is' if total == 1 else 'are'} formatted already"
+    return ""
+
+
+def _files(count: int) -> str:
+    return f"{count} file{'' if count == 1 else 's'}"
+
+
+def _names(paths: Iterable[Path]) -> list[str]:
+    return [_shown(path) for path in sorted(paths, key=os.fsencode)]
+
+
+def _shown(path: Path) -> str:
+    """Return a path as it is reached from the current folder."""
+    return shown(os.path.relpath(path))

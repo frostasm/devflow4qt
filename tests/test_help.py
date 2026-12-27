@@ -5,7 +5,6 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable
 from importlib.metadata import metadata
 from pathlib import Path
 
@@ -13,35 +12,35 @@ import pytest
 
 from devflow4qt.cli import COMMANDS, OWN, build_parser
 from devflow4qt.output import Status
+from tests.samples_format import (
+    CPP,
+    CPP_DONE,
+    HEAD,
+    NO_PROJECT,
+    SETTINGS,
+    Tool,
+)
 from tests.support import (
     BROKEN,
     ISOLATED,
     NOTED_TESTS,
     STEP,
-    Result,
     cmake_lines,
     fake_qt,
+    git,
+    git_project,
     write_project,
 )
 
-type Tool = Callable[..., Result]
-
 HELPED = [(), *((name,) for name in COMMANDS)]
-# With this mark for the command whose examples cannot work yet.
-WITH_EXAMPLES = [
-    pytest.param(
-        command,
-        marks=pytest.mark.xfail(reason="format does nothing yet")
-        if command == ("format",)
-        else (),
-    )
-    for command in HELPED
-]
 
 
 def examples(text: str) -> list[str]:
-    """Return the command lines of the part `examples` of a help."""
-    part = text.partition("\nexamples")[2]
+    """Return the command lines of the part `examples` of a help.
+
+    A line that goes on behind a backslash is joined, as a shell reads it.
+    """
+    part = text.partition("\nexamples")[2].replace("\\\n", "")
     # A command is indented by two spaces, and can begin with a variable.
     return [line[2:] for line in part.splitlines() if re.match(r"  \S", line)]
 
@@ -78,6 +77,11 @@ def test_the_overview(tool: Tool, tmp_path: Path) -> None:
     assert bare == asked
     assert list(empty.iterdir()) == []
     assert "devflow4qt run" in examples(asked.out)
+    assert "devflow4qt format" in examples(asked.out)
+    # What the tool installs for itself.
+    about = " ".join(asked.out.split())
+    for program in ("CMake", "Ninja", "clang-format", "gersemi"):
+        assert program in about, program
     summary = metadata("devflow4qt")["Summary"]
     assert summary in " ".join(asked.out.split())
     # The lines below the one that describes COMMAND itself.
@@ -183,8 +187,10 @@ def test_only_run_ends_with_the_status_of_a_program(
     assert (statuses.splitlines()[-1] == line) is (command == ("run",))
 
 
-def paste(line: str, project: Path, programs_home: Path) -> int:
-    """Run a line of a help in a shell, as a user pastes it, and return its status."""
+def paste(
+    line: str, project: Path, programs_home: Path
+) -> subprocess.CompletedProcess[str]:
+    """Run a line of a help in a shell, as a user pastes it."""
     scripts = Path(sys.executable).parent  # there is the command `devflow4qt`
     env = {
         **os.environ,
@@ -192,11 +198,16 @@ def paste(line: str, project: Path, programs_home: Path) -> int:
         "XDG_DATA_HOME": str(programs_home),
     }
     return subprocess.run(
-        ["sh", "-c", line], cwd=project, env=env, capture_output=True, check=False
-    ).returncode
+        ["sh", "-c", line],
+        cwd=project,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
-@pytest.mark.parametrize("command", WITH_EXAMPLES)
+@pytest.mark.parametrize("command", HELPED)
 def test_the_examples_work_when_pasted(
     command: tuple[str, ...],
     tool: Tool,
@@ -216,8 +227,14 @@ def test_the_examples_work_when_pasted(
         languages, files = "C", {"app.c": "int main(void) { return 0; }\n"}
     for number, line in enumerate(lines):
         folder = tmp_path / str(number)
-        project = write_project(folder, body, languages=languages, files=files)
-        assert paste(line, project, programs_home) == 0, line
+        if "devflow4qt format" in line:  # it needs a repository, and settings
+            sources = {"src/a.cpp": CPP}
+            project = git_project(folder, {**SETTINGS, **sources})
+            (project / "src/new.cpp").write_text("int  b ;\n", encoding="utf-8")
+        else:
+            project = write_project(folder, body, languages=languages, files=files)
+        run = paste(line, project, programs_home)
+        assert run.returncode == 0, f"{line}\n{run.stderr}"
 
 
 @pytest.mark.parametrize(("body", "status"), [(STEP, 0), (BROKEN, 1)])
@@ -231,10 +248,92 @@ def test_the_example_that_saves_a_run(
     lines = examples(tool("build", "--help", cwd=tmp_path).out)
     (line,) = [line for line in lines if "build.log" in line]
     project = write_project(tmp_path / "demo", body)
-    assert paste(line, project, programs_home) == status
+    assert paste(line, project, programs_home).returncode == status
     text = (project / "build.log").read_text(encoding="utf-8")
     saved = text.splitlines()
     assert " -B build/dev " in cmake_lines(text)[0]
     assert saved[-1].startswith("devflow4qt: ")
     said = "CMake Error" if status else "-- Configuring done"
     assert any(line.startswith(said) for line in saved)
+
+
+def test_what_the_help_of_format_says(tool: Tool, tmp_path: Path) -> None:
+    """The sentences of the requirement, and the names that the documents list."""
+    text = tool("format", "--help", cwd=tmp_path).out
+    said = " ".join(text.partition("\npositional arguments:")[0].split())
+    interface = Path(__file__).parents[1] / "docs/project-interface.md"
+    table = interface.read_text(encoding="utf-8")
+    rows = re.findall(r"^\| (?:C and C\+\+|CMake) \| (`.+?) \|", table, re.MULTILINE)
+    names = [name for row in rows for name in re.findall(r"`([^`]+)`", row)]
+    assert len(rows) == 2
+    for name in names:
+        assert name in said.split(), name
+    assert "QML files do not count" in said
+    assert "Files of others count too, when git tracks them." in said
+    assert (
+        'To leave a folder out, put a .clang-format with "DisableFormat: true" and a '
+        '.gersemirc with "disable_formatting: true" into it.'
+    ) in said
+    assert "Do not edit files meanwhile" in said
+    assert "format does not check the code" in said
+    assert "--dry-run is no check: it ends with 0 also when files would change." in said
+
+
+@pytest.mark.scenario("format", "Changed files")
+def test_the_line_of_the_help_for_changed_files(
+    tool: Tool, home: Path, programs_home: Path, tmp_path: Path
+) -> None:
+    text = tool("format", "--help", cwd=tmp_path).out
+    (line,) = [line for line in examples(text) if "git " in line]
+    old = "int  old ;\n"
+    committed = {
+        "src/changed.cpp": old,
+        "src/staged file.cpp": old,
+        "src/removed.cpp": old,
+        "src/untouched.cpp": old,
+    }
+    repository = git_project(
+        tmp_path / "all",
+        {
+            **SETTINGS,
+            ".gitignore": "gen/\n",
+            "CMakeLists.txt": NO_PROJECT,
+            "apps/editor/CMakeLists.txt": HEAD,
+            **{f"apps/editor/{name}": code for name, code in committed.items()},
+            "lib/other.cpp": old,
+        },
+    )
+    project = repository / "apps/editor"
+    # A new file that git ignores, and one outside of the project: both stay.
+    left = ("gen/ignored.cpp", "../../lib/other.cpp", "src/untouched.cpp")
+    changed = ("src/changed.cpp", "src/staged file.cpp", "src/new file.cpp")
+    (project / "gen").mkdir()
+    for name in (*changed, "gen/ignored.cpp", "../../lib/other.cpp"):
+        (project / name).write_text(CPP, encoding="utf-8")
+    git(project, "add", "src/staged file.cpp")
+    (project / "src/removed.cpp").unlink()
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--", "."],
+        cwd=project,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert status.splitlines() == [
+        " M apps/editor/src/changed.cpp",
+        " D apps/editor/src/removed.cpp",
+        'M  "apps/editor/src/staged file.cpp"',
+        '?? "apps/editor/src/new file.cpp"',
+    ]
+    before = {name: (project / name).read_text(encoding="utf-8") for name in left}
+    run = paste(line, project, programs_home)
+    assert (run.returncode, run.stdout) == (
+        0,
+        "src/changed.cpp\nsrc/new file.cpp\nsrc/staged file.cpp\n",
+    ), run.stderr
+    assert run.stderr.splitlines()[-1] == "devflow4qt: formatted 3 of 3 files"
+    for name in changed:
+        assert (project / name).read_text(encoding="utf-8") == CPP_DONE, name
+    for name, code in before.items():
+        assert (project / name).read_text(encoding="utf-8") == code, name
+    assert not (project / "src/removed.cpp").exists()

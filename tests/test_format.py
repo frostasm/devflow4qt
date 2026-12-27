@@ -2,22 +2,19 @@
 
 import os
 import subprocess
-from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
 import pytest
 
-from tests.support import Result, end, git_project, snapshot
-
-type Tool = Callable[..., Result]
+from tests.samples_format import CMAKE, CPP, SETTINGS, Tool
+from tests.support import end, git_project, snapshot
 
 # Settings for both formatters, and a file for each that they would change.
 UNFORMATTED: Final = {
-    ".clang-format": "BasedOnStyle: LLVM\n",
-    ".gersemirc": "",
-    "src/a.cpp": "int  a ;\n",
-    "cmake/a.cmake": "SET( A   1 )\n",
+    **SETTINGS,
+    "src/a.cpp": CPP,
+    "cmake/a.cmake": CMAKE,
 }
 NOTHING: Final = "devflow4qt: no file is named, so there is nothing to format"
 
