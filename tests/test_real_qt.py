@@ -28,6 +28,7 @@ from tests.support import (
     notices,
     packages,
     plain_cmake,
+    removes,
     run_as_user,
     write_project,
 )
@@ -371,7 +372,7 @@ def test_the_qt_of_the_system(
     assert notices(result.err) == [
         f"CMake has taken Qt {qts.old.version} in {qts.old.folder} for build/dev, "
         f"and ~/Qt also has Qt {qts.new.version} in {kit}; "
-        f"to build with Qt {qts.new.version}: {command}"
+        f"to build with Qt {qts.new.version}, run this line, {removes()}: {command}"
     ]
     run_as_user(command, project, programs_home, env)
     # The folder keeps the Qt that it has now.

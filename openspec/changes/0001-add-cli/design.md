@@ -37,7 +37,7 @@ wrong and what helps. An unexpected exception keeps its traceback: that is a fau
 - When nobody reads the output any more, as in `devflow4qt build 2>&1 | head -1` or after the terminal was closed, writing fails with `BrokenPipeError` or `EIO`. The tool then stops as after a signal, without a message, and leads both streams to
   `/dev/null`, so that Python does not complain when it ends. It does not watch for a reader that has gone while the tool writes nothing.
 - When a reader is there but takes nothing, a write waits as long as the reader wants. After a request to stop it waits for a second at most; then this stream leads to `/dev/null`, and only the last line can be missing. A timer wakes each
-  write every second for this. Asking `poll()` is not enough: a terminal can say that it is ready, and then take only a part of a line (tried).
+  write every second for this. The signal of the timer is unblocked meanwhile, because a caller can have blocked it (tried). Asking `poll()` is not enough: a terminal can say that it is ready, and then take only a part of a line (tried).
 - `cli.py` prints the notice for a system that was not tested, once in every run of a command that builds, tests or checks.
 
 ### 2. argparse with three changes
@@ -66,7 +66,7 @@ mkdir -p DATA && uv pip install --directory DATA --python PYTHON --only-binary :
 
 This is also the line that the tool prints; it does the first and the last step itself, the last one with `os.rename()` after it has seen that the program is in the folder.
 
-- A folder with its final name is complete. An interrupted installation leaves only a folder `.tmp`, which a later installation removes when it is older than a day. It knows it by the whole name, `cmake-` or `ninja-` with the version and the number of the process, and leaves everything else alone.
+- A folder with its final name is complete. An interrupted installation leaves only a folder `.tmp`, which a later installation removes when it is older than a day. It knows it by the whole name, `cmake-` or `ninja-` with the version, which begins with a digit, or the digest, and the number of the process, and leaves everything else alone.
 - Two installations at the same time each make their own; the second `rename` fails because the folder is there, and its copy is removed. No lock is needed.
 - `--directory` keeps the uv settings of the project out, not those of the user, such as a mirror. `--link-mode copy` makes the folder independent of the cache of uv, also when a user has chosen symbolic links.
 - The tool starts the real programs in the packages, `cmake/data/bin/cmake` and `bin/ninja` or in older packages `ninja/data/bin/ninja`. The file `bin/cmake` is a script of Python, which would depend on the Python of the caller.

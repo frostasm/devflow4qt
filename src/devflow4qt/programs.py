@@ -282,8 +282,11 @@ def _temporary(folder: Path) -> Path:
     return folder.with_name(f"{folder.name}.{os.getpid()}.tmp")
 
 
-# The names that `_temporary()` makes, for any program and in any process.
-_TEMPORARY_NAME: Final = re.compile(rf"(?:{'|'.join(_PLACES)})-.+\.\d+\.tmp")
+# The names that `_temporary()` makes, for any program and in any process: with a version,
+# or with what `_digest()` returns.
+_TEMPORARY_NAME: Final = re.compile(
+    rf"(?:{'|'.join(_PLACES)})-(?:\d.*|[0-9a-f]{{16}})\.\d+\.tmp"
+)
 
 
 def _remove_left_overs(programs: Path) -> None:

@@ -187,12 +187,13 @@ def test_a_second_call_starts_nothing(
 
 
 def test_left_overs(data: Path, project: Path) -> None:
-    old = ("cmake-4.4.5.1.tmp", "ninja-0123456789abcdef.22.tmp")
+    old = [f"{name}.tmp" for name in ("cmake-4.4.5.1", "ninja-fedcba9876543210.22")]
     new = "cmake-4.4.5.2.tmp"
     # Nothing that has another name is from an installation, however old it is.
     of_others = [
         *("cmake-.1.tmp", "cmake-4.4.5.old.tmp", "clang-format-1.1.tmp"),
         *("my-cmake-4.4.5.1.tmp", "ninja-1.13.0.1.tmp.tmp", "work.tmp"),
+        *("cmake-backup.2026.tmp", "ninja-fedcba987654321.22.tmp"),
     ]
     day_ago = time.time() - 25 * 60 * 60
     for name in (*old, new, *of_others):

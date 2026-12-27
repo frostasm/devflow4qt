@@ -11,7 +11,7 @@ from typing import Final
 
 import pytest
 
-from devflow4qt.cmake import read_cache
+from devflow4qt.cmake import CACHE, read_cache
 from devflow4qt.programs import Program
 from devflow4qt.record import read_record
 from tests.support import (
@@ -27,6 +27,7 @@ from tests.support import (
     fake_qt,
     notices,
     plain_cmake,
+    removes,
     run_as_user,
     write_presets,
     write_project,
@@ -48,6 +49,10 @@ NO_EVENTS: Final = (
 
 OFFERED: Final = (
     "build with a Qt of ~/Qt by one of the commands above, the newest first"
+)
+OFFERED_ANEW: Final = (
+    "build anew with a Qt of ~/Qt by one of the commands above, the newest first, "
+    f"{removes()}"
 )
 OR_NONE: Final = "name one that it accepts, or none"
 FAILED: Final = (
@@ -721,7 +726,7 @@ def test_a_folder_that_has_a_qt(
     newer = kit(home, "6.10.1")
     result = build_then_ask_for_more(tool, project, system)
     wanted = "Qt 6.9 or newer"
-    assert end(result) == (3, no_qt(OFFERED, wanted))
+    assert end(result) == (3, no_qt(OFFERED_ANEW, wanted))
     line = f"rm -rf build/dev && {command(newer)}"
     assert offered(result) == [line]
     run_as_user(line, project, programs_home)
@@ -738,7 +743,7 @@ def test_a_folder_that_has_a_qt_and_no_other_anywhere(
     line = "rm -rf build/dev && devflow4qt build --qt-path FOLDER"
     helps = (
         "install Qt 6.9 or newer and build anew with its folder in the place of "
-        f"FOLDER, which loses the variables set in the folder: {line}"
+        f"FOLDER, {removes()}: {line}"
     )
     assert end(result) == (3, no_qt(helps, "Qt 6.9 or newer"))
     installed = fake_qt(tmp_path / "a new Qt", "6.10.1")
@@ -770,6 +775,57 @@ def test_a_folder_that_has_a_qt_and_must_not_be_removed(
     result = build_then_ask_for_more(tool, project, system)
     helps = f"install Qt 6.9 or newer, {way}, and name the Qt with --qt-path"
     assert end(result) == (3, no_qt(helps, "Qt 6.9 or newer", folder))
+
+
+@pytest.mark.parametrize("cache", ["there", "gone"])
+@pytest.mark.parametrize("in_project", [True, False])
+def test_a_folder_with_a_qt_of_a_preset_that_is_too_old(
+    *,
+    cache: str,
+    in_project: bool,
+    tool: Tool,
+    programs_home: Path,
+    old: Path,
+    tmp_path: Path,
+) -> None:
+    """Only another name in the preset would be refused: the folder keeps its Qt."""
+    project = write_project(tmp_path / "demo", CORE)
+    folder = "build/own" if in_project else str(tmp_path / "out")
+    preset = {"name": "mine", "binaryDir": str(project / folder)}
+
+    def name_in_preset(qt: Path) -> None:
+        write_presets(project, {**preset, "environment": {"Qt6_ROOT": str(qt)}})
+
+    name_in_preset(old)
+    options = ["build", "--preset", "mine"]
+    assert tool(*options, cwd=project).status == 0
+    defines = "-DDEMO=ON"
+    if cache == "gone":  # then the options of a failed run count again
+        (project / folder / CACHE).unlink()
+        write_project(project, BROKEN)
+        assert tool(*options, "-DX=1", cwd=project).status == 1
+        defines = "-DX=1 -DDEMO=ON"
+    write_project(project, NEWER)
+    line = f"rm -rf {folder} && devflow4qt build --preset mine {defines}"
+    way = f"build anew, {removes(folder)}: {line}"
+    if not in_project:
+        way = "give the preset 'mine' another binaryDir"
+    for _ in range(2):
+        result = tool(*options, "-DDEMO=ON", cwd=project)
+        assert end(result) == (
+            1,
+            f"devflow4qt: the project did not accept Qt 6.8.3 in {old} (named by the "
+            f"preset 'mine'): CMake has found no Qt 6.9 or newer for {folder}; "
+            "the -D of this run were not kept; name Qt 6.9 or newer in the preset "
+            f"'mine' and {way}",
+        )
+    if in_project:
+        newer = fake_qt(tmp_path / "qt/6.10.1", "6.10.1")
+        name_in_preset(newer)
+        run_as_user(line, project, programs_home)
+        values = read_cache(project / folder)
+        qt = str(newer / "lib/cmake/Qt6")
+        assert (values["Qt6_DIR"], values["DEMO"]) == (qt, "ON")
 
 
 def test_a_folder_of_plain_cmake_that_has_a_qt(
@@ -826,7 +882,7 @@ def test_a_named_qt_for_a_folder_that_has_it(
     write_project(project, NEWER)
     result = tool("build", "--qt-path", str(old), cwd=project)
     last = not_accepted(old, "--qt-path", "Qt 6.9 or newer")
-    assert end(result) == (1, f"{last}; {OFFERED}")
+    assert end(result) == (1, f"{last}; {OFFERED_ANEW}")
     assert offered(result) == [f"rm -rf build/dev && {command(newer)}"]
     assert (project / "build/dev/built").exists()
     record = read_record(project / "build/dev")

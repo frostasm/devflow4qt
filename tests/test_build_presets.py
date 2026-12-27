@@ -12,9 +12,12 @@ from devflow4qt.programs import Program
 from devflow4qt.record import Record, read_record
 from tests.support import (
     BROKEN,
+    ISOLATED,
+    PREFIXES,
     STEP,
     Result,
     cmake_lines,
+    fake_qt,
     notices,
     paste,
     write_presets,
@@ -170,6 +173,7 @@ def test_a_secret_in_a_failure(tool: Tool, tmp_path: Path) -> None:
     fail("dev")
 
 
+@pytest.mark.scenario("build", "Uncertain variable of a preset")
 def test_a_value_that_cannot_be_shown(tool: Tool, tmp_path: Path) -> None:
     project = write_project(tmp_path / "demo", STEP_WITH_KIND)
     write_presets(
@@ -191,6 +195,28 @@ def test_a_value_that_cannot_be_shown(tool: Tool, tmp_path: Path) -> None:
     ]
     assert cmake_lines(result.err)[1].startswith("env EMPTY= /")
     assert (project / "build/mine/kind").read_text(encoding="utf-8") == "true!\n"
+
+
+def test_an_internal_variable_of_a_preset(
+    tool: Tool, programs: dict[str, Program], tmp_path: Path
+) -> None:
+    """It counts as any other one: for the settings of the tool, and as a name of a Qt."""
+    old, new = (fake_qt(tmp_path / f"qt/{n}", n) for n in ("6.8.3", "6.10.1"))
+    search = f"{ISOLATED}find_package(Qt6 REQUIRED COMPONENTS Core)\n"
+    project = write_project(tmp_path / "demo", search + STEP)
+    values = {"CMAKE_INSTALL_RPATH_USE_LINK_PATH": "OFF", PREFIXES: str(old)}
+    internal = {
+        name: {"type": "INTERNAL", "value": value} for name, value in values.items()
+    }
+    write_presets(project, {"name": "dev", "cacheVariables": internal})
+    refused = tool("build", cwd=project, env={"Qt6_ROOT": str(new)})
+    assert refused.status == 1
+    assert "because the variable Qt6_ROOT of the caller leads to it" in refused.last
+    result = tool("build", "--verbose", cwd=project)
+    assert result.last.endswith(f" with Qt 6.8.3 in {old}")
+    line = configure_line(programs, "--fresh --preset dev -B build/dev")
+    assert cmake_lines(result.err)[0] == line
+    assert read_cache(project / "build/dev").items() >= values.items()
 
 
 @pytest.mark.parametrize("where", ["environment", "cacheVariables"])

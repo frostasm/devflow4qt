@@ -24,6 +24,7 @@ from devflow4qt.suggest import (
     remove_and,
     suggest,
     way_to_another_folder,
+    what_goes,
 )
 
 # With NEW, `Qt6_ROOT` counts also below `cmake_minimum_required(VERSION 3.12)`.
@@ -73,15 +74,31 @@ def _way_to_build_with(
     """
     if not any(name.qt.is_same(qt) for name in choice.expected):
         if _is_named_by_preset(chosen, arguments.defines):
-            return f"name Qt {qt.version} in the preset {arguments.preset!r}"
+            return _way_by_the_preset(arguments, chosen, f"Qt {qt.version}")
         others = defines_without_qt(arguments.defines, chosen.project)
         arguments = replace(arguments, qt_path=qt.folder, defines=others)
     if line := remove_and(chosen, arguments):
-        return (
-            f"build anew with Qt {qt.version}, which loses the variables set in the "
-            f"folder: {line}"
-        )
+        return f"build anew with Qt {qt.version}, {what_goes(chosen)}: {line}"
     return f"{way_to_another_folder(chosen)} for Qt {qt.version}"
+
+
+def _way_by_the_preset(arguments: Arguments, chosen: Build, wanted: str) -> str:
+    """Return the way to a build with another Qt when the preset names that of the folder.
+
+    Beside the preset, `--qt-path` would be a second name. And the new name alone would be
+    refused, because the folder keeps its Qt.
+
+    Args:
+        arguments: What an offered command repeats of the run.
+        chosen: What is built.
+        wanted: The Qt that the preset has to name.
+    """
+    name = f"name {wanted} in the preset {arguments.preset!r}"
+    defines = defines_without_qt(arguments.defines, chosen.project)
+    arguments = replace(arguments, qt_path=None, defines=defines)
+    if line := remove_and(chosen, arguments):
+        return f"{name} and build anew, {what_goes(chosen)}: {line}"
+    return f"{name} and {way_to_another_folder(chosen)}"
 
 
 def for_an_old_project(
@@ -151,9 +168,8 @@ def name_other_qts(
     arguments = replace(arguments, qt_path=newest.folder, defines=defines)
     helps = "a new build folder gets one with --qt-path FOLDER"
     if line := remove_and(chosen, arguments):
-        helps = f"to build with Qt {newest.version}: {line}"
-        if found.plain_has_failed:
-            helps = f"the variables of plain CMake get lost; {helps}"
+        removing = what_goes(chosen)
+        helps = f"to build with Qt {newest.version}, run this line, {removing}: {line}"
     output.notice(
         f"CMake has taken {qt} for {shown(chosen.place)}, and ~/Qt also has "
         f"{', '.join(map(str, others))}; {helps}"
@@ -178,13 +194,16 @@ def offer_qts(
         output: Where the commands go.
 
     Returns:
-        What helps, for the last line; None when only a name of a Qt helps: there is no
-        such Qt for a folder without one, or the preset names another one.
+        What helps, for the last line; None when only a name of a Qt helps for a folder
+        without one: there is no such Qt, or the preset names another one.
     """
-    if _is_named_by_preset(chosen, arguments.defines):
-        return None
-    # A name of -D beside --qt-path would be a second one.
     given = found.defines_with(arguments.defines)
+    if _is_named_by_preset(chosen, arguments.defines):
+        if found.qt is None:
+            return None
+        repeated = replace(arguments, defines=given)
+        return _way_by_the_preset(repeated, chosen, str(request))
+    # A name of -D beside --qt-path would be a second one.
     defines = defines_without_qt(given, chosen.project)
     qts = [qt for qt in installed_qts(Path.home()) if request.accepts(qt)]
     if not qts and found.qt:
@@ -202,7 +221,8 @@ def offer_qts(
         commands.append(command)
     for command in commands:
         output.command(command)
-    return "build with a Qt of ~/Qt by one of the commands above, the newest first"
+    by = "with a Qt of ~/Qt by one of the commands above, the newest first"
+    return f"build anew {by}, {what_goes(chosen)}" if found.qt else f"build {by}"
 
 
 def _way_to_a_new_qt(arguments: Arguments, chosen: Build, request: QtRequest) -> str:
@@ -216,8 +236,7 @@ def _way_to_a_new_qt(arguments: Arguments, chosen: Build, request: QtRequest) ->
     if line := remove_and(chosen, arguments):
         return (
             f"install {request} and build anew with its folder in the place of "
-            f"{UNKNOWN_FOLDER}, which loses the variables set in the folder: "
-            f"{line} --qt-path {UNKNOWN_FOLDER}"
+            f"{UNKNOWN_FOLDER}, {what_goes(chosen)}: {line} --qt-path {UNKNOWN_FOLDER}"
         )
     another = way_to_another_folder(chosen)
     return f"install {request}, {another}, and name the Qt with --qt-path"

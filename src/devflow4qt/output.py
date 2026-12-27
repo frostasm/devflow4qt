@@ -193,11 +193,14 @@ def _watched() -> Generator[None]:
     begins to write does not interrupt it. A write that goes on loses nothing.
     """
     handler = signal.signal(signal.SIGALRM, _look)
+    # A caller can have blocked it, and then nothing would wake the write.
+    mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, (signal.SIGALRM,))
     signal.setitimer(signal.ITIMER_REAL, PATIENCE, PATIENCE)
     try:
         yield
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         signal.signal(signal.SIGALRM, handler)
 
 

@@ -4,6 +4,7 @@ import argparse
 import os
 import pty
 import shlex
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
@@ -26,6 +27,7 @@ from tests.support import (
     end,
     fake_qt,
     plain_cmake,
+    removes,
     write_presets,
     write_project,
 )
@@ -215,7 +217,7 @@ def moved_project(tool: Tool, tmp_path: Path) -> Path:
 def offered(result: Result) -> str:
     """Return the line that a message offers to remove a build folder."""
     assert result.status == 2, result.err
-    before, mark, line = result.last.partition("remove it and build again: ")
+    before, mark, line = result.last.partition(f"; build anew, {removes()}: ")
     assert mark, before
     return line
 
@@ -235,6 +237,36 @@ def test_a_line_for_a_user_of_uv_run(
     user = {"PATH": shell, "XDG_DATA_HOME": str(programs_home)}
     assert paste(line, project, user) == (0, BUILT)
     assert read_cache(project / "build/dev")["DEMO"] == "a b"
+
+
+@pytest.mark.scenario("cli", "Offered command")
+def test_a_line_after_the_real_uv_run(
+    tool: Tool, programs_home: Path, tmp_path: Path
+) -> None:
+    """Only uv itself shows which variables it sets for the tool.
+
+    It takes the environment of these tests as it is, so it loads and installs nothing.
+    """
+    project = moved_project(tool, tmp_path)
+    uv = os.environ.get("UV") or shutil.which("uv")
+    assert uv
+    shell = {"PATH": "/usr/bin:/bin", "XDG_DATA_HOME": str(programs_home)}
+    # Those of the `uv run` that has started the tests.
+    outer = ("UV", "VIRTUAL_ENV")
+    env = {name: value for name, value in os.environ.items() if name not in outer}
+    options = ["--no-sync", "--offline", "--project", str(Path(__file__).parents[1])]
+    run = subprocess.run(
+        [uv, "run", *options, "devflow4qt", "build"],
+        cwd=project,
+        env={**env, **shell, "UV_PROJECT_ENVIRONMENT": sys.prefix},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    line = offered(Result(run.returncode, run.stdout, run.stderr))
+    assert f" && {SCRIPTS}/python" in line
+    assert paste(line, project, shell) == (0, BUILT)
 
 
 @pytest.mark.parametrize("below", ["", "CMakeFiles"])
@@ -257,7 +289,7 @@ def test_a_line_for_a_user_in_the_build_folder(
     options = ["--project", up] if project_option else []
     options += ["--qt-path", f"{up}/../q t/6.10.1"]
     result = tool("build", *options, cwd=here)
-    line = result.last.partition(" in the folder: ")[2]
+    line = result.last.partition(f", {removes()}: ")[2]
     named = f" --project '{project}'" if project_option else ""
     assert line == (
         f"cd '{project}' && rm -rf '{project}/build/dev' && "
@@ -324,6 +356,11 @@ def test_a_line_on_a_terminal(tool: Tool, programs_home: Path, tmp_path: Path) -
             id="a file in it",
         ),
         pytest.param(
+            {"defines": ["CMAKE_TOOLCHAIN_FILE:FILEPATH=conan.cmake"]},
+            False,
+            id="a tool chain file, which CMake looks for in it first",
+        ),
+        pytest.param(
             {"defines": ["A:PATH=/x;{project}/build/dev/qt", "B=1"]},
             False,
             id="one of several paths",
@@ -368,6 +405,7 @@ def test_what_the_line_needs_is_not_removed(
     assert (line is not None) is is_offered
 
 
+@pytest.mark.parametrize("cache", [True, False], ids=["cache", "no cache"])
 @pytest.mark.parametrize(
     ("toolchain", "is_offered"),
     [("generators/conan.cmake", False), (r"${sourceDir}/conan.cmake", True)],
@@ -376,6 +414,7 @@ def test_a_toolchain_file_is_not_removed(
     *,
     toolchain: str,
     is_offered: bool,
+    cache: bool,
     tool: Tool,
     programs: dict[str, Program],
     tmp_path: Path,
@@ -390,6 +429,9 @@ def test_a_toolchain_file_is_not_removed(
     env = {"CMAKE_PREFIX_PATH": str(old)}
     made = plain_cmake(programs, project, *options, env=env, folder="build/mine")
     assert made.returncode == 0, made.stderr
+    assert tool("build", "--preset", "mine", cwd=project, env=env).status == 0
+    if not cache:
+        (project / "build/mine" / CACHE).unlink()
     moved = tmp_path / "moved"
     for here, more in ((project, ["--qt-path", str(new)]), (moved, [])):
         if here == moved:
@@ -401,16 +443,79 @@ def test_a_toolchain_file_is_not_removed(
         assert (another in result.last) is not is_offered
 
 
-def test_a_toolchain_file_that_the_cache_names_through_a_link(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("more", "is_offered"),
+    [
+        pytest.param({"toolchainFile": "gen/conan.cmake"}, False, id="tool chain"),
+        pytest.param(
+            {"cacheVariables": {"A": "/x;${sourceDir}/build/dev/gen/conan.cmake"}},
+            False,
+            id="one of several paths",
+        ),
+        pytest.param(
+            {"cacheVariables": {"A": "build/dev/gen/conan.cmake"}},
+            False,
+            id="path from the project",
+        ),
+        pytest.param(
+            {"environment": {"A": "$penv{PATH}:${sourceDir}/build/dev/gen"}},
+            False,
+            id="variable of the environment",
+        ),
+        pytest.param(
+            {
+                "toolchainFile": "conan.cmake",
+                "installDir": "${sourceDir}/build/dev/install",
+                "cacheVariables": {"A": "ON", "B": "", "C": "gen", "D": "gen;build"},
+                "environment": {"E": "", "F": "build:"},
+            },
+            True,
+            id="nothing that is there and in the folder",
+        ),
+    ],
+)
+def test_what_a_preset_names_is_not_removed(
+    more: dict[str, object], is_offered: bool, tool: Tool, tmp_path: Path
+) -> None:
+    """A new preset can name what the cache of the folder does not know yet."""
+    old, new = (fake_qt(tmp_path / f"qt/{n}", n) for n in ("6.8.3", "6.10.1"))
+    project = write_project(tmp_path / "demo", CORE, files={"conan.cmake": ""})
+    assert tool("build", "--qt-path", str(old), cwd=project).status == 0
+    write_project(project, CORE, files={"build/dev/gen/conan.cmake": ""})
+    write_presets(project, {"name": "dev", **more})
+    result = tool("build", "--qt-path", str(new), cwd=project)
+    assert result.status == 2
+    assert ("rm -rf " in result.last) is is_offered, result.last
+
+
+def test_a_toolchain_file_that_an_option_replaces(tool: Tool, tmp_path: Path) -> None:
+    """The run after the offered one gets that of the preset again."""
+    old, new = (fake_qt(tmp_path / f"qt/{n}", n) for n in ("6.8.3", "6.10.1"))
+    project = write_project(tmp_path / "demo", CORE, files={"own.cmake": ""})
+    assert tool("build", "--qt-path", str(old), cwd=project).status == 0
+    write_project(project, CORE, files={"build/dev/conan.cmake": ""})
+    options = ["--qt-path", str(new), "-DCMAKE_TOOLCHAIN_FILE=own.cmake"]
+    assert "rm -rf " in tool("build", *options, cwd=project).last
+    write_presets(project, {"name": "dev", "toolchainFile": "conan.cmake"})
+    assert "rm -rf " not in tool("build", *options, cwd=project).last
+
+
+@pytest.mark.parametrize("why", ["link", "moved folder"])
+def test_a_toolchain_file_that_the_cache_names_in_another_way(
+    why: str, tmp_path: Path
+) -> None:
     project = write_project(tmp_path / "demo", files={"build/dev/conan.cmake": ""})
     folder = project / "build/dev"
     write_record(folder, Record(project, accepted=False))
     chosen, arguments = Build(project, Path("build/dev")), Arguments("build")
     assert remove_and(chosen, arguments)
     (tmp_path / "link").symlink_to(project)
-    file = tmp_path / "link/build/dev/conan.cmake"
+    file, made = tmp_path / "link/build/dev/conan.cmake", folder
+    if why == "moved folder":
+        made = tmp_path / "old/build/dev"
+        file = made / "conan.cmake"
     (folder / CACHE).write_text(
-        f"CMAKE_CACHEFILE_DIR:INTERNAL={folder}\nCMAKE_TOOLCHAIN_FILE:PATH={file}\n",
+        f"CMAKE_CACHEFILE_DIR:INTERNAL={made}\nCMAKE_TOOLCHAIN_FILE:PATH={file}\n",
         encoding="utf-8",
     )
     assert remove_and(chosen, arguments) is None

@@ -2,6 +2,7 @@
 
 import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
@@ -24,8 +25,10 @@ from tests.support import (
     configure_line,
     end,
     fake_qt,
+    git,
     packages,
     plain_cmake,
+    removes,
     run_as_user,
     snapshot,
     write_presets,
@@ -61,14 +64,14 @@ LEAVE_OUT: Final = "leave out --qt-path to keep the Qt of the folder, or "
 def anew(options: str, version: str = "6.10.1", folder: str = "build/dev") -> str:
     """Return the end of a message with the commands that build with another Qt."""
     return (
-        f"build anew with Qt {version}, which loses the variables set in the folder: "
+        f"build anew with Qt {version}, {removes(folder)}: "
         f"rm -rf {folder} && devflow4qt build{options and ' '}{options}"
     )
 
 
 def command_of(result: Result) -> str:
     """Return the line that a refusal suggests."""
-    return result.last.partition(" in the folder: ")[2]
+    return result.last.partition(f"{removes()}: ")[2]
 
 
 def steps(project: Path) -> list[str]:
@@ -522,8 +525,8 @@ def test_a_folder_with_what_is_no_build(
     assert tool("build", *options, str(old), cwd=project).status == 0
     if known == "a file":
         (project / "build/package.sh").touch()
-        for command in (["init", "--quiet"], ["add", "build/package.sh"]):
-            subprocess.run(["git", *command], cwd=project, check=True)
+        git(project, "init", "--quiet")
+        git(project, "add", "build/package.sh")
     else:
         (project / known).mkdir()
     refused(
@@ -658,14 +661,22 @@ def test_a_named_qt_that_the_project_no_longer_takes(
     assert packages(project) == {new / "lib/cmake"}
 
 
-@pytest.mark.parametrize("options", [[], ["-DQt6_DIR={qt}/lib/cmake/Qt6"]])
+@pytest.mark.parametrize(
+    "options", [[], ["-DQt6_DIR={qt}/lib/cmake/Qt6"], ["--qt-path={qt}"]]
+)
 def test_a_preset_whose_qt_the_project_no_longer_takes(
-    options: list[str], tool: Tool, old: Path, new: Path, tmp_path: Path
+    *,
+    options: list[str],
+    tool: Tool,
+    programs_home: Path,
+    old: Path,
+    new: Path,
+    tmp_path: Path,
 ) -> None:
-    """With `--qt-path` it would name two, so no command helps before it is changed.
+    """With `--qt-path` it would name two, so the preset has to be changed first.
 
-    A command with `--qt-path` leaves out an option that names a Qt, and then the preset
-    counts again.
+    That alone would be refused, because the folder keeps its Qt. The command leaves out
+    an option that names a Qt, and then the preset counts again.
     """
     project = write_project(tmp_path / "demo", CORE)
     variables = {"Qt6_DIR": str(old / PACKAGE)}
@@ -673,14 +684,20 @@ def test_a_preset_whose_qt_the_project_no_longer_takes(
     assert tool("build", cwd=project).status == 0
     write_project(project, NEWER)
     given = [option.format(qt=old) for option in options]
-    lost = "the -D of this run were not kept; " if given else ""
+    lost = "the -D of this run were not kept; " if "-D" in "".join(given) else ""
+    line = "rm -rf build/dev && devflow4qt build"
     for _ in range(2):
         result = tool("build", *given, cwd=project, env={PREFIXES: str(new)})
         assert end(result) == (
             1,
             f"devflow4qt: {changed(old, new)}{lost}let the project take Qt 6.8.3 "
-            "again, or name Qt 6.10.1 in the preset 'dev'",
+            "again, or name Qt 6.10.1 in the preset 'dev' and build anew, "
+            f"{removes()}: {line}",
         )
+    variables = {"Qt6_DIR": str(new / PACKAGE)}
+    write_presets(project, {"name": "dev", "cacheVariables": variables})
+    run_as_user(line, project, programs_home)
+    assert packages(project) == {new / "lib/cmake"}
 
 
 @pytest.mark.parametrize("option", ["-DQt6_DIR=", "-DQt6_DIR=NOTFOUND"])
@@ -758,14 +775,16 @@ execute_process(COMMAND sleep 60)
     process.terminate()
     assert process.stderr.read().endswith(b"devflow4qt: stopped by SIGTERM\n")
     assert process.wait(timeout=30) == 1
-    if cache == "gone":
+    if cache == "gone":  # so nothing else would know the option
         assert not file.exists()
+        record = replace(record, defines=("X=1",))
     else:
         assert file.read_bytes() == before
     assert record_of(project) == record
     write_project(project, CORE)
     result = tool("build", cwd=project, env={PREFIXES: str(new)})
     assert end(result) == built(old)
+    assert ("X" in read_cache(project / "build/dev")) is (cache == "gone")
     assert steps(project) == [str(old / PACKAGE)]
 
 
@@ -1114,7 +1133,7 @@ def test_a_project_that_asks_for_a_qt_that_is_not_there(
         result = tool("build", *options, *more, cwd=project)
         helps = (
             "install Qt 6.9 or newer and build anew with its folder in the place of "
-            "FOLDER, which loses the variables set in the folder: rm -rf build/dev && "
+            f"FOLDER, {removes()}: rm -rf build/dev && "
             f"{' '.join(['devflow4qt build', *more])} --qt-path FOLDER"
         )
         assert end(result) == (status, f"devflow4qt: {wanted}; {said}{helps}")

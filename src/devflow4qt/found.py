@@ -37,7 +37,12 @@ from devflow4qt.record import (
     remove_file,
     write_record,
 )
-from devflow4qt.suggest import Arguments, remove_and, way_to_another_folder
+from devflow4qt.suggest import (
+    Arguments,
+    remove_and,
+    way_to_another_folder,
+    what_goes,
+)
 
 _FRESH: Final = (3, 24)  # the first version of CMake that has --fresh
 
@@ -208,8 +213,11 @@ def _check_owner(
 
 def check_retry(
     arguments: Arguments, chosen: Build, found: Found, cmake: Program
-) -> None:
-    """Refuse to begin anew after a failed run with a CMake that has no `--fresh`.
+) -> bool:
+    """Tell whether CMake gets `--fresh`, because a failed run has been here.
+
+    Also without a cache, because such a run can have left files in `CMakeFiles/`. A CMake
+    that does not have this option yet goes on beside these files.
 
     Args:
         arguments: What the command that a refusal offers repeats of the run.
@@ -218,11 +226,13 @@ def check_retry(
         cmake: The program CMake; its version can be unknown.
 
     Raises:
-        ToolError: Such a CMake would only say that it does not know this option.
+        ToolError: The failed run has left a cache, and CMake does not have the option.
     """
     version = tuple(map(int, re.findall(r"\d+", cmake.version)[:2]))
     if not found.is_retry or not version or version >= _FRESH:
-        return
+        return found.is_retry
+    if not found.cache:
+        return False
     again = replace(
         arguments,
         qt_path=arguments.qt_path or found.qt_path,
@@ -240,7 +250,7 @@ def check_retry(
 def _way_to_begin_anew(arguments: Arguments, chosen: Build) -> str:
     """Return what helps when a folder cannot be used as it is."""
     if command := remove_and(chosen, arguments):
-        return f"remove it and build again: {command}"
+        return f"build anew, {what_goes(chosen)}: {command}"
     return way_to_another_folder(chosen)
 
 
@@ -331,6 +341,9 @@ def kept_folder(
         defines: The `-D` of this run.
         qt_path: The `--qt-path` that counts for this run.
     """
+    if found.content is Content.ACCEPTED_WITHOUT_CACHE and found.record:
+        tried = replace(found.record, defines=found.defines_with(defines))
+        return _kept_without_cache(chosen.folder, found.record, tried)
     if not found.is_new:
         return kept_cache(chosen.folder)
     tried = Record(
@@ -346,20 +359,17 @@ def kept_folder(
     return _kept_new(chosen.folder, replace(tried, cache_time=time))
 
 
-def keep_without_cache(chosen: Build, found: Found, defines: Sequence[str]) -> None:
+def keep_without_cache(chosen: Build, found: Found) -> None:
     """Let an accepted folder that had no cache have none after a failed run either.
 
     So the next run configures it again with the settings of a new folder, such as the
-    sanitizers. What the cache has from this run goes into the record.
+    sanitizers.
 
     Args:
         chosen: What is built.
         found: What was in its folder.
-        defines: The `-D` of this run.
     """
-    if found.content is Content.ACCEPTED_WITHOUT_CACHE and found.record:
-        kept = replace(found.record, defines=found.defines_with(defines))
-        write_record(chosen.folder, kept)
+    if found.content is Content.ACCEPTED_WITHOUT_CACHE:
         remove_file(chosen.folder / CACHE)
 
 
@@ -396,6 +406,24 @@ def _kept_new(folder: Path, tried: Record) -> Generator[None]:
         raise
     finally:
         write_record(folder, replace(tried, cache_time=_time_as_left(folder)))
+
+
+@contextmanager
+def _kept_without_cache(
+    folder: Path, accepted: Record, tried: Record
+) -> Generator[None]:
+    """Let an accepted folder without a cache keep the `-D` of a run that does not finish.
+
+    They are in its record before CMake starts, so they count again also when the tool is
+    killed. After a refused Qt the record of before comes back.
+    """
+    write_record(folder, tried)
+    try:
+        with kept_cache(folder):
+            yield
+    except QtRefusedError:
+        write_record(folder, accepted)
+        raise
 
 
 @contextmanager

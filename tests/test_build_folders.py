@@ -1,6 +1,5 @@
 """Build folders that `build` refuses or uses, and two runs in one folder."""
 
-import contextlib
 import errno
 import fcntl
 import os
@@ -29,9 +28,11 @@ from tests.support import (
     Result,
     cmake_lines,
     fake_qt,
+    git,
     lock,
     paste,
     plain_cmake,
+    removes,
     snapshot,
     write_presets,
     write_project,
@@ -256,7 +257,7 @@ def paste_suggested(
     result: Result, cwd: Path, programs_home: Path
 ) -> subprocess.CompletedProcess[str]:
     """Run the command at the end of a message as the user who reads it does."""
-    command = result.last.partition("build again: ")[2]
+    command = result.last.partition("set there: ")[2]
     return subprocess.run(
         ["sh", "-c", command],
         cwd=cwd,
@@ -332,7 +333,7 @@ def test_a_project_that_was_moved(
         moved_message(
             project / "build/dev",
             old / "build/dev",
-            f"remove it and build again: {command}",
+            f"build anew, {removes()}: {command}",
             cache=cache,
         ),
     )
@@ -357,7 +358,7 @@ def test_a_preset_folder_that_was_moved(
         moved_message(
             project / "build/own",
             old / "build/own",
-            f"remove it and build again: {command}",
+            f"build anew, {removes('build/own')}: {command}",
         ),
     )
     assert paste_suggested(result, project, programs_home).returncode == 0
@@ -462,10 +463,6 @@ def test_a_moved_folder_around_other_builds(tool: Tool, tmp_path: Path) -> None:
     assert snapshot(project) == before
 
 
-def git(folder: Path, *command: str) -> None:
-    subprocess.run(["git", "-C", folder, *command], check=True)
-
-
 @pytest.mark.parametrize("known", ["a file", "build/install"])
 def test_a_moved_folder_with_what_is_no_build(
     known: str, tool: Tool, tmp_path: Path
@@ -538,14 +535,18 @@ def test_a_moved_build_of_the_tool_outside_of_the_project(
 
 
 @pytest.fixture
-def old_cmake(programs_home: Path, tmp_path: Path) -> dict[str, str]:
-    """The variables of a user who has CMake 3.22.6; what it would do is that of 4.4.5."""
+def old_cmake(
+    programs_home: Path, programs: dict[str, Program], tmp_path: Path
+) -> dict[str, str]:
+    """The variables of a user who has CMake 3.22.6; really it is that of the tool."""
     installed = programs_home / "devflow4qt/programs"
     data = tmp_path / "data/devflow4qt/programs"
     data.mkdir(parents=True)
-    for program in installed.iterdir():
-        name = program.name.replace("cmake-4.4.5", "cmake-3.22.6")
-        (data / name).symlink_to(program)
+    for name, version in (("cmake", "3.22.6"), ("ninja", programs["ninja"].version)):
+        # Under another name than the tool looks for, a test would load it from the network.
+        folder = installed / f"{name}-{programs[name].version}"
+        assert folder.is_dir()
+        (data / f"{name}-{version}").symlink_to(folder)
     return {"XDG_DATA_HOME": str(tmp_path / "data")}
 
 
@@ -564,16 +565,13 @@ def no_fresh(place: str) -> str:
     )
 
 
-@pytest.mark.parametrize("cache", [True, False], ids=["cache", "no cache"])
 def test_a_retry_with_a_cmake_without_fresh(
-    cache: bool, tool: Tool, old_cmake: dict[str, str], tmp_path: Path
+    tool: Tool, old_cmake: dict[str, str], tmp_path: Path
 ) -> None:
     project = project_with_old_cmake(tmp_path / "demo", BROKEN)
     first = tool("build", "-DX=1", "-DY=1", cwd=project, env=old_cmake)
     assert first.status == 1
     assert "/cmake-3.22.6/" in cmake_lines(first.err)[0]
-    if not cache:  # as after a run that was stopped at first
-        (project / "build/dev" / CACHE).unlink()
     write_project(project, STEP)
     before = snapshot(project)
     line = "rm -rf build/dev && devflow4qt build -DX=1 -DY=2 --verbose"
@@ -582,7 +580,7 @@ def test_a_retry_with_a_cmake_without_fresh(
         result = tool(*options, cwd=project, env=old_cmake)
         assert (result.status, result.last) == (
             2,
-            f"{no_fresh('build/dev')}; remove it and build again: {line}",
+            f"{no_fresh('build/dev')}; build anew, {removes()}: {line}",
         )
         assert cmake_lines(result.err + result.out) == []
         assert snapshot(project) == before
@@ -591,6 +589,27 @@ def test_a_retry_with_a_cmake_without_fresh(
     assert (values["X"], values["Y"]) == ("1", "2")
     # A folder that was accepted needs no `--fresh`.
     assert tool("build", cwd=project, env=old_cmake).status == 0
+
+
+@pytest.mark.scenario("build", "Interrupted at first")
+def test_a_retry_without_a_cache_and_without_fresh(
+    tool: Tool, old_cmake: dict[str, str], tmp_path: Path
+) -> None:
+    """As after a run that was stopped at first: there is nothing to forget."""
+    project = project_with_old_cmake(tmp_path / "demo", BROKEN)
+    assert tool("build", "-DX=1", "-DY=1", cwd=project, env=old_cmake).status == 1
+    (project / "build/dev" / CACHE).unlink()
+    write_project(project, STEP)
+    options = ["build", "-DY=2", "--verbose"]
+    dry = tool(*options, "--dry-run", cwd=project, env=old_cmake)
+    result = tool(*options, cwd=project, env=old_cmake)
+    assert (result.status, result.last) == (0, BUILT)
+    lines = cmake_lines(result.err)
+    assert cmake_lines(dry.out)[0] == lines[0]
+    assert "/cmake-3.22.6/" in lines[0]
+    assert "cmake -B build/dev -G Ninja " in lines[0]
+    assert lines[0].endswith(" -DX=1 -DY=2")
+    assert read_cache(project / "build/dev")["CMAKE_BUILD_TYPE"] == "Debug"
 
 
 def test_a_retry_with_the_qt_of_the_run_before(
@@ -608,7 +627,7 @@ def test_a_retry_with_the_qt_of_the_run_before(
 
 
 @pytest.mark.parametrize(
-    ("version", "is_refused"),
+    ("version", "is_old"),
     [
         ("3.23.5", True),
         ("3.9", True),
@@ -617,17 +636,25 @@ def test_a_retry_with_the_qt_of_the_run_before(
         ("", False),  # a dry run cannot always know it
     ],
 )
-def test_which_cmake_can_begin_anew(
-    version: str, is_refused: bool, tmp_path: Path
-) -> None:
+def test_which_cmake_can_begin_anew(version: str, is_old: bool, tmp_path: Path) -> None:
     chosen, arguments = Build(tmp_path, Path("build/dev")), Arguments("build")
     record = Record(tmp_path, accepted=False)
     cmake = Program("cmake", version, tmp_path / "cmake", "uv.lock")
-    for content in (Content.NEW, Content.TRIED, Content.PLAIN_FAILED):
-        refuses = is_refused and content is not Content.PLAIN_FAILED
-        found = Found(content, {}, record)
-        with pytest.raises(ToolError) if refuses else contextlib.nullcontext():
-            check_retry(arguments, chosen, found, cmake)
+
+    def begins_anew(content: Content, record: Record | None = record) -> bool:
+        cache = {} if content is Content.NEW else {"X": "1"}
+        found = Found(content, cache, record)
+        return check_retry(arguments, chosen, found, cmake)
+
+    assert not begins_anew(Content.NEW, None)
+    assert not begins_anew(Content.PLAIN_FAILED)
+    # Without a cache, `--fresh` still removes what the run has left in `CMakeFiles/`.
+    assert begins_anew(Content.NEW) is not is_old
+    if is_old:
+        with pytest.raises(ToolError):
+            begins_anew(Content.TRIED)
+    else:
+        assert begins_anew(Content.TRIED)
 
 
 def test_a_retry_without_fresh_in_a_folder_that_must_stay(

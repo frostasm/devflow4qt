@@ -208,7 +208,7 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
             look_into(given, chosen), choice, defines, chosen
         )
         tell_failed_runs(found, defines, output)
-        check_retry(given, chosen, found, programs[_CMAKE])
+        fresh = check_retry(given, chosen, found, programs[_CMAKE])
         kept = kept_qt(given, chosen, found, choice)
         command, program = configure_command(
             cmake,
@@ -218,6 +218,7 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
             choice,
             kept=kept,
             defines=defines,
+            fresh=fresh,
             short=output.short,
         )
         qt = (kept or choice).certain
@@ -346,7 +347,7 @@ def _configure(plan: _Plan, output: Output, lock: int | None) -> Model:
             raise no_qt
     if model:
         return model
-    keep_without_cache(chosen, found, arguments.defines)
+    keep_without_cache(chosen, found)
     if languages := missing_compilers(events, cache):
         raise no_compiler(languages, place)
     if no_qt:

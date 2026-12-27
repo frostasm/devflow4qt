@@ -4,7 +4,10 @@ Where the commands are compared, `--verbose` is given: without it the tool asks 
 Ninja to print less when nobody watches.
 """
 
+import fcntl
+import os
 import shlex
+import signal
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -17,6 +20,7 @@ from devflow4qt.cmake import Model, read_cache
 from devflow4qt.output import Output
 from devflow4qt.programs import Program
 from devflow4qt.sanitizers import report_lacking_checks
+from tests.processes import wait_until
 from tests.support import (
     BROKEN,
     NEW,
@@ -276,6 +280,56 @@ def test_a_failure_after_the_cache_was_removed(
         "count again"
     ]
     assert notices(tool("build", "--preset", "asan", cwd=project).err) == []
+
+
+@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGKILL])
+def test_a_stop_after_the_cache_was_removed(
+    *,
+    number: signal.Signals,
+    start: Callable[..., subprocess.Popen[bytes]],
+    tool: Tool,
+    programs: dict[str, Program],
+    tmp_path: Path,
+) -> None:
+    """Nothing but the record can know the option, also when the tool was killed."""
+    options = ("build", "--preset", "asan")
+    project = write_project(tmp_path / "demo", STEP, languages="CXX")
+    assert tool(*options, cwd=project).status == 0
+    folder = project / "build/asan"
+    (folder / "CMakeCache.txt").unlink()
+    write_project(
+        project,
+        'message(NOTICE "waiting")\nexecute_process(COMMAND sleep 60)\n',
+        languages="CXX",
+    )
+    process = start(*options, "-DDEMO=ON", cwd=project, stderr=subprocess.PIPE)
+    assert process.stderr
+    assert b"waiting\n" in iter(process.stderr.readline, b"")
+    process.send_signal(number)
+    process.stderr.read()  # until CMake has ended too
+    process.wait()
+    write_project(project, STEP, languages="CXX")
+    wait_until(lambda: is_free(folder))
+    result = tool(*options, "--verbose", cwd=project)
+    assert (result.status, result.last) == (0, BUILT_ASAN)
+    assert cmake_lines(result.err)[0] == asan_line(
+        programs, f"{GCC} {FLAGS}", f"{NEW_ASAN} -DDEMO=ON"
+    )
+    assert notices(result.err) == [
+        "the run before did not finish configuring, so its -DDEMO=ON counts again"
+    ]
+
+
+def is_free(folder: Path) -> bool:
+    """Whether no run has the lock of a build folder."""
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(descriptor)
+    return True
 
 
 @pytest.mark.parametrize(

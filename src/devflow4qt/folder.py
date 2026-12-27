@@ -3,7 +3,6 @@
 import errno
 import fcntl
 import os
-import shutil
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from enum import Enum, auto
@@ -18,6 +17,7 @@ from devflow4qt.record import RECORD, Record, is_leftover, read_record
 
 PLACE_VARIABLE: Final = "CMAKE_CACHEFILE_DIR"  # where the cache was configured
 BUILDS: Final = "build"  # the folder of a project for its build folders
+PRESETS: Final = "CMakePresets.json"
 # The folders below build/ that the tool keeps for itself (docs/project-interface.md).
 _RESERVED: Final = ("check", "install", "pre-push")
 _CMAKE_FILES: Final = "CMakeFiles"
@@ -168,8 +168,8 @@ def is_disposable(folder: Path, project: Path) -> bool:
     Returns:
         Whether the folder is inside of the project, with links resolved, looks like a
         build, and holds nothing else: no other build folder, no folder that the tool
-        keeps for itself, no repository and no file that git knows; False in doubt, as
-        when not all of it can be looked through.
+        keeps for itself, no repository, no presets and no file that git knows; False in
+        doubt, as when not all of it can be looked through.
 
     Raises:
         Stopped: A signal has asked the tool to stop.
@@ -181,7 +181,7 @@ def is_disposable(folder: Path, project: Path) -> bool:
         return (
             _looks_like_a_build(place)
             and not _holds_a_reserved_folder(place, root)
-            and not _holds_a_build_or_a_repository(place)
+            and not _holds_more_than_a_build(place)
             and not _may_hold_files_of_git(place)
         )
     except OSError:
@@ -292,12 +292,16 @@ def _holds_a_reserved_folder(folder: Path, project: Path) -> bool:
     )
 
 
-def _holds_a_build_or_a_repository(folder: Path) -> bool:
-    """Whether a folder holds what is no part of the build in it."""
+def _holds_more_than_a_build(folder: Path) -> bool:
+    """Whether a folder holds another build, a repository or presets.
+
+    Conan writes such presets there, and those of the project include them: without them
+    CMake cannot read any preset.
+    """
     for below, folders, files in folder.walk(on_error=_raise):
         way = below.relative_to(folder).parts
         is_own = bool(way) and way[0] in _OWN_BUILDS
-        if _REPOSITORY in (*folders, *files) and not is_own:
+        if not is_own and (_REPOSITORY in (*folders, *files) or PRESETS in files):
             return True
         if way and (RECORD in files or (CACHE in files and not is_own)):
             return True
@@ -307,10 +311,10 @@ def _holds_a_build_or_a_repository(folder: Path) -> bool:
 def _may_hold_files_of_git(folder: Path) -> bool:
     """Whether git knows a file in a folder, or gives no answer.
 
-    Without git, or without a repository around the folder, there is nothing to ask.
+    Without a repository around the folder, there is nothing to ask.
     """
     around = ((above / _REPOSITORY).exists() for above in (folder, *folder.parents))
-    if not any(around) or shutil.which("git") is None:
+    if not any(around):
         return False
     question = Command(("git", "ls-files"), folder, dict.fromkeys(_OF_A_HOOK))
     try:

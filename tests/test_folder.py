@@ -27,7 +27,7 @@ from devflow4qt.found import Content, find_content
 from devflow4qt.output import Output, Status, Stopped, ToolError
 from devflow4qt.qt import Qt
 from devflow4qt.record import RECORD, Record, kept_cache, read_record, write_record
-from tests.support import not_as_root
+from tests.support import git, not_as_root
 
 CACHE = "CMakeCache.txt"
 # The name of a new record that a killed write has left.
@@ -109,8 +109,8 @@ def a_known_file(name: str, repository: str = "project") -> Step:
 
     def step(root: Path) -> None:
         a_file(name)(root)
-        for command in (("init", "--quiet"), ("add", "--force", root / name)):
-            subprocess.run(["git", "-C", root / repository, *command], check=True)
+        git(root / repository, "init", "--quiet")
+        git(root / repository, "add", "--force", str(root / name))
 
     return step
 
@@ -1490,6 +1490,24 @@ def a_build(folder: str, project: str = "project") -> Step:
             "project/build/dev",
             [
                 a_build("project/build/dev"),
+                a_file("project/build/dev/generators/CMakePresets.json"),
+            ],
+            False,
+            id="presets that Conan has written for the project to include",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_build("project/build/dev"),
+                a_file("project/build/dev/_deps/a-src/CMakePresets.json"),
+            ],
+            True,
+            id="with sources in _deps/ that have presets",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_build("project/build/dev"),
                 a_known_file(
                     "project/build/dev/_deps/a-src/x", "project/build/dev/_deps/a-src"
                 ),
@@ -1530,26 +1548,28 @@ def test_disposable_in_a_hook_of_git(
     known: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Git tells its hooks another index and repository than those of the folder."""
+    # The tests can run in such a hook too, and their own git must not follow it either.
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "other/.git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "other"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "none"))
     project = made(
         tmp_path,
         a_build("project/build"),
         a_known_file(f"project/{'build/' if known else ''}package.sh"),
         a_known_file("other/x", "other"),
     )
-    monkeypatch.setenv("GIT_DIR", str(tmp_path / "other/.git"))
-    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "other"))
-    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "none"))
     assert is_disposable(project / "build", project) is not known
 
 
+@pytest.mark.parametrize("repository", [False, True])
 def test_disposable_without_git(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    repository: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    project = made(
-        tmp_path, a_build("project/build"), a_known_file("project/build/package.sh")
-    )
+    project = made(tmp_path, a_build("project/build"))
+    if repository:
+        a_known_file("project/CMakeLists.txt")(tmp_path)
     monkeypatch.setenv("PATH", str(tmp_path))
-    assert is_disposable(project / "build", project)
+    assert is_disposable(project / "build", project) is not repository
 
 
 def test_disposable_with_a_git_that_does_not_start(

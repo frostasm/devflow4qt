@@ -115,6 +115,11 @@ def built(qt: Path, version: str = "6.8.3") -> tuple[int, str]:
     return 0, f"devflow4qt: built build/dev (Debug) with Qt {version} in {qt}"
 
 
+def removes(folder: Path | str = "build/dev") -> str:
+    """Return what every message says about the line that removes a build folder."""
+    return f"which removes everything in {folder}, also the variables set there"
+
+
 def cmake_lines(text: str) -> list[str]:
     """Return the lines of an output with which the tool has started CMake."""
     return [line for line in text.splitlines() if _CMAKE_LINE.fullmatch(line)]
@@ -195,6 +200,25 @@ def lock(folder: Path) -> None:
     )
     if offline.returncode:
         subprocess.run(command, cwd=folder, check=True)
+
+
+def git(folder: Path, *arguments: str) -> None:
+    """Run git without what a hook or the settings of the caller would add.
+
+    Git tells its hooks the repository in variables, and `pre-push` runs the tests. With
+    these, a test would change the index of the developer.
+    """
+    env = {
+        name: value for name, value in os.environ.items() if not name.startswith("GIT_")
+    }
+    identity = ("-c", "user.name=test", "-c", "user.email=test@example.com")
+    subprocess.run(
+        ["git", *identity, *arguments],
+        cwd=folder,
+        env={**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+        capture_output=True,
+        check=True,
+    )
 
 
 def contents(folder: Path) -> dict[str, bytes]:

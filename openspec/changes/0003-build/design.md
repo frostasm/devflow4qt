@@ -103,7 +103,7 @@ The tool writes the record before anything else into a new folder, so a first ru
 |---|---|---|
 | a record `accepted` and a cache | that of the record | as it is |
 | a record `accepted`, no cache | that of the record, which is handed over | with the settings of a new folder and the `-D` of failed runs since then |
-| no cache, or the cache that a failed run of the tool has left | none, the folder is new | with the settings of a new folder; after a failed run also with its options and with `--fresh` |
+| no cache, or the cache that a failed run of the tool has left | none, the folder is new | with the settings of a new folder; after a failed run also with its options and with `--fresh`; without a cache a CMake that does not have this option goes on without it |
 | `CMakeFiles/TargetDirectories.txt`, which every generator writes at the end, also without rules for the installation (tried) | that of the cache: plain CMake has made it | as it is |
 | anything else: plain CMake has failed, or the tool was killed | none, the folder is new | with the settings of a new folder that the cache lacks |
 
@@ -231,7 +231,7 @@ The status is 3 only with a proof from this run. The tool remembers `CMakeFiles/
 | the last event `find-v1` for `CMAKE_C_COMPILER` or `CMAKE_CXX_COMPILER` has `found: false`, and the cache calls this compiler `NOTFOUND` | no compiler |
 | the last event `find_package-v1` is for `Qt6`, or for `QT` with `Qt6` in its names, it is required and `found: null`, the cache has `Qt6_DIR-NOTFOUND` or `QT_DIR-NOTFOUND`, | no Qt that fits; `version_request` says which one was asked for, with `EXACT` and the upper end of a range |
 
-When no Qt fits and a direct name is there, the status is 1 all the same: the project did not accept the named one. For a folder that has a Qt, the commands also remove the folder (9). When no Qt in `~/Qt` fits such a folder, the last line has this command with the word `FOLDER` for the Qt that has to be installed.
+When no Qt fits and a direct name is there, the status is 1 all the same: the project did not accept the named one. For a folder that has a Qt, the commands also remove the folder (9). When no Qt in `~/Qt` fits such a folder, the last line has this command with the word `FOLDER` for the Qt that has to be installed. When the preset names the Qt of the folder, the message says to name another one there, and has the command that removes the folder and builds this preset: the new name alone would be refused.
 
 Everything else is 1, also a `CXX` of the caller that is not there: CMake names it. CMake 4.1 or newer writes these events; with an older one that a project has named, a failure is 1. The log is YAML, but CMake always writes it in the same form, one key in a line, so a reader for these keys is enough.
 
@@ -249,8 +249,8 @@ absolute unless the user is in the folder of the project. When the user is in th
 - is in the project, and looks like a build: it has a record or `CMakeFiles/`;
 - holds no other build folder. Only a cache below `_deps/` or `CMakeFiles/` is a part of the build itself. Any other one counts as another build, also that of an `ExternalProject`: where its sources are does not prove whose it is;
 - holds no folder that the tool keeps for itself, such as `build/install`;
-- holds no repository outside of `_deps/`, and no file that git knows. Without a repository around it this is not asked. When git gives no answer, also because it is not on the computer, the command is not shown. The question leaves out the variables with which git tells its hooks another repository;
-- holds nothing that the next run needs: the Python of the tool, `--project`, `--qt-path`, a path in a `-D` or in a variable of the preset, or the file of the tool chain that the cache names, which Conan writes into the build folder.
+- holds no repository and no `CMakePresets.json` outside of `_deps/` and `CMakeFiles/`, and no file that git knows. Conan writes such presets there, and those of the project include them (tried). Without a repository around it this is not asked. When git gives no answer, also because it is not on the computer, the command is not shown. The question leaves out the variables with which git tells its hooks another repository;
+- holds nothing that the next run needs: the Python of the tool, `--project`, `--qt-path`, a path in a `-D` or in a variable of the preset, also of its environment, or the file of the tool chain that the cache names, which Conan writes into the build folder. A relative name of this file counts from the build folder too.
 
 Files of the user in it that git does not know cannot be told from those of a build step, so each message says that everything in the folder is removed.
 

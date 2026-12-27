@@ -14,6 +14,7 @@ import pytest
 from devflow4qt.cmake import read_cache
 from devflow4qt.programs import Program
 from devflow4qt.qt import Qt
+from devflow4qt.qt_choice import defines_without_qt
 from devflow4qt.record import Record, read_record
 from tests.support import (
     BROKEN,
@@ -33,6 +34,7 @@ from tests.support import (
     packages,
     paste,
     plain_cmake,
+    removes,
     run_as_user,
     write_presets,
     write_project,
@@ -631,19 +633,44 @@ def test_a_folder_for_cmake_that_is_not_used(
 ) -> None:
     """`CMAKE_PREFIX_PATH` is a name too, but a project can do without this Qt."""
     project = write_project(tmp_path / "demo", NEWER)
-    option = f"-D{PREFIXES}=/other;{old}"
+    option = f"-D{PREFIXES}:PATH=/other;{old};/more"
     env = {PREFIXES: str(new)}
-    result = tool("build", option, cwd=project, env=env)
+    result = tool("build", option, "-DDEMO=ON", cwd=project, env=env)
     assert end(result) == (
         1,
         f"devflow4qt: the project did not accept Qt 6.8.3 in {old} "
         f"(named by -D{PREFIXES}): CMake has taken Qt 6.10.1 in {new} for build/dev; "
         f"{OR_NONE}",
     )
-    assert end(tool("build", cwd=project, env=env)) == built(new, "6.10.1")
+    # Only the refused Qt goes, not the other libraries.
+    record = read_record(project / "build/dev")
+    assert record
+    assert record.defines == (f"{PREFIXES}:PATH=/other;/more", "DEMO=ON")
+    result = tool("build", "--qt-path", str(new), cwd=project)
+    assert end(result) == built(new, "6.10.1")
+    assert read_cache(project / "build/dev")[PREFIXES] == "/other;/more"
     without = write_project(tmp_path / "without", NEWER_IF_THERE)
     assert end(tool("build", option, cwd=without)) == (0, BUILT)
     assert read_record(without / "build/dev") == Record(without, accepted=True)
+
+
+@pytest.mark.parametrize(
+    ("define", "left"),
+    [
+        (f"{PREFIXES}={{qt}}", ""),
+        (f"{PREFIXES}:PATH=qt/6.8.3", ""),
+        (f"{PREFIXES}:PATH=/a=b;{{qt}};c", f"{PREFIXES}:PATH=/a=b;c"),
+        (f"{PREFIXES}=/other", f"{PREFIXES}=/other"),
+        (f"{PREFIXES}=", f"{PREFIXES}="),  # it takes back that of a preset
+    ],
+)
+def test_what_is_left_of_the_folders_for_cmake(
+    define: str, left: str, old: Path, tmp_path: Path
+) -> None:
+    given = (define.format(qt=old),)
+    assert defines_without_qt(given, tmp_path) == given
+    left_ones = (left,) if left else ()
+    assert defines_without_qt(given, tmp_path, prefixes=True) == left_ones
 
 
 def won(old: Path, new: Path, by: str, variable: str, command: str) -> str:
@@ -1100,16 +1127,25 @@ def test_another_name_replaces_that_of_a_failed_run(
     assert record.qt_path == (str(new) if who == "--qt-path" else "")
 
 
+@pytest.mark.parametrize("who", ["--qt-path", "environment of a preset"])
 def test_the_folders_of_other_libraries_stay(
-    tool: Tool, old: Path, new: Path, tmp_path: Path
+    who: str, tool: Tool, old: Path, new: Path, tmp_path: Path
 ) -> None:
-    """A direct name wins over them, so nothing of `CMAKE_PREFIX_PATH` has to go."""
+    """A direct name wins over them, so nothing of `CMAKE_PREFIX_PATH` has to go.
+
+    Beside another `CMAKE_PREFIX_PATH` only its Qt goes.
+    """
     project = write_project(tmp_path / "demo", BROKEN)
     prefixes = f"/other;{old}"
     assert tool("build", f"-D{PREFIXES}={prefixes}", cwd=project).status == 1
     write_project(project, CORE)
-    result = tool("build", "--qt-path", str(new), cwd=project)
-    assert end(result) == built(new, "6.10.1")
+    options = ["--qt-path", str(new)] if who == "--qt-path" else []
+    if not options:
+        prefixes = "/other"
+        environment = {PREFIXES: str(new)}
+        write_presets(project, {"name": "dev", "environment": environment})
+    result = tool("build", *options, cwd=project)
+    assert result.last.endswith(f" with Qt 6.10.1 in {new}")
     assert read_cache(project / "build/dev")[PREFIXES] == prefixes
 
 
@@ -1417,7 +1453,7 @@ def test_the_qt_of_the_system(
     assert notices(result.err) == [
         *said,
         f"CMake has taken Qt 6.4.2 in {system} for build/dev, and ~/Qt also has "
-        f"Qt 6.8.3 in {kit}; to build with Qt 6.8.3: {command}",
+        f"Qt 6.8.3 in {kit}; to build with Qt 6.8.3, run this line, {removes()}: {command}",
     ]
     assert notices(tool("build", cwd=here, env=env).err) == said
     run_as_user(command, here, programs_home, env)
@@ -1445,7 +1481,8 @@ def test_several_qts_in_the_home_folder(
     assert notices(result.err) == [
         f"{RUN_BEFORE} -DDEMO=ON counts again",
         f"CMake has taken Qt 6.8.3 in {link} for build/dev, and ~/Qt also has "
-        f"Qt 6.10.1 in {kits[0]}, Qt 6.4.2 in {kits[2]}; to build with Qt 6.10.1: "
+        f"Qt 6.10.1 in {kits[0]}, Qt 6.4.2 in {kits[2]}; to build with Qt 6.10.1, "
+        f"run this line, {removes()}: "
         f"rm -rf build/dev && devflow4qt build --qt-path {kits[0]} -DDEMO=ON",
     ]
 
@@ -1536,6 +1573,6 @@ def test_the_notice_after_plain_cmake_has_failed(
     assert result.status == 0
     (notice,) = notices(result.err)
     assert notice.endswith(
-        f"; the variables of plain CMake get lost; to build with Qt 6.8.3: "
+        f"; to build with Qt 6.8.3, run this line, {removes()}: "
         f"rm -rf build/dev && devflow4qt build --qt-path {kit}"
     )

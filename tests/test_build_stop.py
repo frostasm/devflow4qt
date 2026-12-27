@@ -341,18 +341,29 @@ def hears_and_waits(number: int) -> bool:
 @pytest.mark.scenario("cli", "Reader that has stopped")
 @pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
 @pytest.mark.parametrize(
-    ("options", "into"),
-    [("", "2>full"), ("--dry-run", ">full"), ("--dry-run", ">full 2>&1")],
-    ids=["errors", "output", "both"],
+    ("options", "into", "blocked"),
+    [
+        ("", "2>full", []),
+        ("--dry-run", ">full", []),
+        ("--dry-run", ">full 2>&1", []),
+        ("", "2>full", [signal.SIGALRM]),
+    ],
+    ids=["errors", "output", "both", "caller that blocks SIGALRM"],
 )
 def test_nobody_empties_the_pipe_of_the_tool(
-    options: str, into: str, number: signal.Signals, tmp_path: Path
+    options: str,
+    into: str,
+    blocked: list[signal.Signals],
+    number: signal.Signals,
+    tmp_path: Path,
 ) -> None:
     project = write_project(tmp_path / "project")
     command = ("sh", "-c", f'exec "$0" "$@" {options} {into}', *TOOL)
     with pipe_without_reading(project / "full") as pipe:
         fill(pipe)
+        before = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
         with running_tool(project, *command) as (process, _):
+            signal.pthread_sigmask(signal.SIG_SETMASK, before)
             wait_until(lambda: hears_and_waits(process.pid))
             process.send_signal(number)
             assert process.wait(SOON_S) == 1

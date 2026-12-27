@@ -160,22 +160,33 @@ def defines_without_qt(
     Args:
         defines: The `-D`, each as NAME=VALUE.
         project: The folder of the project, where CMake runs.
-        prefixes: Whether a `CMAKE_PREFIX_PATH` with a Qt 6 is left out too; it can also
-            lead to other libraries.
+        prefixes: Whether the folders with a Qt 6 in `CMAKE_PREFIX_PATH` are left out
+            too; the others in it stay, which can lead to other libraries.
     """
-    return tuple(
-        define
-        for define in defines
-        if not _names_a_qt(*name_and_value(define), project, prefixes=prefixes)
-    )
+    others = []
+    for define in defines:
+        name, value = name_and_value(define)
+        is_set = value and not is_not_found(value)
+        if is_set and name in FOLDER_VARIABLES + ROOT_VARIABLES:
+            continue
+        if is_set and name == PREFIX_VARIABLE and prefixes:
+            left = _folders_without_qt(value, project)
+            if not left:
+                continue
+            others.append(f"{define.partition('=')[0]}={left}")
+        else:
+            others.append(define)
+    return tuple(others)
 
 
-def _names_a_qt(name: str, value: str, project: Path, *, prefixes: bool) -> bool:
-    if name == PREFIX_VARIABLE:
-        named = named_by({name: value}, "", environment=False, base=project)
-        return prefixes and bool(named)
-    is_set = bool(value) and not is_not_found(value)
-    return is_set and name in FOLDER_VARIABLES + ROOT_VARIABLES
+def _folders_without_qt(value: str, project: Path) -> str:
+    """Return a `CMAKE_PREFIX_PATH` of `-D` without the folders that have a Qt 6."""
+
+    def has_qt(folder: str) -> bool:
+        values = {PREFIX_VARIABLE: folder}
+        return bool(named_by(values, "", environment=False, base=project))
+
+    return ";".join(folder for folder in value.split(";") if not has_qt(folder))
 
 
 @dataclass(frozen=True)
@@ -399,7 +410,7 @@ def no_qt_found(
     place: str,
     lost: str,
     offer: Callable[[QtRequest], str | None],
-) -> ToolError | None:
+) -> QtRefusedError | None:
     """Return the end of a run in which a required search for Qt 6 has found none.
 
     Args:
@@ -425,7 +436,7 @@ def no_qt_found(
         helps = offer(request) or (
             f"install {request} and name its folder with --qt-path"
         )
-    return ToolError("; ".join(filter(None, (wanted, lost, helps))), status)
+    return QtRefusedError("; ".join(filter(None, (wanted, lost, helps))), status)
 
 
 def _taken(model: Model | None, cache: Mapping[str, str]) -> list[Qt]:

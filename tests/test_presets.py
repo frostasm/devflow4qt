@@ -46,6 +46,14 @@ def ask(
     return preset
 
 
+def and_own(cmake: Path, values: Mapping[str, str]) -> dict[str, str]:
+    """Return the variables of a preset with those that CMake always has."""
+    programs = {"COMMAND": "cmake", "CPACK_COMMAND": "cpack", "CTEST_COMMAND": "ctest"}
+    own = {f"CMAKE_{name}": str(cmake.with_name(it)) for name, it in programs.items()}
+    (root,) = cmake.parents[1].glob("share/cmake-*")
+    return {**own, "CMAKE_ROOT": str(root), **values}
+
+
 def files_of(folder: Path) -> list[Path]:
     return sorted(folder.rglob("*"))
 
@@ -70,13 +78,16 @@ def test_a_preset(cmake: Path, project: Path) -> None:
     assert ask(cmake, project, "mine") == Preset(
         name="mine",
         folder=project / "out/mine",
-        values={
-            "CMAKE_BUILD_TYPE": "Release",
-            "CMAKE_PREFIX_PATH": '/a b;/c"d',
-            "CMAKE_INSTALL_RPATH_USE_LINK_PATH": "FALSE",
-            "Qt6_DIR": "",
-            "OTHER": "1",
-        },
+        values=and_own(
+            cmake,
+            {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_PREFIX_PATH": '/a b;/c"d',
+                "CMAKE_INSTALL_RPATH_USE_LINK_PATH": "FALSE",
+                "Qt6_DIR": "",
+                "OTHER": "1",
+            },
+        ),
         environment={"KIND": "x y", "Qt6_ROOT": "/qt"},
         changes={"KIND": ("x y",), "Qt6_ROOT": ("/qt",)},
         untold=(),
@@ -88,26 +99,28 @@ def test_every_variable_of_a_preset_counts(cmake: Path, project: Path) -> None:
     """Also one with a name or a type that CMake or the question itself uses."""
     names = (
         *("CMAKE_MAKE_PROGRAM", "Qt6_ROOT", "CMAKE_BINARY_DIR", "CMAKE_GENERATOR"),
+        "CMAKE_COMMAND",
         *("names", "name", "type", "value", "count", "INTERNAL", "BOOL"),
         *("x y", "a:b", "ü", "$ENV{HOME}"),
     )
     values = {name: f"a;b\n'\"$X \\ of {name}" for name in names}
-    internal = {"type": "INTERNAL", "value": "x"}
+    hidden = dict.fromkeys(("HIDDEN", "CMAKE_HIDDEN"), "x")
+    internal = {name: {"type": "INTERNAL", "value": "x"} for name in hidden}
     write_presets(
         project,
         {
             "name": "mine",
-            "cacheVariables": {**values, "HIDDEN": internal, "NOTHING": None},
+            "cacheVariables": {**values, **internal, "NOTHING": None},
         },
         {"name": "folders", "toolchainFile": "/tools.cmake", "installDir": "/inst"},
         {"name": "bare", "generator": "Ninja"},
     )
-    assert ask(cmake, project, "mine").values == {**values, "HIDDEN": "x"}
-    assert ask(cmake, project, "folders").values == {
-        "CMAKE_TOOLCHAIN_FILE": "/tools.cmake",
-        "CMAKE_INSTALL_PREFIX": "/inst",
-    }
-    assert ask(cmake, project, "bare").values == {}
+    assert ask(cmake, project, "mine").values == and_own(cmake, {**values, **hidden})
+    assert ask(cmake, project, "folders").values == and_own(
+        cmake,
+        {"CMAKE_TOOLCHAIN_FILE": "/tools.cmake", "CMAKE_INSTALL_PREFIX": "/inst"},
+    )
+    assert ask(cmake, project, "bare").values == and_own(cmake, {})
 
 
 # What the question uses itself, now and in an earlier version.
@@ -160,7 +173,7 @@ def test_a_preset_cannot_change_the_question(
     assert ask(cmake, project, "mine") == Preset(
         name="mine",
         folder=project / "build/mine",
-        values={"A": "1", "Z": "2"},
+        values=and_own(cmake, {"A": "1", "Z": "2"}),
         environment={"KIND": "x"},
         changes={"KIND": ("x",)},
         untold=(),
@@ -178,7 +191,7 @@ def test_a_caller_with_the_names_of_the_question(
         monkeypatch.setenv(name, str(file))
     write_presets(project, {"name": "mine", "cacheVariables": {"A": "1"}})
     preset = ask(cmake, project, "mine")
-    assert (preset.values, preset.environment) == ({"A": "1"}, {})
+    assert (preset.values, preset.environment) == (and_own(cmake, {"A": "1"}), {})
     assert file.read_text(encoding="utf-8") == "of the user"
 
 
@@ -388,7 +401,7 @@ def test_the_cache_does_not_count(
     assert configure(programs, project, "-G", "Ninja", *old).returncode == 0
     preset = ask(cmake, project, "mine")
     assert preset.folder == project / "build"
-    assert preset.values == {"CMAKE_PREFIX_PATH": "/new"}
+    assert preset.values == and_own(cmake, {"CMAKE_PREFIX_PATH": "/new"})
 
 
 def test_a_folder_that_was_moved(

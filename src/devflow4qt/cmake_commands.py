@@ -55,6 +55,7 @@ def configure_command(
     *,
     kept: KeptQt | None,
     defines: Sequence[str],
+    fresh: bool,
     short: bool,
 ) -> tuple[Command, BuildProgram]:
     """Return the command that configures the folder of a build.
@@ -67,6 +68,7 @@ def configure_command(
         choice: What names a Qt.
         kept: The Qt that the folder keeps; None when it can still get any.
         defines: The `-D` of this run.
+        fresh: Whether CMake has to forget what a failed run has left.
         short: Whether CMake has to print little.
 
     Returns:
@@ -76,6 +78,8 @@ def configure_command(
     options, program = _configure_options(
         chosen, found, choice, defines, str(ninja.path)
     )
+    if fresh:
+        options.insert(0, "--fresh")
     if short:
         options.append(LOG_LEVEL)
     variables = _configure_variables(chosen, found, options, kept or choice)
@@ -169,8 +173,8 @@ def _configure_options(
     if chosen.preset:
         options = ["--preset", chosen.preset.name, *options]
         values = chosen.preset.values
-    if found.is_retry:
-        options, cache = ["--fresh", *options], {}
+    if found.is_retry:  # then there is none, or CMake forgets it
+        cache = {}
     # No cache has the options of the failed runs, so CMake gets them again.
     defines = found.defines_with(defines)
     given = {**values, **values_of(defines)}

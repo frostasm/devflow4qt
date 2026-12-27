@@ -15,7 +15,7 @@ from devflow4qt.build_choice import DEFAULT_BUILD, Build
 from devflow4qt.cmake import read_cache
 from devflow4qt.defines import define_options, values_of
 from devflow4qt.folder import PLACE_VARIABLE, is_disposable
-from devflow4qt.output import COMMAND
+from devflow4qt.output import COMMAND, shown
 from devflow4qt.qt import real_path
 
 _TOOLCHAIN: Final = "CMAKE_TOOLCHAIN_FILE"
@@ -105,6 +105,16 @@ def remove_and(chosen: Build, arguments: Arguments) -> str | None:
     return f"{change}rm -rf {shlex.quote(str(name))} && {suggest(arguments)}"
 
 
+def what_goes(chosen: Build) -> str:
+    """Return what every message says about the line of `remove_and`.
+
+    Files of the user among those of the build cannot be told from what a build step has
+    made, so the message is all that protects them.
+    """
+    place = shown(chosen.place)
+    return f"which removes everything in {place}, also the variables set there"
+
+
 def way_to_another_folder(chosen: Build) -> str:
     """Return what helps when a build folder must be neither used nor removed."""
     if chosen.preset:
@@ -170,17 +180,25 @@ def _needs(chosen: Build, arguments: Arguments) -> bool:
 
 
 def _paths(chosen: Build, arguments: Arguments) -> Iterator[Path]:
-    """Yield what can be a path of a run: its Python, its options and its variables."""
+    """Yield what can be a path of a run: its Python, its options and its variables.
+
+    Also what an option replaces in the preset: the run after this one needs it again.
+    """
     yield Path(sys.executable)
     for path in (arguments.project, arguments.qt_path):
         if path is not None:
             yield Path.cwd() / path
-    for value in values_of(arguments.defines).values():
-        yield from (chosen.project / item for item in value.split(";"))
-    # A preset can name this file too, and Conan writes it into the build folder.
     cache = read_cache(chosen.folder)
-    if toolchain := cache.get(_TOOLCHAIN):
-        yield Path(toolchain)
-        # The cache names the place of before when the folder was moved.
-        below = toolchain.removeprefix(cache.get(PLACE_VARIABLE, ""))
-        yield Path(f"{chosen.folder}{below}")
+    values = list(values_of(arguments.defines).items())
+    values.append((_TOOLCHAIN, cache.get(_TOOLCHAIN, "")))
+    if chosen.preset:
+        values += chosen.preset.values.items()
+        for value in chosen.preset.environment.values():
+            yield from (chosen.project / item for item in value.split(os.pathsep))
+    for name, value in values:
+        yield from (chosen.project / item for item in value.split(";"))
+        if name == _TOOLCHAIN and value:
+            # CMake looks for it in the build folder first, and Conan writes it there. The
+            # cache names the place of before when the folder was moved.
+            below = value.removeprefix(f"{cache.get(PLACE_VARIABLE, '')}/")
+            yield chosen.folder / below

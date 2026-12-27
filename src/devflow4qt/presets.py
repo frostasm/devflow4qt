@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Final, NamedTuple
 
-from devflow4qt.folder import BUILDS
+from devflow4qt.folder import BUILDS, PRESETS
 from devflow4qt.output import (
     COMMAND,
     Output,
@@ -24,7 +24,7 @@ from devflow4qt.output import (
 from devflow4qt.process import Command, Value, Variable, ask
 from devflow4qt.qt import real_path
 
-_FILES: Final = ("CMakePresets.json", "CMakeUserPresets.json")
+_FILES: Final = (PRESETS, "CMakeUserPresets.json")
 _QUESTION: Final = Path(__file__).with_name("data") / "ask.cmake"
 # The variables that tell ask.cmake where to write the answer, and with which Python.
 _ANSWER_FILE: Final = "DEVFLOW4QT_ASK_FILE"
@@ -44,7 +44,8 @@ class Preset:
     Attributes:
         name: Its name.
         folder: Its build folder: `build/NAME` in the project when it names none.
-        values: The variables of CMake that it sets, also those without a value.
+        values: The variables of CMake that it sets, also those without a value, and the
+            few that CMake always has: `CMAKE_ROOT` and the paths of its programs.
         environment: The variables of the environment that it changes, as programs get
             them.
         changes: The same variables, with the variables of the caller in them only named.

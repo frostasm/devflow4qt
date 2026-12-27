@@ -1,9 +1,7 @@
 """Which project `devflow4qt build` builds, started as a user starts it."""
 
-import os
 import shlex
 import shutil
-import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
@@ -19,6 +17,7 @@ from tests.support import (
     Result,
     contents,
     fake_qt,
+    git,
     paste,
     write_project,
 )
@@ -29,21 +28,6 @@ SEVERAL: Final = (
     "devflow4qt: several folders from here up are projects; "
     "run again with --project . or --project ../.."
 )
-
-
-def git(folder: Path, *arguments: str) -> None:
-    """Run git without what a hook or the settings of the caller would add."""
-    env = {
-        name: value for name, value in os.environ.items() if not name.startswith("GIT_")
-    }
-    identity = ("-c", "user.name=test", "-c", "user.email=test@example.com")
-    subprocess.run(
-        ["git", *identity, *arguments],
-        cwd=folder,
-        env={**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
-        capture_output=True,
-        check=True,
-    )
 
 
 @pytest.mark.scenario("cli", "Subfolder")

@@ -121,6 +121,18 @@ def test_short_output(
     os.close(reader)
 
 
+@pytest.mark.parametrize("how", [signal.SIG_BLOCK, signal.SIG_UNBLOCK])
+def test_the_caller_keeps_its_signals(how: int) -> None:
+    own = {signal.SIGALRM}
+    before = signal.pthread_sigmask(how, own)
+    try:
+        Output().last("a line")
+        blocked = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+        assert blocked & own == (own if how == signal.SIG_BLOCK else set())
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
 @pytest.mark.parametrize("open_stream", [pipe, terminal])
 def test_a_reader_that_is_gone_stops_the_tool(
     open_stream: Callable[[], tuple[int, TextIO]], monkeypatch: pytest.MonkeyPatch
