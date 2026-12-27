@@ -10,8 +10,8 @@ without a display with an advice that does not help.
 
 - New: `devflow4qt test` builds the project like `devflow4qt build` and then runs its tests with CTest.
 - New: names of tests, and `--label`, choose some of them. A name that no test has is an error.
-- New: errors that a program of the build `asan` reports make its test fail.
-- New: tests with windows run without a display.
+- New: a finding of the sanitizer for undefined behavior makes the test fail, unless the test itself says otherwise.
+- New: without a display, Qt draws the windows of the tests nowhere instead of failing.
 
 ## Capabilities
 

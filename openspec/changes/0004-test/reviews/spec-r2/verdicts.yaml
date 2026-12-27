@@ -1,0 +1,26 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: close the gaps in the requirements of test after a second review"
+note: >-
+  What the models had only read was tried first with CTest 4.4.5: tests that are switched off after they have run, a skipped test with a passing fixture, tests of one configuration, and a run that is stopped.
+findings: 24
+taken_over: all others
+same:
+  - [claude-opus-5-6 1, gpt-6.3-astra 3]
+  - [claude-opus-5-6 3 and 9, gpt-6.3-astra 9]
+  - [claude-opus-5-6 4, gpt-6.3-astra 2]
+  - [claude-opus-5-6 5 and 7, gpt-6.3-astra 10]
+  - [claude-opus-5-6 6, gpt-6.3-astra 8]
+rejected:
+  - finding: claude-opus-5-6 9, in part
+    reason: >-
+      No notice for `QT_QPA_PLATFORM=offscreen`: the printed commands name it, and a notice in every run of a CI helps nobody.
+  - finding: gpt-6.3-astra 1, in part
+    reason: >-
+      A build step that writes into the test files of CMake is not looked for. No project was found that does it, and CMake writes these files itself.
+  - finding: gpt-6.3-astra 5, in part
+    reason: >-
+      Two tests of one name in different folders cannot be told apart, and the message does not mention it. D02 says that all of them run.
+  - finding: gpt-6.3-astra 7, in part
+    reason: >-
+      When the lines of CTest are shown, the tests that were running stand at the end of the output already. The last line names them only when these lines are left out.
