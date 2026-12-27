@@ -609,6 +609,22 @@ def test_a_file_that_cannot_be_marked(mode: int, tmp_path: Path) -> None:
     assert error.value.status == Status.WRONG
 
 
+@not_as_root
+def test_a_named_folder_that_nobody_can_search(tmp_path: Path) -> None:
+    written(tmp_path, 'subdirs("closed")\n')
+    folder = tmp_path / "closed"
+    file = written(folder, HEADER) / TEST_FILE
+    folder.chmod(0)
+    try:
+        with pytest.raises(ToolError) as error:
+            ctest.mark_test_files(tmp_path)
+    finally:
+        folder.chmod(0o755)
+    assert str(error.value) == (
+        f"cannot mark {file}: Permission denied; allow reading and writing it"
+    )
+
+
 def test_bytes_that_are_no_text_stay(tmp_path: Path) -> None:
     text = f"{HEADER}".encode() + b'add_test("\xff\xfe" "true")\n'
     file = tmp_path / TEST_FILE

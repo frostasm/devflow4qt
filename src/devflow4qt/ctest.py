@@ -257,9 +257,10 @@ def _is_of_another_build(file: Path, build: Path) -> bool:
     link leads to such a file, since CMake makes none here.
     """
     folder = file.parent
-    # Unlike `Path.exists()`, this does not raise for a folder that nobody can search.
+    # Unlike those of `Path`, these do not raise for a folder that nobody can search.
     has_cache = os.path.exists(folder / CACHE)  # noqa: PTH110
-    return file.is_symlink() or (folder != build and has_cache)
+    is_link = os.path.islink(file)  # noqa: PTH114
+    return is_link or (folder != build and has_cache)
 
 
 def _mark(file: Path) -> None:
