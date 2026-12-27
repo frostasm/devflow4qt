@@ -47,6 +47,7 @@ _OPEN: Final = {
     f"{_ONLY} whether the command that builds ends with -- --quiet": re.compile(
         r" -- --quiet$"
     ),
+    f"{_ONLY} which program starts": re.compile(r" --target all \S+(?= |$)"),
     f"{_ONLY} the build type, which CTest gets with -C": re.compile(
         r"-C \w+ (?=--output-on-failure |-V )"
     ),

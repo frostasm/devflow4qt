@@ -7,8 +7,9 @@ What the tool finds out, a user can also set by hand when calling a command, and
 what was found. A version of Qt that the project itself does not accept is refused.
 
 This page is the target for version 0.5.0. A part is binding from the release whose commands use it, and `CHANGELOG.md` names that
-release. So far there are `build` and `test`: both use the folder of the project, the presets, the versions of CMake and Ninja, and the builds
-`dev`, `release` and `asan` with their folders, and `test` also the tests with their labels. Everything that names another command is still to come.
+release. So far there are `build`, `test` and `run`: all use the folder of the project, the presets, the versions of CMake and Ninja, and the builds
+`dev`, `release` and `asan` with their folders, `test` also the tests with their labels, and `run` the programs and their rule for the installation.
+Everything that names another command is still to come.
 
 ## What the tool finds out
 
@@ -16,7 +17,7 @@ release. So far there are `build` and `test`: both use the folder of the project
 |---|---|---|
 | the folder of the project | the current folder or one above it, up to the one with `.git`, whose `CMakeLists.txt` calls `project()`. When there are several, the user has to name one | `--project` |
 | version and modules of Qt | what the project asks of CMake ([adr-0005](decisions/0005-cmake-tells-which-qt-a-project-needs.md)) | `--qt-version`, `--qt-modules`, `--qt-path` |
-| programs and libraries, and which of them have a rule for the installation | the file API of CMake. An older CMake, which a project can name, does not list libraries that consist only of headers: 3.28.3 does not, 4.4.5 does | the name of the program for `run` |
+| programs and libraries, and which of them have a rule for the installation | the file API of CMake. An older CMake, which a project can name, does not list libraries that consist only of headers: 3.28.3 does not, 4.4.5 does. `run` starts an executable target, also one of a test, by the name of the target, not of its file; without a name the only one, and when there are several, it names those that are installed first. The program gets the variables of the caller, not those of the `environment` of a preset, which counts for configuring and building | the name of the program for `run` |
 | tests and their labels | CTest: the tests that are registered in the build folder, for which the `CMakeLists.txt` of the project folder has to call `enable_testing()` or `include(CTest)`. Some, such as those of `gtest_discover_tests()`, are known only after the build. A label is one of the property `LABELS`, and the other properties count as for CTest too. When there is no test, the tool looks at `BUILD_TESTING` in the build folder for its advice. Only the default target is built, so a test whose program is not part of it, or that needs an installation, has to see to this itself. Test presets are not used, also not their file of resources | names and labels for `test` |
 
 `project()` counts when the text of this `CMakeLists.txt` calls it, also within `if()`, but not in a comment or in an argument. The tool

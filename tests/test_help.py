@@ -32,7 +32,8 @@ HELPED = [(), *((name,) for name in COMMANDS)]
 def examples(text: str) -> list[str]:
     """Return the command lines of the part `examples` of a help."""
     part = text.partition("\nexamples")[2]
-    return [line.strip() for line in part.splitlines() if line.startswith("  devflow")]
+    # A command is indented by two spaces, and can begin with a variable.
+    return [line[2:] for line in part.splitlines() if re.match(r"  \S", line)]
 
 
 def descriptions(text: str) -> dict[str, str]:
@@ -66,6 +67,7 @@ def test_the_overview(tool: Tool, tmp_path: Path) -> None:
     assert (asked.status, asked.err) == (0, "")
     assert bare == asked
     assert list(empty.iterdir()) == []
+    assert "devflow4qt run" in examples(asked.out)
     summary = metadata("devflow4qt")["Summary"]
     assert summary in " ".join(asked.out.split())
     # The lines below the one that describes COMMAND itself.
@@ -144,6 +146,26 @@ def test_a_help_fits_a_terminal(
     assert [line for line in text.splitlines() if len(line) > 79] == []
 
 
+@pytest.mark.scenario("run", "Help")
+def test_what_the_help_of_run_names(tool: Tool, tmp_path: Path) -> None:
+    text = tool("run", "--help", cwd=tmp_path).out
+    described = " ".join(text.partition("\npositional arguments:")[0].split())
+    assert " -- " in described
+    assert "QT_QPA_PLATFORM=offscreen" in described
+    assert "UBSAN_OPTIONS=halt_on_error=1" in described
+    assert any(" run app -- " in line for line in examples(text))
+
+
+@pytest.mark.parametrize("command", HELPED)
+def test_only_run_ends_with_the_status_of_a_program(
+    command: tuple[str, ...], tool: Tool, tmp_path: Path
+) -> None:
+    text = tool(*command, "--help", cwd=tmp_path).out
+    statuses = text.partition("\nexit status:\n")[2].partition("\n\n")[0]
+    line = "  after the start of the program, the status is that of the program"
+    assert (statuses.splitlines()[-1] == line) is (command == ("run",))
+
+
 def paste(line: str, project: Path, programs_home: Path) -> int:
     """Run a line of a help in a shell, as a user pastes it, and return its status."""
     scripts = Path(sys.executable).parent  # there is the command `devflow4qt`
@@ -171,8 +193,13 @@ def test_the_examples_work_when_pasted(
     # The tests that an example names, with their label.
     tests = "".join(f"noted_test({name} LABELS quick)\n" for name in ("io", "net"))
     body = f"{ISOLATED}find_package(Qt6 QUIET)\n{STEP}{NOTED_TESTS}{tests}"
+    languages, files = "NONE", {}
+    if command in ((), ("run",)):  # they start the only program, and name it `app`
+        body += "add_executable(app app.c)\n"
+        languages, files = "C", {"app.c": "int main(void) { return 0; }\n"}
     for number, line in enumerate(lines):
-        project = write_project(tmp_path / str(number), body)
+        folder = tmp_path / str(number)
+        project = write_project(folder, body, languages=languages, files=files)
         assert paste(line, project, programs_home) == 0, line
 
 

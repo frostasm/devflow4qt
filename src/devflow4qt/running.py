@@ -13,7 +13,7 @@ from devflow4qt.build_choice import Build
 from devflow4qt.cmake import Executable, Model
 from devflow4qt.names import similar, some
 from devflow4qt.output import COMMAND, Output, Status, ToolError, shown
-from devflow4qt.process import become
+from devflow4qt.process import Command, become
 from devflow4qt.suggest import Arguments, offered, suggest
 
 SUMMARY: Final = "build the project and start a program of it"
@@ -22,17 +22,45 @@ SUMMARY: Final = "build the project and start a program of it"
 DESCRIPTION: Final = """\
 Build a Qt 6 project as "build" does, and start a program of it.
 
-A NAME is the name of a target in CMake that is a program, not that of its
-file. Without a NAME the only program of the project starts; with several the
-command names them, builds nothing and ends with 2.
+It builds the default target and the program, also a program that is not part
+of this target. When configuring or the build fails, no program starts. The
+options for the build are those of "build", whose help says more about build
+folders and the choice of a Qt.
 
-The options before -- belong to this command, and everything after the first --
-goes to the program unchanged. It starts in the current folder, with the
-variables of the caller. The command ends when the program ends, and with its
-status."""
+A NAME is the name of a target in CMake that is a program, which can differ
+from the name of its file. Without a NAME the only program of the project
+starts, also when it is a test. With several programs the command names them,
+builds nothing and ends with 2.
+
+The options before -- belong to this command. Everything after the first --
+goes to the program unchanged, also what looks like an option.
+
+The program starts in the current folder, as if you had typed its path there,
+with your variables and your terminal. It does not get the environment of a
+preset, which is for configuring and building. It also does not get
+QT_QPA_PLATFORM=offscreen on a computer without a display, as the tests of
+"test" do: set it in front of the command yourself.
+
+The command ends only when the program ends, and then with its status. All that
+is printed before the program starts goes to standard error, so standard output
+has only what the program prints.
+
+In the build asan a finding of undefined behavior is only a message, and the
+program can still end with 0. With UBSAN_OPTIONS=halt_on_error=1 in front of
+the command, the program ends at its first finding."""
 EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
-  {COMMAND} run --dry-run
+  {COMMAND} run
+      build the project in build/dev and start its only program
+  {COMMAND} run app -- --input 'my notes.txt'
+      start the program app, and give it these two arguments
+  {COMMAND} run >data.json
+      save what the program prints in data.json, and nothing of the build
+  QT_QPA_PLATFORM=offscreen {COMMAND} run
+      start a program with windows on a computer without a display
+  UBSAN_OPTIONS=halt_on_error=1 {COMMAND} run --preset asan
+      stop at the first finding of undefined behavior
+  {COMMAND} run --dry-run app
       print the commands, and change nothing
 """
 
@@ -107,25 +135,75 @@ class _Steps(Steps):
     @override
     def targets(self, chosen: Build, model: Model | None) -> Sequence[str]:
         if self._output.dry_run or model is None:
+            self._program = _last_program(self._given, model)
+        else:
+            self._program = _chosen_program(self._given, chosen, model)
+        if self._program is None:
+            self._tell_unknown_start()
             return ()
-        self._program = _chosen_program(self._given, chosen, model)
         return (_DEFAULT_TARGET, self._program.name)
 
     @override
     def after_building(self, ready: Ready) -> str:
         if self._program is not None:
-            self._become(self._program, ready)
+            if not self._output.dry_run:
+                self._become(self._program, ready)
+            self._output.command(self._how_to_start(self._program, ready)[1])
         return ready.last
+
+    @override
+    def foretell(self, building: Command, build_type: str | None) -> Sequence[Command]:
+        self._tell_unknown_start()
+        return ()
+
+    def _tell_unknown_start(self) -> None:
+        """Say in a dry run that nobody can tell yet which program starts."""
+        # A name that CMake has not confirmed must not get into a command: the line
+        # with `--target install` would install the project.
+        self._output.unknown(
+            "which program starts, and the --target with its name in the command "
+            "that builds"
+        )
 
     def _become(self, program: Executable, ready: Ready) -> NoReturn:
         """Say what was built, and let the process of the tool become the program."""
         self._output.last(ready.last)
+        args, line = self._how_to_start(program, ready)
+        become(args, line, self._output)
+
+    def _how_to_start(
+        self, program: Executable, ready: Ready
+    ) -> tuple[Sequence[str], str]:
+        """Return how the program starts, as arguments and as the line to print.
+
+        With `--verbose` it also says why it is this program.
+        """
         is_named = bool(self._given.names)
         reason = "named in the command" if is_named else "the only one of the project"
         self._output.detail(f"program {program.name!r} ({reason})")
         path = _typed(program.path, ready.chosen.project, self._folder)
         args = (path, *self._given.behind)
-        become(args, _line(args, self._folder), self._output)
+        return args, _line(args, self._folder)
+
+
+def _meant(given: Arguments, programs: Sequence[Executable]) -> Executable | None:
+    """Return the program with the given name, or the only one; None without just one."""
+    names = given.names or [program.name for program in programs]
+    fitting = [program for program in programs if program.name in names]
+    return fitting[0] if len(fitting) == 1 else None
+
+
+def _last_program(given: Arguments, model: Model | None) -> Executable | None:
+    """Return the program of a dry run, as far as the last configuring tells it.
+
+    Args:
+        given: The arguments of the run.
+        model: What CMake has generated then; None when the folder does not say it.
+    """
+    # A -D of this run can switch programs on and off.
+    if model is None or given.defines:
+        return None
+    return _meant(given, model.programs)
 
 
 def _chosen_program(given: Arguments, chosen: Build, model: Model) -> Executable:
@@ -139,11 +217,9 @@ def _chosen_program(given: Arguments, chosen: Build, model: Model) -> Executable
     Raises:
         ToolError: There is no such program, or without a name more than one.
     """
-    names = given.names or [program.name for program in model.programs]
-    fitting = [program for program in model.programs if program.name in names]
-    if len(fitting) != 1:
-        raise _no_such_program(given, chosen, model)
-    return fitting[0]
+    if program := _meant(given, model.programs):
+        return program
+    raise _no_such_program(given, chosen, model)
 
 
 def _no_such_program(given: Arguments, chosen: Build, model: Model) -> ToolError:

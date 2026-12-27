@@ -41,6 +41,10 @@ exit status:
   3  something is missing, such as uv, a compiler or a Qt that fits; the
      output says how to get it
 """
+# Said below them by a command that starts a program of the project.
+_STATUS_OF_PROGRAM: Final = """\
+  after the start of the program, the status is that of the program
+"""
 _ABOUT: Final = """\
 It starts CMake and Ninja, which it installs with uv into
 ~/.local/share/devflow4qt, or below XDG_DATA_HOME, and prints each command that
@@ -52,6 +56,8 @@ examples, in the folder of a project or below it:
       configure the project and build it, as a Debug build in build/dev
   {COMMAND} test
       build the project there and run all its tests
+  {COMMAND} run
+      build the project there and start its program
   {COMMAND} build --help
       every option of build
 """
@@ -234,11 +240,14 @@ def build_parser() -> Parser:
     )
     for name in COMMANDS:
         own = OWN.get(name)
+        statuses = _STATUSES
+        if own and own.starts_program:
+            statuses += _STATUS_OF_PROGRAM
         chosen = commands.add_parser(
             name,
             help=own.summary if own else None,
             description=own.description if own else None,
-            epilog=f"{_STATUSES}\n{own.examples}" if own else None,
+            epilog=f"{statuses}\n{own.examples}" if own else None,
         )
         if own:
             own.add_arguments(chosen)

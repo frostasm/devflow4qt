@@ -48,11 +48,11 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 
 - `src/devflow4qt/`: the typed package, its `__version__` and `py.typed`.
 - `src/devflow4qt/cli.py` and `__main__.py`: argparse command `devflow4qt`. `build.py` is the command
-  `build`, and `testing.py` is `test`, which adds its steps to those of `build.py`. The first line of every other
-  module says what it is for.
+  `build`; `testing.py` is `test` and `running.py` is `run`, which add their steps to those of `build.py`. The first
+  line of every other module says what it is for.
 - `src/devflow4qt/data/`: the versions of CMake and Ninja, and the files that CMake runs.
-- `tests/`: `test_build*.py` and `test_test*.py` start a command and look at what it prints and leaves; the others test one
-  module, a script or the commit hooks. Helpers for more than one file are in `support.py` and `processes.py`.
+- `tests/`: `test_build*.py`, `test_test*.py` and `test_run*.py` start a command and look at what it prints and
+  leaves; the others test one module, a script or the commit hooks. Helpers for more than one file are in `support.py` and `processes.py`.
 - `tests/data/*.pict` and `*.tsv`: combinations that [PICT](https://github.com/microsoft/pict) has chosen. Each
   model says how to make its table anew. There are two kinds. `build.tsv` and `test.tsv` have the options of a
   command and the states of a project, and no result: every row has to keep the general rules of `tests/rules.py`,

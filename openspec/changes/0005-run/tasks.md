@@ -22,18 +22,18 @@ In every task the tests come first and fail before their code is there. Each sce
 - [x] 3.2 The choice and its messages. Scenarios: Several programs, Misspelled name, Only a library
 - [x] 3.3 What stands after `--`, and offered commands. Scenarios: Arguments, Arguments without a name, Forgotten dashes, Another Qt
 - [x] 3.4 The printed line, in the folder of the project and in another one, and the details. Scenario of `cli`: Status and duration, for the program
-- [ ] 3.5 The dry run, also before CMake is installed. Scenarios: Known program, New clone
-- [ ] 3.6 The help and its examples. Scenario: Help
+- [x] 3.5 The dry run, also before CMake is installed. Scenarios: Known program, New clone
+- [x] 3.6 The help and its examples. Scenario: Help
 
 ## 4. The program as if it was started alone
 
-- [ ] 4.1 Scenarios: Folder and variables, File of the shell, Questions of the program
-- [ ] 4.2 Scenarios: Ctrl-C, Request to terminate, Reader that has gone, Stopped before the start, Build beside the program
-- [ ] 4.3 Scenarios: Crash, File that the system refuses, Output into a file, Errors into a file
+- [x] 4.1 Scenarios: Folder and variables, File of the shell, Questions of the program
+- [x] 4.2 Scenarios: Ctrl-C, Request to terminate, Reader that has gone, Stopped before the start, Build beside the program
+- [x] 4.3 Scenarios: Crash, File that the system refuses, Output into a file, Errors into a file
 
 ## 5. Documents and wider tests
 
-- [ ] 5.1 `docs/project-interface.md`, `README.md`, `CHANGELOG.md`
+- [x] 5.1 `docs/project-interface.md`, `README.md`, `CHANGELOG.md`
 - [ ] 5.2 A table of PICT with all options, and the general rules with a program that has started
-- [ ] 5.3 A sample project in the CI whose program is started, one with a window
+- [x] 5.3 A sample project in the CI whose program is started, one with a window
 - [ ] 5.4 Every scenario has its test, the coverage of lines and branches is above 95 %

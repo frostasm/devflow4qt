@@ -38,7 +38,7 @@ for that. A Qt on the computer that fits is used as it is. Otherwise
 
 ## Status
 
-In preparation: nothing is released yet. `build` and `test` work on Linux, the other commands are still to come.
+In preparation: nothing is released yet. `build`, `test` and `run` work on Linux, the other commands are still to come.
 
 ## Build a project
 
@@ -83,6 +83,22 @@ options, and then runs the tests that the project registers for CTest:
 - Without a display, tests with windows run all the same, with `QT_QPA_PLATFORM=offscreen`.
 
 `devflow4qt test --help` has the rest.
+
+## Run a program
+
+`devflow4qt run`, in the folder of the project, builds it in the same way and starts its program:
+
+| Command | What it does |
+|---|---|
+| `devflow4qt run` | builds in `build/dev` and starts the only program of the project |
+| `devflow4qt run app -- notes.txt` | starts the program `app`, with everything after `--` as its arguments |
+| `devflow4qt run --preset asan` | starts it in the build that finds memory errors, leaks and undefined behavior |
+| `devflow4qt run >data.json` | saves what the program prints; what the build prints goes to standard error |
+
+- The program starts as if you had typed its path: in the current folder, with your variables and your terminal. Its exit status is that of the command.
+- With several programs, name one by its CMake target. The tool lists them when you do not.
+
+`devflow4qt run --help` has the rest.
 
 ## Start it in a project
 
