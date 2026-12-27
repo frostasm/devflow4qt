@@ -37,6 +37,15 @@ jobs:
               cd "$RUNNER_TEMP"
               uvx --from "$GITHUB_WORKSPACE"/dist/*.whl devflow4qt --version
               uvx --from "$GITHUB_WORKSPACE"/dist/*.whl devflow4qt --help
+              # `format` reads data files of the package.
+              git init --quiet sample
+              cd sample
+              echo 'BasedOnStyle: LLVM' >.clang-format
+              touch .gersemirc
+              printf 'cmake_minimum_required(VERSION 3.21)\nproject(sample)\nSET( A   1 )\n' >CMakeLists.txt
+              printf 'int  a ;\n' >a.cpp
+              uvx --from "$GITHUB_WORKSPACE"/dist/*.whl devflow4qt format >changed
+              printf 'CMakeLists.txt\na.cpp\n' | diff - changed
           # The tests with the mark `qt` need two real Qts: Ubuntu's, with the QML modules
           # that Qt Quick Test loads, and one of the official installer, of which the
           # other archives are not used. Only this group pays for the downloads.

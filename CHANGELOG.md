@@ -33,8 +33,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - What is printed before the program starts goes to standard error, so standard output has only what the program prints.
   - `--dry-run` prints the command of the program when the last configuring of the build folder tells which program it is, and the
     run has no `-D`.
-- The tool installs CMake 4.4.5 and Ninja 1.13.0 for itself with uv. A project can choose other versions in the group `dev` of its
-  `pyproject.toml`.
+- `devflow4qt format` formats the C, C++ and CMake files of a project with clang-format and gersemi, as its settings say, on Linux.
+  It needs no Qt, no compiler and no CMake:
+  - Without a `PATH` it takes the files that git tracks or would add; `PATH...` names files and folders.
+  - A formatter takes a file only when its settings, `.clang-format` or `.gersemirc`, are in the folder of the file or above it, up to
+    the root of the git work tree.
+  - gersemi knows the arguments of common CMake commands of Qt, such as `qt_add_qml_module()`, and those that the `definitions` of a
+    `.gersemirc` describe.
+  - Standard output has the paths of the changed files. `--dry-run` prints them and changes nothing.
+  - A file is replaced as a whole, so it has its old or its new content also when the tool is killed. A file that cannot be formatted
+    stays as it is, the others are formatted, and the exit status is 1.
+  - QML files are not formatted yet.
+- The tool installs CMake 4.4.5, Ninja 1.13.0, clang-format 23.1.8 and gersemi 0.30.0 for itself with uv, when a run needs them. A
+  project can choose other versions in the group `dev` of its `pyproject.toml`, for gersemi 0.28.0 or newer.
 - Of [what the tool uses of a project](docs/project-interface.md), `build` uses the folder of the project, the presets, the versions
   of CMake and Ninja, and the build folders with their `devflow4qt-info.txt`. `test` uses the same, and the tests that are registered
-  for CTest with their labels. `run` uses the same as `build`, and the programs with their rule for the installation.
+  for CTest with their labels. `run` uses the same as `build`, and the programs with their rule for the installation. `format` uses the
+  folder of the project, the files that git names, the settings of the formatters and their versions.
