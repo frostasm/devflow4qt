@@ -4,17 +4,15 @@ import json
 import os
 import re
 import sys
-from collections.abc import Callable, Generator, Mapping
-from contextlib import contextmanager, suppress
+from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Final, NamedTuple
 
 from devflow4qt.folder import BUILDS, PRESETS
 from devflow4qt.output import (
-    COMMAND,
     Output,
     Status,
     ToolError,
@@ -23,6 +21,7 @@ from devflow4qt.output import (
 )
 from devflow4qt.process import Command, Value, Variable, ask
 from devflow4qt.qt import real_path
+from devflow4qt.temporary import no_place, private_folder
 
 _FILES: Final = (PRESETS, "CMakeUserPresets.json")
 _QUESTION: Final = Path(__file__).with_name("data") / "ask.cmake"
@@ -170,7 +169,7 @@ def ask_preset(
     if not name or not _has_presets(project):
         return None
     try:
-        with _temporary_folder() as place:
+        with private_folder() as place:
             return _answers(cmake, project, name, changes, place)
     except _RefusedError as refused:
         message = str(refused)
@@ -212,24 +211,6 @@ def _offered_name(preset: object) -> str | None:
         case {"name": str(name)}:
             return name
     return None
-
-
-@contextmanager
-def _temporary_folder() -> Generator[Path]:
-    try:
-        folder = TemporaryDirectory(prefix=f"{COMMAND}-")
-    except OSError as error:
-        raise _no_place("make", str(error.strerror)) from error
-    with folder as name:
-        yield Path(name)
-
-
-def _no_place(action: str, reason: str) -> ToolError:
-    """Return the end of a run that cannot use a temporary folder."""
-    return ToolError(
-        f"cannot {action} a temporary folder: {reason}; "
-        "make room, or name another place with TMPDIR"
-    )
 
 
 def _answers(
@@ -292,7 +273,7 @@ def _question(command: tuple[str, ...], place: Path, variables: _Changes) -> _An
     own = (f"-D{_ANSWER_FILE}={file}", f"-D{_ANSWER_PYTHON}={sys.executable}")
     run = ask(Command((*command, *own, "-N", "-C", str(_QUESTION)), place, variables))
     if failure := _NOT_WRITTEN.search(run.stderr):
-        raise _no_place("write into", failure[1])
+        raise no_place("write into", failure[1])
     try:
         return _Answer(**json.loads(file.read_text(encoding="utf-8")))
     except (FileNotFoundError, ValueError):
