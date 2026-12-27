@@ -24,6 +24,7 @@ from tests.processes import LIMIT_S, requests_heard, wait_until
 from tests.support import (
     BROKEN,
     BUILT,
+    ISOLATED,
     STEP,
     Result,
     cmake_lines,
@@ -270,6 +271,7 @@ def paste_suggested(
 
 # The name of the project, which a suggested command has to quote.
 MOVED_NAME: Final = "a démo's copy"
+WITH_QT: Final = f"{ISOLATED}find_package(Qt6 REQUIRED COMPONENTS Core)\n{STEP}"
 
 
 def moved_message(
@@ -342,6 +344,54 @@ def test_a_project_that_was_moved(
     assert (pasted.returncode, pasted.stderr.splitlines()[-1]) == (0, BUILT)
     values = read_cache(project / "build/dev")
     assert values["CMAKE_CACHEFILE_DIR"] == str(project / "build/dev")
+
+
+@pytest.mark.parametrize("cache", [True, False], ids=["cache", "no cache"])
+@pytest.mark.parametrize(
+    ("options", "named"),
+    [
+        ([], "--qt-path {first}"),
+        (["--qt-path", "{second}"], "--qt-path {second}"),
+        (["-DQt6_ROOT={second}"], "-DQt6_ROOT={second}"),
+        (["-DDEMO=1"], "--qt-path {first} -DDEMO=1"),
+    ],
+    ids=["nothing", "path", "variable", "another variable"],
+)
+@pytest.mark.scenario("build", "Project that was moved")
+def test_a_moved_project_keeps_the_qt_that_was_named(
+    *,
+    options: list[str],
+    named: str,
+    cache: bool,
+    tool: Tool,
+    programs_home: Path,
+    tmp_path: Path,
+) -> None:
+    """Otherwise the offered line would build with the Qt of the system."""
+    qts = {
+        name: str(fake_qt(tmp_path / f"qt/{version}", version))
+        for name, version in (("first", "6.8.3"), ("second", "6.10.1"))
+    }
+    old = write_project(tmp_path / "old", WITH_QT)
+    assert tool("build", "--qt-path", qts["first"], cwd=old).status == 0
+    if not cache:
+        (old / "build/dev" / CACHE).unlink()
+    project = old.rename(tmp_path / "demo")
+    result = tool("build", *(option.format(**qts) for option in options), cwd=project)
+    named = named.format(**qts)
+    assert result.status == 2
+    assert result.last.endswith(f": rm -rf build/dev && devflow4qt build {named}")
+    pasted = paste_suggested(result, project, programs_home)
+    qt = qts["second" if qts["second"] in named else "first"]
+    assert pasted.stderr.splitlines()[-1].endswith(f" in {qt}")
+
+
+def test_a_moved_project_whose_qt_is_gone(tool: Tool, tmp_path: Path) -> None:
+    kit = fake_qt(tmp_path / "old/qt", "6.8.3")
+    old = write_project(tmp_path / "old", WITH_QT)
+    assert tool("build", "--qt-path", str(kit), cwd=old).status == 0
+    result = tool("build", cwd=old.rename(tmp_path / "demo"))
+    assert result.last.endswith(": rm -rf build/dev && devflow4qt build")
 
 
 def test_a_preset_folder_that_was_moved(

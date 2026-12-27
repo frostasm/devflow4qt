@@ -87,15 +87,17 @@ DESCRIPTION: Final = """\
 Configure a Qt 6 project with CMake and build it with Ninja.
 
 It builds the project of the current folder, or of a folder above it, in the
-folder build/NAME of the project, or in the one that the preset NAME of the
-project names. It configures in every run and prints each command that it
-starts, so plain CMake can work in the same folder. A build folder that is
-already there keeps its settings, also one that plain CMake has made; those of
-a preset count in every run. The first run installs CMake and Ninja with uv
-into ~/.local/share/devflow4qt, or below XDG_DATA_HOME.
+folder build/NAME of the project, or in the binaryDir of its preset NAME. It
+configures in every run and prints each command that it starts, so plain CMake
+can work in the same folder. A build folder that is already there keeps its
+settings, also one that plain CMake has made; a preset sets its own values
+again in every run. The first run installs CMake and Ninja with uv into
+~/.local/share/devflow4qt, or below XDG_DATA_HOME.
 
-The Qt of a new build folder is that of --qt-path, else the one that a preset
-or -D names, else the one that CMake finds. The folder keeps it.
+Each build folder has a Qt of its own. A new one gets that of --qt-path, else
+the one that a preset or -D names, else the one that CMake finds, which can be
+an older one of the system. The folder keeps it: for another Qt it has to be
+removed first, and the output then has the command for it.
 
 Into a pipe or a file, CMake and Ninja are asked to leave out progress and
 status messages; warnings, errors and the output of build steps stay. After a
@@ -113,13 +115,13 @@ examples, in the folder of a project or below it:
   {COMMAND} build --preset asan
       a Debug build in build/asan, to find errors while its programs run
   {COMMAND} build -DBUILD_TESTING=OFF
-      set a variable of CMake; it stays in build/dev
+      set a variable of CMake; later builds in build/dev keep the value
   {COMMAND} build --qt-path ~/Qt/6.8.3/gcc_64
       build with this Qt in a new build folder
   {COMMAND} build --verbose >build.log 2>&1
-      save a complete run, with all that CMake and Ninja print, in build.log
+      save all that a run prints, with the reasons of its choices, in build.log
   {COMMAND} build --dry-run
-      print the commands of a build in build/dev, and change nothing
+      print the commands for build/dev as it is now, and change nothing
 """
 
 
@@ -161,14 +163,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="append",
         type=define_argument,
         default=[],
-        help="set a variable of CMake, which stays in the build folder; "
-        "can be given several times (default: none)",
+        help="set a variable of CMake; later builds in the folder keep the value, "
+        "unless a preset sets its own; can be given several times (default: none)",
     )
     parser.add_argument(
         "--qt-path",
         metavar="FOLDER",
         type=folder_argument,
-        help="folder of the Qt for a new build folder, such as ~/Qt/6.8.3/gcc_64 "
+        help="folder of the Qt, such as ~/Qt/6.8.3/gcc_64, for a build folder that "
+        "has none yet "
         "(default: the Qt that a preset or -D names, else the one that CMake finds)",
     )
 
@@ -205,7 +208,7 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
     check_place(chosen.folder, project)
     with locked(chosen.folder, output) as lock:
         found, choice = count_failed_runs(
-            look_into(given, chosen), choice, defines, chosen
+            look_into(given, chosen, choice), choice, defines, chosen
         )
         tell_failed_runs(found, defines, output)
         fresh = check_retry(given, chosen, found, programs[_CMAKE])

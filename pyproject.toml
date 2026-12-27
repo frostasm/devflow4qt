@@ -2,7 +2,7 @@
 name = "devflow4qt"
 version = "0.1.0"
 # One-line summary shown by package indexes.
-description = "One command line to set up, build, test, check and install Qt 6 projects that use CMake."
+description = "One command line for Qt 6 projects that use CMake."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]

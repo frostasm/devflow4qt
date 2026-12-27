@@ -22,7 +22,7 @@ from devflow4qt.defines import last_ones, name_and_value, values_of
 from devflow4qt.folder import Owner, find_owner, home_of, place_of
 from devflow4qt.output import Output, Status, ToolError, shown
 from devflow4qt.programs import Program
-from devflow4qt.qt import Qt, qts_of_cache, real_path
+from devflow4qt.qt import Qt, qt_below, qts_of_cache, real_path
 from devflow4qt.qt_choice import (
     Choice,
     QtRefusedError,
@@ -154,7 +154,7 @@ class Found:
         return last_ones([*earlier, *defines])
 
 
-def look_into(arguments: Arguments, chosen: Build) -> Found:
+def look_into(arguments: Arguments, chosen: Build, choice: Choice) -> Found:
     """Return what is in the build folder of a run, which has to be one of its project.
 
     It is called behind the lock. That changes nothing in a folder that is there, and a
@@ -163,12 +163,17 @@ def look_into(arguments: Arguments, chosen: Build) -> Found:
     Args:
         arguments: What the command that a refusal offers repeats of the run.
         chosen: What is built.
+        choice: What names a Qt in this run.
 
     Raises:
         ToolError: The folder is not one of this project, or was moved, or cannot be read.
     """
     folder, project = chosen.folder, chosen.project
     cache, record = read_cache(folder), read_record(folder)
+    # The line for a project that was moved keeps the Qt that was named for the folder.
+    earlier = Path(record.qt_path) if record and record.qt_path else None
+    if earlier and not choice.expected and qt_below(earlier):
+        arguments = replace(arguments, qt_path=earlier)
     _check_owner(arguments, chosen, cache, record)
     # Beside a cache of this project, a record of another one is left from before the
     # project was moved; nothing of it counts, also not its `-D`.
