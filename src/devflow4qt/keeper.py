@@ -116,7 +116,8 @@ def end_session(session: int, grace: float) -> None:
     while members := look() or look():
         overdue = time.monotonic() >= deadline
         # Only one request for each, since another one could disturb its cleaning up.
-        for member in members if overdue else members - asked:
+        # In the order of their start, or a program sees its child end and goes on.
+        for member in sorted(members if overdue else members - asked):
             try:
                 os.kill(member, Signals.SIGKILL if overdue else Signals.SIGTERM)
             except ProcessLookupError:

@@ -145,6 +145,16 @@ def test_a_process_that_ends_while_the_list_is_read(
     assert session_members(5) == [7]
 
 
+def test_parents_are_asked_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CMake would go on, and write its cache, when its child had ended before it."""
+    looks = [[40, 3, 17], [], []]
+    asked: list[int] = []
+    monkeypatch.setattr(keeper, "session_members", lambda _: looks.pop(0))
+    monkeypatch.setattr(os, "kill", lambda process, _: asked.append(process))
+    end_session(5, 30)
+    assert asked == [3, 17, 40]
+
+
 @needs_ps
 def test_the_program_that_lists_processes_is_no_member(tmp_path: Path) -> None:
     script = """
