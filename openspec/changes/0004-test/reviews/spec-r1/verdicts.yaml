@@ -1,0 +1,41 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the requirements of test after a review"
+note: >-
+  What the models had only read was tried first with CTest 4.4.5: an error in an included file, tests that are all switched off or skipped, a failed setup, the report in XML,
+  two tests of one name and an expression of thousands of names.
+findings: 39
+taken_over: all others
+same:
+  - [claude-opus-5-6 C1, gpt-6.3-astra 1]
+  - [claude-opus-5-6 I1 and I2, gpt-6.3-astra 2]
+  - [claude-opus-5-6 I5, gpt-6.3-astra 3]
+  - [claude-opus-5-6 M1, gpt-6.3-astra 4]
+  - [claude-opus-5-6 I7, gpt-6.3-astra 5]
+  - [claude-opus-5-6 I13 and M2, gpt-6.3-astra 8]
+  - [claude-opus-5-6 I9, gpt-6.3-astra 11]
+  - [claude-opus-5-6 I10, gpt-6.3-astra 12]
+  - [claude-opus-5-6 I12, gpt-6.3-astra 14]
+  - [claude-opus-5-6 I11, gpt-6.3-astra 16]
+rejected:
+  - finding: claude-opus-5-6 I1, in part
+    reason: >-
+      No notice for `WILL_FAIL` and `PASS_REGULAR_EXPRESSION`. With them the project says itself what a success is, and most such tests have nothing to do with a sanitizer.
+  - finding: claude-opus-5-6 M4
+    reason: >-
+      The values that `ctest -V` prints stand in the test files of the build folder already, and plain CTest shows them too. The help says so (D11).
+  - finding: claude-opus-5-6 M5
+    reason: >-
+      An older CMake is a matter of the design: which options of CTest are needed is not decided yet.
+  - finding: gpt-6.3-astra 3, in part
+    reason: >-
+      A choice of tests that are all switched off does not end with 0. The other model found this in the goal: the tool never reports success for something that it did not do (D04).
+  - finding: gpt-6.3-astra 4, in part
+    reason: >-
+      Whether the question after the build is a printed command belongs to the design.
+  - finding: gpt-6.3-astra 10, in part
+    reason: >-
+      Files of resources stay out with the test presets (D08), and `docs/project-interface.md` says so.
+  - finding: gpt-6.3-astra 15
+    reason: >-
+      The text says which tests the tool starts. What a project starts in its own build is its own matter, and nobody will expect something else.
