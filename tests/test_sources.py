@@ -1,0 +1,837 @@
+"""Which files `format` is about, in real repositories of git, and their settings."""
+
+import os
+import shutil
+import signal
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+from devflow4qt import sources
+from devflow4qt.output import Output, Status, Stopped, ToolError
+from devflow4qt.process import Command, ask_bytes, stop_by_signals
+from devflow4qt.sources import Group, Language, LeftOut, Selection, select
+from tests.support import git, git_project, not_as_root, write_project
+
+pytestmark = pytest.mark.usefixtures("home")
+
+C, CXX, CMAKE = Language.C, Language.CXX, Language.CMAKE
+SETTINGS: Final = {".clang-format": "", ".gersemirc": ""}
+
+# Why something is left out, as a user reads it.
+OUTSIDE: Final = "outside of the project"
+LINK: Final = "links are not followed; name the file or the folder itself"
+FOREIGN: Final = "in another git repository, such as a submodule"
+OTHER_KIND: Final = "neither C, C++ nor CMake by the name"
+NO_FILE: Final = "no regular file"
+REMOVED: Final = "known to git, but not on the disk"
+EMPTY: Final = (
+    "git names no C, C++ or CMake file in it, and may ignore it; see .gitignore"
+)
+GENERATED: Final = (
+    "not tracked by git, and below a folder with a CMakeCache.txt; name the build "
+    "folder in .gitignore, or add the files to git"
+)
+CORRECT_IT: Final = (
+    "does not exist, and git does not show that it was removed; correct the path, or "
+    "leave it out"
+)
+
+# Names that a shell, git or a text file with one name in a line could take for more.
+UNUSUAL: Final = (
+    "a b.cpp",
+    "a\nb.cpp",
+    "-a.cpp",
+    "a[1].cpp",
+    "a*.cpp",
+    ":a.cpp",
+    '"a".cpp',
+    os.fsdecode(b"\xff.cpp"),
+)
+
+type Files = dict[tuple[str, Language], list[str]]
+
+
+def without_c(root: Path) -> str:
+    return (
+        "no .clang-format or _clang-format for C and C++ in the folder or above it, "
+        f"up to {root}"
+    )
+
+
+def without_cmake(root: Path) -> str:
+    return f"no .gersemirc for CMake in the folder or above it, up to {root}"
+
+
+def files(selection: Selection, project: Path) -> Files:
+    """Return the files of each settings file and language, as paths in the project."""
+    found = {
+        (os.path.relpath(settings, project), language): [
+            os.path.relpath(path, project) for path in paths
+        ]
+        for settings, language, paths in selection.groups
+    }
+    assert len(found) == len(selection.groups)
+    return found
+
+
+def left_out(selection: Selection, project: Path) -> dict[str, list[str]]:
+    """Return what is left out for each reason, as paths in the project."""
+    found = {
+        reason: [os.path.relpath(path, project) for path in paths]
+        for reason, paths in selection.left_out
+    }
+    assert len(found) == len(selection.left_out)
+    return found
+
+
+def failure(project: Path, names: Sequence[str] | None = None) -> tuple[Status, str]:
+    with pytest.raises(ToolError) as error:
+        select(project, names, Output())
+    return error.value.status, str(error.value)
+
+
+def write(folder: Path, *names: str) -> None:
+    for name in names:
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).touch()
+
+
+def add_submodule(project: Path, name: str, library: Path) -> None:
+    """Add a repository with `lib.cpp` to a project, and commit it."""
+    git_project(library, {"lib.cpp": ""})
+    allow = ("-c", "protocol.file.allow=always")
+    git(project, *allow, "submodule", "--quiet", "add", str(library), name)
+    git(project, "commit", "--quiet", "--message", "submodule")
+
+
+@pytest.fixture
+def demo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project in a repository with settings for both formatters; the current folder."""
+    project = git_project(tmp_path / "demo", {**SETTINGS, "src/a.cpp": ""})
+    monkeypatch.chdir(project)
+    return project
+
+
+# --- The files of a project
+
+
+def test_the_names_that_count(tmp_path: Path) -> None:
+    """Those of `docs/project-interface.md`, and none that is only similar."""
+    c_plus_plus = (
+        *("a.C", "a.cc", "a.cpp", "a.cppm", "a.cxx", "a.h", "a.hh", "a.hpp", "a.hxx"),
+        *("a.inl", "a.ipp", "a.ixx", "a.tpp", "b.in.h"),
+    )
+    others = (
+        *("a.CPP", "a.H", "a.cpp.in", "a.qml", "cpp", "a.cmake.in", "a.c~", "a.txt"),
+        *("README.md", "cmakelists.txt", "CMakeLists.txt.in", "x/MyCMakeLists.txt"),
+    )
+    names = (*c_plus_plus, *others, "a.c", "a.cmake", "x/CMakeLists.txt")
+    project = git_project(tmp_path / "demo", {**SETTINGS, **dict.fromkeys(names, "")})
+    assert select(project, None, Output()) == Selection(
+        (
+            Group(
+                project / ".gersemirc",
+                CMAKE,
+                (
+                    project / "CMakeLists.txt",
+                    project / "a.cmake",
+                    project / "x/CMakeLists.txt",
+                ),
+            ),
+            Group(
+                project / ".clang-format",
+                CXX,
+                tuple(project / name for name in c_plus_plus),
+            ),
+            Group(project / ".clang-format", C, (project / "a.c",)),
+        )
+    )
+
+
+def test_files_that_git_tracks_or_would_add(demo: Path) -> None:
+    write(demo, "gen/tracked.cpp", "old.cpp")
+    git(demo, "add", "--all")
+    (demo / ".gitignore").write_text("gen/\n", encoding="utf-8")
+    write(demo, "gen/moc_a.cpp", "src/new.cpp")
+    (demo / "old.cpp").unlink()  # still in the index
+    selection = select(demo, None, Output())
+    assert files(selection, demo) == {
+        (".clang-format", CXX): ["gen/tracked.cpp", "src/a.cpp", "src/new.cpp"],
+        (".gersemirc", CMAKE): ["CMakeLists.txt"],
+    }
+    assert selection.left_out == ()
+
+
+def test_a_project_behind_a_link(demo: Path, tmp_path: Path) -> None:
+    """Its files have their real paths."""
+    (tmp_path / "link").symlink_to(demo)
+    for names in (None, [f"{tmp_path}/link/"]):
+        selection = select(tmp_path / "link", names, Output())
+        assert files(selection, demo) == {
+            (".gersemirc", CMAKE): ["CMakeLists.txt"],
+            (".clang-format", CXX): ["src/a.cpp"],
+        }
+
+
+def test_the_names_of_a_conflict(demo: Path) -> None:
+    """Git has three versions of such a file in its index, and names it three times."""
+    text = demo / "src/a.cpp"
+    git(demo, "switch", "--quiet", "--create", "other")
+    text.write_text("int b;\n", encoding="utf-8")
+    git(demo, "commit", "--quiet", "--all", "--message", "b")
+    git(demo, "switch", "--quiet", "-")
+    text.write_text("int c;\n", encoding="utf-8")
+    git(demo, "commit", "--quiet", "--all", "--message", "c")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(demo, "merge", "--quiet", "other")
+    selection = select(demo, None, Output())
+    assert files(selection, demo)[".clang-format", CXX] == ["src/a.cpp"]
+
+
+def test_unusual_names(demo: Path) -> None:
+    write(demo, *UNUSUAL[:4])
+    git(demo, "add", "--all")
+    write(demo, *UNUSUAL[4:])
+    write(demo, *(f"src/{name}" for name in UNUSUAL))
+    everything = sorted([*UNUSUAL, *(f"src/{name}" for name in UNUSUAL), "src/a.cpp"])
+    selection = select(demo, None, Output())
+    assert files(selection, demo)[".clang-format", CXX] == everything
+    assert files(select(demo, UNUSUAL, Output()), demo) == {
+        (".clang-format", CXX): sorted(UNUSUAL)
+    }
+
+
+@pytest.mark.parametrize("name", ["a b", "a\nb", "-a", "a[1]", "a*", ":a", "\udcff"])
+def test_a_folder_with_an_unusual_name(name: str, demo: Path) -> None:
+    """A folder `a1` is not that of `a[1]`, nor of `a*`."""
+    write(demo, f"{name}/b.cpp", "a1/c.cpp")
+    assert files(select(demo, [name], Output()), demo) == {
+        (".clang-format", CXX): [f"{name}/b.cpp"]
+    }
+
+
+def test_links_are_not_followed(demo: Path, tmp_path: Path) -> None:
+    write(tmp_path / "other", "a.cpp", "b.cpp")
+    write(demo, "lib/a.cpp")
+    (demo / "link.cpp").symlink_to("src/a.cpp")
+    (demo / "dangling.cpp").symlink_to("nothing")
+    (demo / "folder").symlink_to(tmp_path / "other")
+    git(demo, "add", "--all")
+    shutil.rmtree(demo / "lib")
+    (demo / "lib").symlink_to(tmp_path / "other")  # git still names lib/a.cpp
+    (demo / "new.cpp").symlink_to("src/a.cpp")
+    selection = select(demo, None, Output())
+    assert files(selection, demo)[".clang-format", CXX] == ["src/a.cpp"]
+    assert selection.left_out == ()
+
+
+def test_what_is_no_regular_file(demo: Path) -> None:
+    write(demo, "a.cmake/b.cpp", "c.cpp")
+    git(demo, "add", "--all")
+    (demo / "c.cpp").unlink()
+    os.mkfifo(demo / "c.cpp")
+    selection = select(demo, None, Output())
+    assert files(selection, demo) == {
+        (".clang-format", CXX): ["a.cmake/b.cpp", "src/a.cpp"],
+        (".gersemirc", CMAKE): ["CMakeLists.txt"],
+    }
+
+
+def test_other_repositories(demo: Path, tmp_path: Path) -> None:
+    add_submodule(demo, "sub", tmp_path / "library")
+    git_project(demo / "new.cmake", {"b.cpp": ""})
+    write(demo, "both/c.cpp")
+    git(demo, "add", "both")
+    git(demo / "both", "init", "--quiet")  # its files are still those of the outer one
+    selection = select(demo, None, Output())
+    assert files(selection, demo)[".clang-format", CXX] == ["src/a.cpp"]
+    assert left_out(selection, demo) == {FOREIGN: ["both/c.cpp"]}
+
+
+def test_a_submodule_as_the_project(demo: Path, tmp_path: Path) -> None:
+    """Its root is its own, so the settings of the outer project do not count."""
+    add_submodule(demo, "sub", tmp_path / "library")
+    write(demo, "sub/.gersemirc")
+    selection = select(demo / "sub", None, Output())
+    assert files(selection, demo) == {("sub/.gersemirc", CMAKE): ["sub/CMakeLists.txt"]}
+    assert left_out(selection, demo) == {without_c(demo / "sub"): ["sub/lib.cpp"]}
+
+
+def test_files_that_are_not_checked_out(demo: Path) -> None:
+    write(demo, "docs/a.cpp")
+    git(demo, "add", "--all")
+    git(demo, "commit", "--quiet", "--message", "docs")
+    git(demo, "sparse-checkout", "set", "src")
+    assert not (demo / "docs").exists()
+    selection = select(demo, None, Output())
+    assert files(selection, demo)[".clang-format", CXX] == ["src/a.cpp"]
+    named = select(demo, ["docs/a.cpp", "src"], Output())
+    assert files(named, demo) == {(".clang-format", CXX): ["src/a.cpp"]}
+    assert left_out(named, demo) == {REMOVED: ["docs/a.cpp"]}
+
+
+def test_a_repository_without_a_commit(tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", files={**SETTINGS, "a.cpp": ""})
+    git(project, "init", "--quiet")
+    git(project, "add", "a.cpp")
+    assert files(select(project, None, Output()), project) == {
+        (".clang-format", CXX): ["a.cpp"],
+        (".gersemirc", CMAKE): ["CMakeLists.txt"],
+    }
+
+
+# --- Build folders
+
+
+def test_a_build_folder_that_git_does_not_ignore(demo: Path) -> None:
+    write(demo, "build/dev/tracked.cpp")
+    git(demo, "add", "--all")
+    write(demo, "build/dev/CMakeCache.txt", "build/dev/x/moc_a.cpp", "build/dev/a.txt")
+    write(demo, "build/cmake_install.cmake")
+    selection = select(demo, None, Output())
+    assert files(selection, demo) == {
+        (".clang-format", CXX): ["build/dev/tracked.cpp", "src/a.cpp"],
+        (".gersemirc", CMAKE): ["CMakeLists.txt", "build/cmake_install.cmake"],
+    }
+    assert left_out(selection, demo) == {GENERATED: ["build/dev/x/moc_a.cpp"]}
+    # A folder counts like the project, and what the user names counts by its name.
+    names = ["build/dev", "build/dev/x/moc_a.cpp"]
+    named = select(demo, names[:1], Output())
+    assert files(named, demo) == {(".clang-format", CXX): ["build/dev/tracked.cpp"]}
+    assert left_out(named, demo) == {GENERATED: ["build/dev/x/moc_a.cpp"]}
+    assert files(select(demo, names[1:], Output()), demo) == {
+        (".clang-format", CXX): ["build/dev/x/moc_a.cpp"]
+    }
+
+
+def test_a_file_that_is_named_beside_its_build_folder(demo: Path) -> None:
+    write(demo, "build/CMakeCache.txt", "build/a.cpp", "build/b.cpp")
+    selection = select(demo, ["build", "build/a.cpp"], Output())
+    assert files(selection, demo) == {(".clang-format", CXX): ["build/a.cpp"]}
+    assert left_out(selection, demo) == {GENERATED: ["build/b.cpp"]}
+
+
+@pytest.mark.parametrize("place", ["", "apps/editor/"])
+def test_a_build_in_a_folder_of_the_sources(place: str, tmp_path: Path) -> None:
+    """Also in the root of a repository above the project."""
+    root = git_project(tmp_path / "all", {**SETTINGS, "apps/editor/CMakeLists.txt": ""})
+    write(root, f"{place}CMakeCache.txt", "apps/editor/new.cpp")
+    selection = select(root / "apps/editor", None, Output())
+    assert files(selection, root) == {
+        (".gersemirc", CMAKE): ["apps/editor/CMakeLists.txt"]
+    }
+    assert left_out(selection, root) == {GENERATED: ["apps/editor/new.cpp"]}
+
+
+# --- Named files and folders
+
+
+def test_named_files(demo: Path) -> None:
+    (demo / ".gitignore").write_text("gen/\n", encoding="utf-8")
+    write(demo, "gen/b.cpp", "src/c.cpp", "src/d.c")
+    names = ["gen/b.cpp", "src/d.c", "CMakeLists.txt", "src/a.cpp"]
+    selection = select(demo, names, Output())
+    assert files(selection, demo) == {
+        (".clang-format", CXX): ["gen/b.cpp", "src/a.cpp"],
+        (".clang-format", C): ["src/d.c"],
+        (".gersemirc", CMAKE): ["CMakeLists.txt"],
+    }
+    assert selection.left_out == ()
+
+
+def test_each_file_counts_once(demo: Path) -> None:
+    (demo / "link").symlink_to("src")
+    names = ["src/a.cpp", "./src//a.cpp", str(demo / "src/a.cpp"), "src/../src/a.cpp"]
+    names += ["link/a.cpp", "src", "."]
+    assert files(select(demo, names, Output()), demo) == {
+        (".clang-format", CXX): ["src/a.cpp"],
+        (".gersemirc", CMAKE): ["CMakeLists.txt"],
+    }
+
+
+@pytest.mark.parametrize("name", [".", "../src", "", "../link/"])
+def test_a_folder_counts_from_the_current_one(
+    name: str, demo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slash at the end leads through a link, as everywhere in the system."""
+    write(demo, "src/b/c.cpp", "src/d.txt")
+    (demo / "link").symlink_to("src")
+    monkeypatch.chdir(demo / "src")
+    selection = select(demo, [name or str(demo / "src")], Output())
+    assert files(selection, demo) == {
+        (".clang-format", CXX): ["src/a.cpp", "src/b/c.cpp"]
+    }
+    assert selection.left_out == ()
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [("link/../a.cpp", ["x/a.cpp"]), ("link/..", ["x/a.cpp", "x/y/b.cpp"])],
+)
+def test_dots_behind_a_link(name: str, expected: list[str], demo: Path) -> None:
+    """They lead to the folder above the one where the link leads."""
+    write(demo, "x/y/b.cpp", "x/a.cpp", "a.cpp")
+    (demo / "link").symlink_to("x/y")
+    selection = select(demo, [name], Output())
+    assert files(selection, demo) == {(".clang-format", CXX): expected}
+
+
+def test_named_paths_that_are_left_out(demo: Path, tmp_path: Path) -> None:
+    add_submodule(demo, "sub", tmp_path / "library")
+    write(demo, "README.md", "qml/Main.qml", "x/a.txt", "ignored/a.cpp")
+    (demo / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    (demo / "link.cpp").symlink_to("src/a.cpp")
+    (demo / "link").symlink_to("src")
+    (demo / "nowhere.txt").symlink_to("nothing")
+    os.mkfifo(demo / "pipe.cpp")
+    os.mkfifo(demo / "pipe")
+    names = ["sub", "sub/lib.cpp", "link.cpp", "link", "nowhere.txt", "pipe.cpp"]
+    names += ["README.md", "pipe", "README.md", "qml/Main.qml", "x", "qml", "ignored"]
+    selection = select(demo, names, Output())
+    assert selection == Selection(
+        (),
+        (
+            LeftOut(FOREIGN, (demo / "sub", demo / "sub/lib.cpp")),
+            LeftOut(LINK, (demo / "link", demo / "link.cpp", demo / "nowhere.txt")),
+            LeftOut(NO_FILE, (demo / "pipe", demo / "pipe.cpp")),
+            LeftOut(OTHER_KIND, (demo / "README.md", demo / "qml/Main.qml")),
+            LeftOut(EMPTY, (demo / "ignored", demo / "qml", demo / "x")),
+        ),
+    )
+
+
+def test_a_folder_with_files_that_have_no_settings(demo: Path) -> None:
+    """The reason of the files is enough: the folder is not named besides."""
+    (demo / ".clang-format").unlink()
+    selection = select(demo, ["src"], Output())
+    assert selection.groups == ()
+    assert left_out(selection, demo) == {without_c(demo): ["src/a.cpp"]}
+
+
+@pytest.fixture
+def larger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A repository with the project `app` in it; its root is the current folder."""
+    names = ("app/CMakeLists.txt", "app/src/a.cpp", "app/src/old.cpp", "app/Main.qml")
+    texts = {**SETTINGS, **dict.fromkeys(names, ""), "lib/b.cpp": "", "README.md": ""}
+    root = git_project(tmp_path / "all", texts)
+    monkeypatch.chdir(root)
+    return root
+
+
+def test_a_project_in_a_larger_repository(larger: Path) -> None:
+    """The settings of the root count, and only the files of the project."""
+    expected = {
+        (".clang-format", CXX): ["app/src/a.cpp", "app/src/old.cpp"],
+        (".gersemirc", CMAKE): ["app/CMakeLists.txt"],
+    }
+    selection = select(larger / "app", None, Output())
+    assert (files(selection, larger), selection.left_out) == (expected, ())
+    # A folder that holds the project stands for the files of the project in it.
+    selection = select(larger / "app", ["."], Output())
+    assert (files(selection, larger), selection.left_out) == (expected, ())
+
+
+def test_changed_files_of_all_kinds(larger: Path) -> None:
+    git(larger, "rm", "--quiet", "app/src/old.cpp", "README.md")
+    names = ["README.md", "app/src/old.cpp", "app/src/a.cpp", "app/Main.qml"]
+    selection = select(larger / "app", [*names, "lib/b.cpp", "lib"], Output())
+    assert files(selection, larger) == {(".clang-format", CXX): ["app/src/a.cpp"]}
+    assert left_out(selection, larger) == {
+        OTHER_KIND: ["app/Main.qml"],
+        OUTSIDE: ["lib", "lib/b.cpp"],
+        REMOVED: ["README.md", "app/src/old.cpp"],
+    }
+
+
+# --- Wrong paths
+
+
+def test_an_empty_path(demo: Path) -> None:
+    assert failure(demo, ["src/a.cpp", ""]) == (
+        Status.WRONG,
+        "a PATH is empty; leave it out, or give the variable behind it a value",
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "src/bb.cpp",
+        "missing/../src/a.cpp",
+        "src/a.cpp/",
+        "src/a.cpp/../a.cpp",
+        "src/a[1].cpp",
+        "src/*.cpp",
+        "src/a",
+        "nowhere/a.cpp",
+        "sub/gone.cpp",
+        "a\nb.cpp",
+    ],
+)
+def test_a_path_that_is_not_there(name: str, demo: Path, tmp_path: Path) -> None:
+    write(demo, "src/a1.cpp")
+    git(demo, "add", "--all")
+    add_submodule(demo, "sub", tmp_path / "library")
+    (demo / "nowhere").symlink_to("nothing")
+    shown = name if name.isprintable() else repr(name)
+    assert failure(demo, ["src/a.cpp", name, "other"]) == (
+        Status.WRONG,
+        f"{shown} {CORRECT_IT}",
+    )
+
+
+def test_a_path_that_cannot_be_looked_at(demo: Path) -> None:
+    (demo / "loop").symlink_to("loop")
+    assert failure(demo, ["loop/a.cpp"]) == (
+        Status.WRONG,
+        "cannot look at loop/a.cpp: Too many levels of symbolic links; correct the "
+        "path, or allow reading its folder",
+    )
+
+
+@pytest.mark.parametrize("name", ["external/a.cpp", "../other/a.cpp", "..", "../gone"])
+def test_a_path_outside_of_the_repository(
+    name: str, demo: Path, tmp_path: Path
+) -> None:
+    write(tmp_path, "other/a.cpp")
+    (demo / "external").symlink_to(tmp_path / "other")
+    places = {"..": tmp_path, "../gone": tmp_path / "gone"}
+    place = places.get(name, tmp_path / "other/a.cpp")
+    assert failure(demo, ["src/a.cpp", name]) == (
+        Status.WRONG,
+        f"{name} is outside of the project {demo}: it is {place}; name files of the "
+        "project, or choose another one with --project",
+    )
+
+
+# --- Removed files
+
+
+def test_removed_files_and_folders(demo: Path) -> None:
+    """Git has them in its index, in the last commit, or in both."""
+    unusual = [f"{folder}/{name}" for folder in ("both", "commit") for name in UNUSUAL]
+    write(demo, *unusual, "both/x/README.md")
+    git(demo, "add", "--all")
+    git(demo, "commit", "--quiet", "--message", "second")
+    git(demo, "rm", "--quiet", "-r", "commit")
+    write(demo, "index/b.cpp")
+    git(demo, "add", "index")
+    for name in ("both", "index"):
+        shutil.rmtree(demo / name)
+    names = [*unusual, "both/x/README.md", "both/x", "both", "commit", "index"]
+    names.append("index/b.cpp")
+    selection = select(demo, [*names, "src/a.cpp"], Output())
+    assert files(selection, demo) == {(".clang-format", CXX): ["src/a.cpp"]}
+    found = left_out(selection, demo)
+    assert (list(found), sorted(found[REMOVED])) == ([REMOVED], sorted(names))
+
+
+def test_a_file_whose_folder_is_a_file_now(demo: Path) -> None:
+    shutil.rmtree(demo / "src")
+    write(demo, "src")
+    selection = select(demo, ["src/a.cpp"], Output())
+    assert left_out(selection, demo) == {REMOVED: ["src/a.cpp"]}
+
+
+def test_a_missing_file_without_a_commit(tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo")
+    git(project, "init", "--quiet")
+    name = str(project / "a.cpp")
+    assert failure(project, [name]) == (Status.WRONG, f"{name} {CORRECT_IT}")
+
+
+# --- Without git, and a git that refuses
+
+
+def test_a_project_in_no_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = write_project(tmp_path / "demo", files={**SETTINGS, "src/a.cpp": ""})
+    monkeypatch.chdir(project)
+    assert files(select(project, ["src/a.cpp"], Output()), project) == {
+        (".clang-format", CXX): ["src/a.cpp"]
+    }
+    expected = (
+        Status.WRONG,
+        f"{project} is in no git repository, and only git tells which files of a folder "
+        "count; name the files to format",
+    )
+    assert [failure(project), failure(project, ["src"])] == [expected, expected]
+    assert failure(project, ["b.cpp"]) == (Status.WRONG, f"b.cpp {CORRECT_IT}")
+    status, message = failure(project, [".."])
+    assert (status, message.partition(":")[0]) == (
+        Status.WRONG,
+        f".. is outside of the project {project}",
+    )
+
+
+def test_a_computer_without_git(demo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (demo / "src/b.cpp").touch()
+    monkeypatch.setenv("PATH", str(demo / "empty"))
+    assert files(select(demo, ["src/a.cpp", "src/b.cpp"], Output()), demo) == {
+        (".clang-format", CXX): ["src/a.cpp", "src/b.cpp"]
+    }
+    expected = (
+        Status.MISSING,
+        "git is not there, and only git tells which files of a folder count; install "
+        "git, or name the files to format",
+    )
+    assert [failure(demo), failure(demo, ["src"])] == [expected, expected]
+    (demo / "src/b.cpp").unlink()
+    assert failure(demo, ["src/b.cpp"]) == (Status.WRONG, f"src/b.cpp {CORRECT_IT}")
+
+
+def damage_the_index(project: Path) -> None:
+    (project / ".git/index").write_bytes(b"no index")
+
+
+def damage_the_last_commit(project: Path) -> None:
+    """The branch names a commit that is not there."""
+    (branch,) = (project / ".git/refs/heads").iterdir()
+    branch.write_text(f"{'0123456789' * 4}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("damage", "names", "message"),
+    [
+        (damage_the_index, None, "index file smaller than expected"),
+        (damage_the_index, ["gone.cpp"], "index file smaller than expected"),
+        (damage_the_last_commit, ["gone.cpp"], "fatal: not a tree object"),
+    ],
+    ids=["files", "removed file", "last commit"],
+)
+def test_a_damaged_repository(
+    damage: Callable[[Path], None],
+    names: Sequence[str] | None,
+    message: str,
+    demo: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The line above the message shows it again."""
+    damage(demo)
+    assert failure(demo, names) == (
+        Status.FAILED,
+        f"git cannot read the repository of {demo}; see its message above, or name only "
+        "files that are there",
+    )
+    out, err = capsys.readouterr()
+    line, _, told = err.partition("\n")
+    assert (out, message in told) == ("", True)
+    again = subprocess.run(
+        ["sh", "-c", line], cwd=demo, capture_output=True, text=True, check=False
+    )
+    assert (again.returncode, again.stdout, again.stderr) == (128, "", told)
+    # What is there needs no git.
+    assert files(select(demo, ["src/a.cpp"], Output()), demo) == {
+        (".clang-format", CXX): ["src/a.cpp"]
+    }
+
+
+def test_a_repository_of_somebody_else(
+    demo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Git tells how to allow it, so its message is enough."""
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    assert failure(demo)[0] == Status.FAILED
+    assert f"git config --global --add safe.directory {demo}" in capsys.readouterr().err
+
+
+@not_as_root
+def test_a_folder_that_cannot_be_read(
+    demo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What git tracks is left to the one who reads it, and git names a new folder."""
+    write(demo, "old/a.cpp", "link/a.cpp")
+    git(demo, "add", "--all")
+    shutil.rmtree(demo / "link")
+    (demo / "link").symlink_to("old")
+    write(demo, "new/a.cpp")
+    for name in ("old", "new"):
+        (demo / name).chmod(0)
+    try:
+        selection = select(demo, None, Output())
+    finally:
+        for name in ("old", "new"):
+            (demo / name).chmod(0o700)
+    assert files(selection, demo)[".clang-format", CXX] == ["old/a.cpp", "src/a.cpp"]
+    told = [
+        f"devflow4qt: notice: git says: warning: could not open directory '{name}/': "
+        "Permission denied"
+        for name in ("new", "old")
+    ]
+    assert sorted(capsys.readouterr().err.splitlines()) == told
+
+
+# --- How git is asked
+
+
+def test_a_hook_in_a_linked_worktree(
+    larger: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its variables name the folder of git; from a subfolder the names would be wrong."""
+    worktree = tmp_path / "worktree"
+    git(larger, "worktree", "add", "--quiet", str(worktree))
+    write(worktree, "app/new.cpp")
+    monkeypatch.chdir(worktree)
+    folder = larger / ".git/worktrees/worktree"
+    variables = {
+        "GIT_DIR": str(folder),
+        "GIT_INDEX_FILE": str(tmp_path / "index"),
+        "GIT_WORK_TREE": str(larger),
+        "GIT_COMMON_DIR": str(larger / ".git"),
+        "GIT_PREFIX": "lib/",
+    }
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    (worktree / "app/src/old.cpp").unlink()
+    selection = select(worktree / "app", ["app", "app/src/old.cpp"], Output())
+    assert files(selection, worktree) == {
+        (".clang-format", CXX): ["app/new.cpp", "app/src/a.cpp"],
+        (".gersemirc", CMAKE): ["app/CMakeLists.txt"],
+    }
+    assert left_out(selection, worktree) == {REMOVED: ["app/src/old.cpp"]}
+
+
+def test_a_program_that_the_settings_of_git_name(demo: Path) -> None:
+    """Git starts the one of `core.fsmonitor` to look for changes."""
+    program, mark = demo / ".git/monitor", demo / ".git/started"
+    program.write_text(f"#!/bin/sh\ntouch '{mark}'\n", encoding="utf-8")
+    program.chmod(0o755)
+    git(demo, "config", "core.fsmonitor", str(program))
+    git(demo, "status")
+    assert mark.exists()  # so git would start it
+    mark.unlink()
+    write(demo, "new.cpp")
+    (demo / "src/a.cpp").unlink()
+    selection = select(demo, ["src/a.cpp", "."], Output())
+    assert files(selection, demo)[".clang-format", CXX] == ["new.cpp"]
+    assert left_out(selection, demo) == {REMOVED: ["src/a.cpp"]}
+    assert not mark.exists()
+
+
+def test_git_is_asked_once_for_all(demo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    write(demo, *(f"src/{number}/{number}.cpp" for number in range(20)))
+    git(demo, "add", "--all")
+    git(demo, "commit", "--quiet", "--message", "many")
+    git(demo, "rm", "--quiet", "-r", "src/1", "src/2")
+    asked = []
+
+    def ask(command: Command, *, helps: str) -> subprocess.CompletedProcess[bytes]:
+        asked.append(
+            [part for part in command.args if part.startswith(("ls-", "--c", "--o"))]
+        )
+        return ask_bytes(command, helps=helps)
+
+    monkeypatch.setattr(sources, "ask_bytes", ask)
+    select(demo, ["src/a.cpp", "CMakeLists.txt"], Output())
+    assert asked == []
+    names = ["src/1/1.cpp", "src/2/2.cpp", "src/3", "src/4", "src/a.cpp"]
+    selection = select(demo, names, Output())
+    assert len(selection.groups[0].files) == 3
+    assert asked == [
+        ["ls-files", "--cached"],
+        ["ls-tree"],
+        ["ls-files", "--cached"],
+        ["ls-files", "--others"],
+    ]
+
+
+def test_a_signal_between_two_files(demo: Path) -> None:
+    heard = []
+
+    def stop() -> None:
+        with stop_by_signals():
+            signal.raise_signal(signal.SIGTERM)
+            with pytest.raises(Stopped):
+                select(demo, ["src/a.cpp"], Output())
+            heard.append(True)
+
+    with pytest.raises(Stopped):
+        stop()
+    assert heard == [True]
+
+
+# --- Settings
+
+
+def test_the_nearest_settings_count(tmp_path: Path) -> None:
+    names = ("a/b/c.cpp", "a/d.cpp", "a/e.c", "a/f.cmake", "g/h.h", "g/i.cmake")
+    settings = (".clang-format", "a/_clang-format", "a/b/.clang-format", "g/.gersemirc")
+    project = git_project(tmp_path / "demo", dict.fromkeys((*names, *settings), ""))
+    selection = select(project, None, Output())
+    assert files(selection, project) == {
+        ("a/b/.clang-format", CXX): ["a/b/c.cpp"],
+        ("a/_clang-format", CXX): ["a/d.cpp"],
+        ("a/_clang-format", C): ["a/e.c"],
+        (".clang-format", CXX): ["g/h.h"],
+        ("g/.gersemirc", CMAKE): ["g/i.cmake"],
+    }
+    assert left_out(selection, project) == {
+        without_cmake(project): ["CMakeLists.txt", "a/f.cmake"]
+    }
+
+
+def test_both_names_in_one_folder(demo: Path) -> None:
+    """clang-format reads the one with the dot."""
+    write(demo, "_clang-format")
+    selection = select(demo, ["src/a.cpp"], Output())
+    assert files(selection, demo) == {(".clang-format", CXX): ["src/a.cpp"]}
+
+
+def test_settings_that_are_links(demo: Path, tmp_path: Path) -> None:
+    """The name counts. A link to nothing and a folder are no settings."""
+    write(tmp_path, "shared/.clang-format")
+    for name in ("x", "y", "z"):
+        write(demo, f"{name}/b.cpp")
+    (demo / "x/.clang-format").symlink_to(tmp_path / "shared/.clang-format")
+    (demo / "y/.clang-format").symlink_to("nothing")
+    (demo / "z/.clang-format").mkdir()
+    selection = select(demo, ["x/b.cpp", "y/b.cpp", "z/b.cpp"], Output())
+    assert files(selection, demo) == {
+        ("x/.clang-format", CXX): ["x/b.cpp"],
+        (".clang-format", CXX): ["y/b.cpp", "z/b.cpp"],
+    }
+
+
+def test_settings_above_the_root(tmp_path: Path) -> None:
+    write(tmp_path, *SETTINGS)
+    project = git_project(tmp_path / "demo", {"a.cpp": ""})
+    assert failure(project) == (
+        Status.WRONG,
+        f"no file in {project} has settings for its formatter; put a .clang-format for "
+        "C and C++, or a .gersemirc, which can be empty, for CMake into this folder",
+    )
+    selection = select(project, [str(project)], Output())
+    assert selection.groups == ()
+    assert left_out(selection, project) == {
+        without_cmake(project): ["CMakeLists.txt"],
+        without_c(project): ["a.cpp"],
+    }
+
+
+def test_settings_above_a_project_without_a_repository(tmp_path: Path) -> None:
+    write(tmp_path, *SETTINGS)
+    project = write_project(tmp_path / "demo")
+    selection = select(project, [str(project / "CMakeLists.txt")], Output())
+    assert selection == Selection(
+        (), (LeftOut(without_cmake(project), (project / "CMakeLists.txt",)),)
+    )
+
+
+# --- A whole project of which no file counts
+
+
+@pytest.mark.parametrize(
+    ("more", "reason"),
+    [({".gitignore": "/app/\n"}, EMPTY), ({"app/CMakeCache.txt": ""}, GENERATED)],
+    ids=["ignored", "build folder"],
+)
+def test_no_file_counts(more: Mapping[str, str], reason: str, tmp_path: Path) -> None:
+    root = git_project(tmp_path / "all", {**SETTINGS, **more})
+    project = write_project(root / "app")
+    expected = f"no file in {project} counts: {reason}"
+    assert failure(project) == (Status.WRONG, expected)
