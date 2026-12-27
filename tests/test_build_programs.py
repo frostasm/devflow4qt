@@ -91,9 +91,14 @@ def script(path: Path, body: str) -> Path:
     return path
 
 
+def real_uv() -> str:
+    """Return the uv of this computer; `uv run` names it, but not every caller of pytest."""
+    return os.environ.get("UV") or str(shutil.which("uv"))
+
+
 def uv_that_then(folder: Path, more: str) -> str:
     """Return a `uv` that runs the real one and then shell code with its `$target`."""
-    uv = shlex.quote(os.environ.get("UV") or str(shutil.which("uv")))
+    uv = shlex.quote(real_uv())
     body = (
         f'{uv} "$@" || exit\n'
         'while [ "$1" != --target ]; do shift; done\ntarget=$2\n'
@@ -129,7 +134,12 @@ def test_the_first_build_on_a_computer(tool: Tool, tmp_path: Path) -> None:
     result = tool(
         "build",
         cwd=project,
-        env={**env, "PATH": str(path), "CMAKE_PREFIX_PATH": str(qt)},
+        env={
+            **env,
+            "PATH": str(path),
+            "UV": real_uv(),
+            "CMAKE_PREFIX_PATH": str(qt),
+        },
     )
     assert (result.status, result.last) == (
         0,

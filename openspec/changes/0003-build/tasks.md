@@ -129,3 +129,9 @@ gets a test that starts the command and carries its name as a mark.
 - [x] 18.2 `README.md`, `CHANGELOG.md`, `DEVELOPMENT.md`
 - [x] 18.3 Scenario: Library with a QML module
 - [x] 18.4 Scenario: Installed program
+
+## 19. After the trial
+
+- [x] 19.1 General rules for all options, with a table of PICT
+- [x] 19.2 Scenario: Variable that a preset sets too
+- [x] 19.3 Scenario: Named Qt that is not needed any more

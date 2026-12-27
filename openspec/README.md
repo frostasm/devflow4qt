@@ -51,9 +51,12 @@ question and the parts `tools` and `hooks`, and one for each of the parts `qt`, 
 4. Write `tasks.md`, with a task for every scenario, and have it reviewed too.
 5. Implement it. The tests for the scenarios come first, each with the mark `scenario` that names it, and each has to fail before its code
    is there. `scripts/check_scenarios.py --change <NNNN-name>` says which scenario has no test.
-6. Where several parameters act on each other, let PICT choose combinations, and keep the useful ones as tests.
-7. Break the new code on purpose and see whether a test notices: first by a program, Cosmic Ray, then by an agent that adds what no
-   program changes, such as a wrong message. What no test notices gets a test.
+6. Let PICT choose combinations. Each command gets a table of all its options and of the states of a project, whose rows
+   have to keep the general rules of `tests/rules.py`, so that nobody writes a result. Where several parameters act on
+   each other, a table of its own has the expected results, written by hand. Keep the useful ones as tests.
+7. Break new code that removes files or stops processes on purpose, and see whether a test notices. What no test notices gets a
+   test. This takes hours, so the rest of the code waits until all commands of version 0.5.0 are there: before its release it is
+   broken by a program, Cosmic Ray, and then by an agent that adds what no program changes, such as a wrong message.
 8. Review the code. The full check has to pass, with more than 95 % of lines and branches covered.
 9. Try the command with agents that know nothing but `--help`, and improve the help until they no longer guess.
 10. `openspec archive <NNNN-name>` moves the requirements to `specs/`. The agent merges the branch into `main` and reports to the owner, who

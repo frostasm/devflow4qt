@@ -266,6 +266,8 @@ A build of the tool gets a notice when its build type is another one. `asan` als
 ## Tests
 
 - Who the folder belongs to, its Qt and the names of a Qt act on each other: folder × who names a Qt × same, other or none × preset or not × what CMake takes. PICT chooses the combinations; the expected result comes from the tables above, written down by hand.
+- All options and states of a project together keep general rules, which need no result: a dry run says what the real run does and changes nothing, a wrong value ends with 2, the same command ends in the same way again, nothing outside of the build folder
+  changes. PICT chooses the rows, and `tests/rules.py` holds the rules, for the next commands too.
 - Stand-ins for Qt are enough for the choice, the refusal and the messages. Real Qt is needed for the library with a QML module, both ways of `find_package`, the run path and the retry with another Qt. These tests carry the mark `qt` and need the variable
   `DEVFLOW4QT_TEST_QT` with the folders of two versions, the older one first. Without it they are skipped, and the CI fails when it is not set.
 - The CI gets one group more, with the packages of Qt 6.4 of Ubuntu 24.04 and a 6.8.3 that aqtinstall downloads.

@@ -190,9 +190,9 @@ computer in `~/Qt`, the place of the official installer, it SHALL name them in a
 - **THEN** the exit status is 2, nothing is configured, and the last line names the variable and the folder
 
 ### Requirement: Qt that does not fit
-When configuring a new build folder has not led to a Qt that was named, the tool SHALL build nothing, end with 1, and say that the project did not
+When configuring has not led to a Qt that was named, also when the folder has this Qt, the tool SHALL build nothing, end with 1, and say that the project did not
 accept the named one, or which variable of the caller has led CMake to another one. When CMake has taken two Qts for one build, the tool SHALL build
-nothing, end with 1, and name both. The folder stays new, and what a developer has set in it with plain CMake stays there.
+nothing, end with 1, and name both. A new folder stays new, and what a developer has set in it with plain CMake stays there.
 
 #### Scenario: Named Qt too old
 - **WHEN** a project asks for Qt 6.9, `--qt-path` names 6.8.3, and `CMAKE_PREFIX_PATH` names 6.10.1
@@ -203,6 +203,11 @@ nothing, end with 1, and name both. The folder stays new, and what a developer h
 - **WHEN** a project looks for Qt 6.9 only if it is there, and `--qt-path` names 6.8.3
 - **THEN** nothing is built, and the exit status is 1
 - **AND** `devflow4qt build` without the option then builds the project without Qt 6
+
+#### Scenario: Named Qt that is not needed any more
+- **WHEN** `build/dev` was built with `--qt-path` for 6.8.3, and the same command runs with `-DWITH_GUI=OFF`, with which the project looks for no Qt
+- **THEN** nothing is built, and the exit status is 1
+- **AND** `devflow4qt build -DWITH_GUI=OFF` then builds the project without Qt 6
 
 #### Scenario: Two Qts in one build
 - **WHEN** variables of the caller lead `find_package(QT NAMES Qt6 Qt5)` to 6.8.3 and `find_package(Qt6)` to 6.10.1, and `devflow4qt build` runs

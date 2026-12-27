@@ -52,9 +52,11 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 - `src/devflow4qt/data/`: the versions of CMake and Ninja, and the files that CMake runs.
 - `tests/`: `test_build*.py` start the command and look at what it prints and leaves; the others test one
   module, a script or the commit hooks. Helpers for more than one file are in `support.py` and `processes.py`.
-- `tests/data/qt.pict` and `qt.tsv`: combinations of build folder, named Qt and project, chosen by
-  [PICT](https://github.com/microsoft/pict). The first file says how to make the second one anew; the expected
-  results in it are written by hand.
+- `tests/data/*.pict` and `*.tsv`: combinations that [PICT](https://github.com/microsoft/pict) has chosen. Each
+  model says how to make its table anew. There are two kinds. `build.tsv` has all options of a command and the
+  states of a project, and no result: every row has to keep the general rules of `tests/rules.py`, which hold for
+  any command. `qt.tsv` has parameters that act on each other, here build folder, named Qt and project, and the
+  expected results in it are written by hand.
 - `scripts/check.py`: the full check, also run by the executable wrapper `scripts/check`;
   `scripts/check_commit.py`: the checks of the commit hooks for texts, messages and secrets;
   `scripts/private_text.py`: the check of the commit hooks for text from private lists;

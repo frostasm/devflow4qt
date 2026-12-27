@@ -15,6 +15,7 @@ import pytest
 from devflow4qt.cmake import CACHE, read_cache
 from devflow4qt.programs import Program
 from devflow4qt.record import read_record
+from tests import rules
 from tests.support import (
     BROKEN,
     ISOLATED,
@@ -242,18 +243,16 @@ def read_bytes(path: Path) -> bytes | None:
 
 def check_dry_run(dry: Result, real: Result) -> None:
     """Check that a dry run has said what the real run right after it does."""
+    commands = rules.check_dry_run(dry, real, cmake_lines)
     if real.status == 2:
-        assert dry == real
         return
-    assert dry.status == 0, dry.err
-    configure, build = dry.out.splitlines()
+    # A failure is one of configuring, so the real run does not come to the build.
+    assert len(commands) == (1 if real.status else 2), real.err
+    # Every build here is one of Ninja, so what a dry run cannot know is there.
     if (
-        "whether the last command ends with -- --quiet" in dry.err
+        "whether the last command ends with -- --quiet" in dry.err and not real.status
     ):  # a preset in a new folder
-        build += " -- --quiet"
-    # After a failure the real run does not come to the second one.
-    expected = [configure] if real.status else [configure, build]
-    assert cmake_lines(real.err) == expected
+        assert commands[-1].endswith(" -- --quiet"), real.err
     foretold = FORETOLD_QT.search(dry.last)
     # Otherwise it says that this is open.
     assert bool(foretold) != bool(OPEN_QT.search(dry.err)), dry.err

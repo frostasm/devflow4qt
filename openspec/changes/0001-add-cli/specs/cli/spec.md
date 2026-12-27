@@ -174,8 +174,9 @@ of a program of the project, as `run` does, SHALL add no such line.
   what to do next
 
 ### Requirement: Offered commands
-A command of the tool that a message offers SHALL work when it is pasted into the shell, and in the folder, in which the user has started the tool. It SHALL keep the
-options of the run that still fit. When the environment of the tool is gone after the run, as with `uv run --isolated`, the command begins with the name of the tool, and none SHALL remove a folder.
+A command of the tool that a message offers SHALL work when it is pasted into the shell, and in the folder, in which the user has started the tool. When it helps
+only under a condition, the message SHALL name this condition. It SHALL keep the options of the run that still fit. When the environment of the tool is gone after the
+run, as with `uv run --isolated`, the command begins with the name of the tool, and none SHALL remove a folder.
 
 #### Scenario: Offered command
 - **WHEN** a user has started the tool with `uvx` or `uv run`, or stands in the build folder, and pastes a command that a message offers

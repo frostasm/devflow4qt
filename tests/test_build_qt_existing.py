@@ -1004,6 +1004,7 @@ def test_a_project_that_does_without_qt(
     assert steps(project) == [str(old / PACKAGE)]
 
 
+@pytest.mark.scenario("build", "Named Qt that is not needed any more")
 def test_a_named_qt_that_the_project_does_without(
     tool: Tool, old: Path, tmp_path: Path
 ) -> None:
