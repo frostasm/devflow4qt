@@ -1,6 +1,6 @@
 # Decisions
 
-What the requirements of the owner left open, decided with [docs/goal.md](../../../docs/goal.md). Models of two families have reviewed them: Sonnet 5.6, Opus 5.6 and GPT 6.3 Astra. "Tried" means with CMake 3.21.4, 3.28.3 and 4.4.5. The status of all is `proposed` until the owner has read them.
+What the requirements of the owner left open, decided with [docs/goal.md](../../../../docs/goal.md). Models of two families have reviewed them: Sonnet 5.6, Opus 5.6 and GPT 6.3 Astra. "Tried" means with CMake 3.21.4, 3.28.3 and 4.4.5. The status of all is `proposed` until the owner has read them.
 
 | ID | Decision | Reason | Who | Undo |
 |---|---|---|---|---|
