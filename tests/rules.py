@@ -21,6 +21,8 @@ type Commands = Callable[[str], list[str]]
 
 DRY: Final = "--dry-run"
 VERBOSE: Final = "--verbose"
+# Behind it stand only names, also those that look like an option.
+END_OF_OPTIONS: Final = "--"
 # The statuses of adr-0002.
 STATUSES: Final = (0, 1, 2, 3)
 WRONG: Final = 2
@@ -38,14 +40,26 @@ _DETAIL: Final = f"{_MARK}detail: "
 _ENDED: Final = re.compile(
     r" ended with status (\d+) after \d+\.\d seconds$", re.MULTILINE
 )
+_ONLY: Final = "only a real run can find out"
 # What a dry run cannot know for certain: the notice that says so, and what the line of a
 # real run can have more than that of the dry run.
-_OPEN_ENDS: Final = {
-    "only a real run can find out whether the command that builds ends with "
-    "-- --quiet": " -- --quiet"
+_OPEN: Final = {
+    f"{_ONLY} whether the command that builds ends with -- --quiet": re.compile(
+        r" -- --quiet$"
+    ),
+    f"{_ONLY} the build type, which CTest gets with -C": re.compile(
+        r"-C \w+ (?=--output-on-failure |-V )"
+    ),
+    f"{_ONLY} whether a target is compiled with the sanitizer for undefined behavior; "
+    "CTest then gets halt_on_error=1 in UBSAN_OPTIONS": re.compile(
+        r"(?:^env |(?<= ))UBSAN_OPTIONS=halt_on_error=1\S* (?=\S+/ctest )"
+    ),
 }
 # What a command adds to the lines of CMake and Ninja when nobody watches.
 _QUIET_ENDS: Final = (" --log-level=NOTICE", " -- --quiet")
+# What CTest gets with `--verbose`, and in its place without it.
+_LOUD_TESTS: Final = " -V "
+_SHORT_TESTS: Final = " --output-on-failure "
 # The variables of the cache with the folders of the packages of Qt.
 _QT_PACKAGE: Final = re.compile(r"QT_DIR|Qt6\w*_DIR")
 
@@ -58,7 +72,8 @@ class Case:
         run: Runs the command with these options, always in the same current folder and
             with the same variables.
         options: The options of the case; the long ones and their values are apart, as in
-            `("-j", "4")`, and each `-D` has its value: `-DNAME=VALUE`.
+            `("-j", "4")`, and each `-D` has its value: `-DNAME=VALUE`. Names can stand
+            between them and at the end, there also behind `--`.
         root: The folder that holds everything that a run could change, such as the
             project, HOME and a build folder outside of the project.
         cwd: The current folder of the runs.
@@ -68,6 +83,8 @@ class Case:
         paste: Runs such lines in a shell in the folder of the project, and fails when one
             of them fails.
         wrong: Whether an option has a wrong value.
+        refused: Whether a real run finds something that a dry run cannot know, such as a
+            name that no test has. It can end with 2 then, although it has configured.
     """
 
     run: Callable[[Sequence[str]], Result]
@@ -79,6 +96,7 @@ class Case:
     commands: Commands
     paste: Callable[[list[str]], None]
     wrong: bool
+    refused: bool = False
 
 
 def check_rules(case: Case) -> None:
@@ -89,19 +107,20 @@ def check_rules(case: Case) -> None:
     runs once more.
     """
     own = _of_the_developer(case.build)
-    options = list(case.options)
+    options = _options_of(case.options)
+    names = case.options[len(options) :]
     is_verbose = VERBOSE in options
     other = [option for option in options if option != VERBOSE]
     if not is_verbose:
         other.append(VERBOSE)
 
     before = snapshot(case.root)
-    dry = case.run([*options, DRY])
-    other_dry = case.run([*other, DRY])
+    dry = case.run([DRY, *case.options])
+    other_dry = case.run([DRY, *other, *names])
     check_unchanged(before, snapshot(case.root))
-    first = case.run(options)
+    first = case.run(case.options)
     after_first = snapshot(case.root)
-    again = case.run(options)
+    again = case.run(case.options)
     after_again = snapshot(case.root)
 
     for result in (dry, first, again):
@@ -113,9 +132,10 @@ def check_rules(case: Case) -> None:
         check_unchanged(before, after_again)
         return
     for result in (dry, first, again):
-        check_not_wrong(result)
+        if result is dry or not case.refused:
+            check_not_wrong(result)
         check_project_named(result, case.project, is_here=case.cwd == case.project)
-    lines = check_dry_run(dry, first, case.commands)
+    lines = check_dry_run(dry, first, case.commands, refused=case.refused)
     check_verbose_changes_no_command(dry, other_dry)
     check_no_times(other_dry if not is_verbose else dry)
     check_same_end(first, again)
@@ -132,7 +152,7 @@ def check_rules(case: Case) -> None:
     check_named_qt(options, case.cwd, read_cache(case.build))
     case.paste(lines)
     check_only_build_changed(before, snapshot(case.root), case.root, case.build)
-    after_paste = case.run(options)
+    after_paste = case.run(case.options)
     check_output(after_paste, verbose=is_verbose)
     assert end(after_paste) == end(again), f"after the pasted lines: {after_paste.err}"
     check_nothing_lost(own, _of_the_developer(case.build))
@@ -170,24 +190,32 @@ def check_wrong(dry: Result, first: Result, again: Result) -> None:
 def check_not_wrong(result: Result) -> None:
     """Check that correct values do not end with 2.
 
-    A requirement that ends with 2 for correct values belongs to the state of a folder,
-    such as another Qt than that of the folder. No case has such a state so far; the one
-    that gets it has to name the requirement here.
+    A requirement that ends with 2 for correct values belongs to what only a real run
+    finds: "No such test", "Project without tests" and "Tests of an earlier run" of `test`,
+    for which a case is `refused`. No case has another Qt than that of its folder so far.
     """
     assert result.status != WRONG, result.err
 
 
-def check_dry_run(dry: Result, real: Result, commands: Commands) -> list[str]:
+def check_dry_run(
+    dry: Result, real: Result, commands: Commands, *, refused: bool = False
+) -> list[str]:
     """Check that a dry run has printed the commands of the real run after it.
 
     Requirement of `cli`: "Dry run". The real run prints them to standard error, the dry
     run to standard output; after a failure the real run has only the first of them, at
     least one: with correct values every case so far gets to start a program.
 
+    Args:
+        dry: The dry run.
+        real: The real run after it.
+        commands: Returns the lines of an output with which the command starts programs.
+        refused: Whether the real run can end with 2 for what the dry run cannot know.
+
     Returns:
         The commands of the real run; none when both runs end with 2.
     """
-    if real.status == WRONG:
+    if real.status == WRONG and not refused:
         assert dry == real, f"dry run:\n{dry.err}\nreal run:\n{real.err}"
         return []
     assert dry.status == 0, dry.err
@@ -199,16 +227,16 @@ def check_dry_run(dry: Result, real: Result, commands: Commands) -> list[str]:
     assert len(started) <= len(foretold), f"{dry.out}\n{real.err}"
     if real.status == 0:
         assert len(started) == len(foretold), f"{dry.out}\n{real.err}"
-    ends = ["", *(more for notice, more in _OPEN_ENDS.items() if notice in dry.err)]
     for line, real_line in zip(foretold, started, strict=False):
-        assert real_line in [line + more for more in ends], f"{dry.out}\n{real.err}"
+        assert line in _without_open(real_line, dry.err), f"{dry.out}\n{real.err}"
     return started
 
 
 def check_verbose_changes_no_command(dry: Result, other: Result) -> None:
-    """Check that `--verbose` changes a command only by what makes CMake quiet.
+    """Check that `--verbose` changes a command only by what makes its output short.
 
-    Requirements of `cli`: "Details of a run", and of `build`: "Output of a build".
+    Requirements of `cli`: "Details of a run", of `build`: "Output of a build", and of
+    `test`: "Output of the tests".
 
     Args:
         dry: A dry run.
@@ -291,14 +319,15 @@ def check_project_named(result: Result, project: Path, *, is_here: bool) -> None
 def check_jobs(options: Sequence[str], result: Result, commands: Commands) -> None:
     """Check that the printed commands have the number of jobs of the option, or none.
 
-    Requirements of `cli`: "Number of jobs" and "Printed commands".
+    Requirements of `cli`: "Number of jobs" and "Printed commands". The first command
+    configures; each of the others, for building and for testing, has jobs.
     """
     lines = commands(result.err)
     given = _value_of("-j", options)
     if given is None:
         assert not any(" -j " in line for line in lines), result.err
-    elif result.status == 0:
-        assert any(f" -j {given}" in line for line in lines), result.err
+    for line in lines[1:] if given else ():
+        assert f" -j {given} " in f"{line} ", result.err
 
 
 def check_statuses(result: Result, commands: Commands) -> None:
@@ -354,14 +383,36 @@ def _of_the_developer(build: Path) -> dict[str, str]:
     return found
 
 
+def _options_of(words: Sequence[str]) -> list[str]:
+    """Return the words of a case up to `--`, behind which stand only names."""
+    end_of_options = (
+        words.index(END_OF_OPTIONS) if END_OF_OPTIONS in words else len(words)
+    )
+    return list(words[:end_of_options])
+
+
 def _value_of(option: str, options: Sequence[str]) -> str | None:
     """Return the value after an option; None when the option is not given."""
     return options[options.index(option) + 1] if option in options else None
 
 
+def _without_open(line: str, notices: str) -> set[str]:
+    """Return what the line of a real run could be in the dry run before it.
+
+    Args:
+        line: The line of the real run.
+        notices: What the dry run has said, also about what it cannot know.
+    """
+    lines = {line}
+    for notice, more in _OPEN.items():
+        if notice in notices:
+            lines |= {more.sub("", one, count=1) for one in lines}
+    return lines
+
+
 def _loud(commands: str) -> list[str]:
-    """Return commands without what makes CMake and Ninja quiet."""
-    lines = commands.splitlines()
+    """Return commands without what makes their output short."""
+    lines = commands.replace(_SHORT_TESTS, _LOUD_TESTS).splitlines()
     for ending in _QUIET_ENDS:
         lines = [line.removesuffix(ending) for line in lines]
     return lines

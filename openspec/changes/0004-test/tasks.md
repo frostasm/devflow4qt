@@ -85,5 +85,5 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 10. All options together
 
-- [ ] 10.1 A table of PICT with the general rules
-- [ ] 10.2 Tests with real Qt in the CI
+- [x] 10.1 A table of PICT with the general rules
+- [x] 10.2 Tests with real Qt in the CI
