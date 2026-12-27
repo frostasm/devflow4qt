@@ -1,0 +1,36 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the requirements of run after a review"
+note: >-
+  Both models found that the choice of a program by the tests of CTest goes wrong in ordinary projects. The new rule needs only what CMake says after configuring, so the questions about CTest have gone: when it is asked, what an old list of tests means, what happens to its log, and a status that depends on the build.
+findings: 32
+taken_over: all others
+same:
+  - [claude-sonnet-5-6 C1, gpt-6.3-astra C1]
+  - [claude-sonnet-5-6 C2, gpt-6.3-astra I1]
+  - [claude-sonnet-5-6 I1, gpt-6.3-astra I5]
+  - [claude-sonnet-5-6 I2 and I3, gpt-6.3-astra I7]
+  - [claude-sonnet-5-6 I4, gpt-6.3-astra M3]
+  - [claude-sonnet-5-6 I5, gpt-6.3-astra I3 and I4]
+  - [claude-sonnet-5-6 I6, gpt-6.3-astra I8]
+  - [claude-sonnet-5-6 I8 and I9, gpt-6.3-astra I6]
+  - [claude-sonnet-5-6 M5, gpt-6.3-astra M4]
+rejected:
+  - finding: claude-sonnet-5-6 I7
+    reason: >-
+      No notices about a missing display and about the variables of a preset: a program without windows would get the first one in every run on a server. The help says both.
+  - finding: claude-sonnet-5-6 M1, in part
+    reason: >-
+      The name of a file is not looked up. The message lists the names of the targets, at most ten.
+  - finding: gpt-6.3-astra I1, in part
+    reason: >-
+      It wants to keep the choice by CTest and to describe it exactly. A user would have to know that a test of the application hides the application.
+  - finding: gpt-6.3-astra C2, in part
+    reason: >-
+      The message says already that everything in the folder is removed. `run` shows the command of `build` there, which starts no program.
+  - finding: gpt-6.3-astra M2, in part
+    reason: >-
+      Nothing is said about a target whose name begins with a dash.
+  - finding: gpt-6.3-astra I8, in part
+    reason: >-
+      Without a `-D`, a dry run shows the command of the last configuring without another notice, as `test` does with its build type.
