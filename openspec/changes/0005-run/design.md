@@ -11,27 +11,27 @@ How `devflow4qt run` works. The requirements are in `specs/`, what a user can no
 | Module | Task |
 |---|---|
 | `running.py` | new, the command `run`: its options, its steps, which program is meant, the messages about names |
-| `cmake.py` | `Model` also has the programs of the build |
+| `cmake.py`, `cmake_commands.py` | `Model` also has the programs of the build, and the command that builds can name targets |
 | `build.py` | a step that says what is built |
 | `process.py` | `become()`: the process of the tool becomes a program |
-| `output.py` | standard output that leads to standard error until the program starts |
+| `output.py` | standard output that is kept for the program |
 | `suggest.py`, `cli.py` | what stands after `--`, in the arguments and in offered commands |
 
 ## Decisions
 
 ### 1. The programs
 
-`Model.programs` holds each target of the kind `EXECUTABLE` with its name, the path of its file and whether it has a rule for the installation. The path is the first of `artifacts`, counted from the build folder. Imported programs and aliases are not among the targets of the reply (tried), and neither are programs that CMake makes for itself: these have
-`isGeneratorProvided`, and are left out.
+`Model.programs` holds each target of the kind `EXECUTABLE` with its name, the path of its file and whether it has a rule for the installation. The path is the first of `artifacts`, counted from the build folder. A target without a file is left out: the reply need not have one. They are read in the same pass as the flags, and imported
+programs and aliases are not among the targets of the reply (tried).
 
-`Steps` gets a method `targets(model)`, which `make()` calls after configuring and before it makes the command that builds, also in a dry run. It returns what is built, nothing for the default target. `run` chooses the program there and returns `("all", NAME)`:
+`Steps` gets a method `targets(chosen, model)`. `make()` calls it when the configured folder is accepted, and before it makes the command that builds, also in a dry run with a folder. It returns the targets to build, none for the default target, as in `build` and `test`. `run` chooses the program there and returns `("all", NAME)`. They
+stand before the options for Ninja:
 
 ```text
-cmake --build build/dev --target all app
+cmake --build build/dev --target all app -- --quiet
 ```
 
-`all` is the default target in Ninja and in the makefiles, and both are built in one go (tried). When the program is not there, the method raises the refusal with 2, so nothing is built. Without a model, which only a dry run can have, or with a `-D` there, the name of the user counts without a look, and without a name the default target is
-all that is known.
+`all` is the default target in Ninja and in the makefiles, and both are built in one go (tried). When a real run finds no such program, the method raises the refusal with 2, so nothing is built.
 
 Rejected: a second command that only builds the program. It would do nothing in most runs, and the user would read three commands.
 
@@ -43,57 +43,82 @@ One name: the target with this name. No name: the only program. Else the message
 |---|---|
 | no name, several programs | those with a rule for the installation first, each group in the order of the alphabet |
 | wrong name | similar ones, as `test` finds them; without a similar one as above |
+| no program at all | none; the message says that an option of the project can switch programs on |
 
-The offered command has the first of these names and the arguments of the program. `_similar()` and `_some()` of `testing.py` move to a place for both commands.
+The offered command has the first of these names and the arguments of the program; without a program there is none. `_similar()` and `_some()` of `testing.py` move to a place for both commands. A detail says which program it is and why: the name of the user, or the only one of the project.
 
 ### 3. Standard output
 
-At the start of a real run, `running.py` leads standard output to standard error, for the tool and for every program that it starts: `dup()` keeps the own one, `dup2(2, 1)` takes its place. So CMake, Ninja, a build step and the installation of the programs need no change, and `Output.short`, which asks whether standard output is a terminal, asks the
-right stream. Before the program starts, the own one gets its place back. When no program starts, nothing was written to it.
+In a real run, standard output is kept for the program before the tool prints its first line, a notice about the project among them: `dup()` keeps the own one, `dup2(2, 1)` takes its place. So CMake, Ninja, a build step and the installation of the programs need no change.
 
-A dry run changes nothing here: its lines go to standard output, as for every command.
+- The tool never gives it back to itself. When standard error cannot be written, `write()` tries standard output, which then leads to the same place: nothing of the tool gets into the data of the user (a model has shown that it would otherwise). Only `become()` gives it back, and takes it away again when the system refuses the program.
+- `Output` knows that its command starts a program. `Output.short` then asks whether standard error is a terminal, in a real run and in a dry run, so both have the same commands.
+- When no more files can be open, the run ends with 1 as for a pipe.
+
+A dry run keeps nothing: its lines go to standard output, as for every command.
 
 ### 4. The process becomes the program
 
-`become(command, output)` in `process.py` is called from `after_building()`, so still behind the lock. It does this, in this order (tried with a small copy, in a terminal, a pipe, under `nohup` and with signals at each place):
+`become(args, line, output)` in `process.py` is called from `after_building()`, so still behind the lock. It does this, in this order (tried with a small copy, in a terminal, a pipe, under `nohup` and with signals at each place):
 
-1. Print the command, and write out what the streams still hold: it would be lost.
-2. Block `SIGINT`, `SIGTERM` and `SIGHUP`. When one has come before, raise `Stopped` as everywhere.
-3. Give these signals their default, unless the caller ignores them, as `nohup` does with `SIGHUP`. `SIGPIPE` and `SIGXFSZ`, which Python ignores, get theirs too, and `SIGCHLD` what the caller had.
-4. Give standard output its place back, and take the block away. A signal that has come since 2 ends the process now, before the program starts.
+1. Prepare all that can fail in Python: the bytes of the arguments and the variables. Print the line, and write out what the streams still hold: it would be lost.
+2. Keep the mask of the signals, and block `SIGINT`, `SIGTERM` and `SIGHUP`.
+3. Give these signals their default, unless the caller ignores them, as `nohup` does with `SIGHUP`. `SIGPIPE` and `SIGXFSZ`, which Python ignores, get theirs too, and `SIGCHLD` what the caller had: `stop_by_signals()` keeps it. When one of the first three has come before, raise `Stopped` as everywhere.
+4. Give standard output its place back, and set the kept mask again, exactly as the caller had it. A signal that has come since 2 ends the process now, before the program starts.
 5. `os.execve()` with the path as it is printed, the arguments, and the variables that the tool has got.
 
+However it ends without the program, by a refusal, by `Stopped` or by another failure, it first puts back what it has changed: the handlers of the tool, the signals that Python ignores, the mask and the way of standard output. Only then something is printed, or a reader that has gone would end the tool by `SIGPIPE`.
+
+- It needs that the tool has one thread: another one could take a signal after the look in 3. The tool starts none.
 - The lock and all pipes of the tool close by themselves, because Python opens them so. Files that the shell has opened for the program stay open, as in `app <(sort a.txt)`.
-- The variables come from `/proc/self/environ`, because Python sets `LC_CTYPE` itself where there is no locale (tried), and the program would get it. Without this file they are those of `os.environ`.
-- When the system refuses the file, `become()` raises a `ToolError` with the file and the reason, and the run ends with 1.
+- The variables come from `/proc/self/environ`, because Python sets `LC_CTYPE` itself where there is no locale (tried), and the program would get it. An entry without a name or without `=` is left out, because `execve()` refuses it, and of two with the same name the first counts, as in Python. Without this file they are
+  those of `os.environ`.
+- When the system refuses the file, a `ToolError` names it and the reason, as for every program that cannot be started, and the run ends with 1.
 
 Rejected: a child that the tool waits for. It would have to pass on signals, the terminal and stops with Ctrl-Z, and to turn a crash into a status. Nothing is gained but the duration.
 
 ### 5. The printed command
 
-`Command.text()` is a line for the folder of the project. The program runs in the folder of the caller, so when this is another one, the line changes into it, in brackets, and has the path from the root: `(cd docs && /home/user/demo/build/dev/app notes.txt)`. In the folder of the project it is short, as in the other commands: `build/dev/app notes.txt`. The path always has a `/`, and the program is started
-with exactly the words of the line. Before it stands the last line of `build`, with the folder, the build type and the Qt.
+Before it stands the last line of `build`, with the folder, the build type and the Qt.
+
+- In the folder of the project the line is short, as in the other commands: `build/dev/app notes.txt`. It begins with `./` when the shell would take the path for something else: without a `/` for a command, with a `=` for a variable (tried by a model).
+- In another folder it changes into this one, in brackets, and both paths begin at the root: `(cd /home/user/demo/docs && /home/user/demo/build/dev/app notes.txt)`. A short `cd docs` would follow `CDPATH`.
+- The current folder is read once, before configuring: a build step can remove it.
 
 ### 6. Arguments
 
-`cli.py` divides the arguments at the first `--` already, for the names of `test`. What stands behind it goes to a place that the command names: the names for `test`, the arguments of the program for `run`. Before it, `run` takes one word. Another word, or an unknown option that resembles none of the tool, ends with 2 and the hint that arguments of the program stand after `--`.
+`cli.py` divides the arguments at the first `--` already, for the names of `test`. What stands behind it goes to a place that the command names: the names for `test`, the arguments of the program for `run`. Before it, `run` takes one word. Another word or an unknown option ends with 2 and the hint that arguments of the program stand after
+`--`. A similar option of the tool is named besides, not instead: `--help-all` is an option of many Qt programs and resembles `--help`.
 
 `suggest.Arguments` gets `behind`, the words after `--`. A line that removes a build folder ends with `build` in the place of `run`, without the name and these words.
 
 ### 7. A dry run
 
-It takes the same way. The program is known when the folder keeps its settings, CMake has left its reply there, and the run has no `-D`. Then its line follows the two of `build`. Otherwise a notice says that only a real run can find out which program starts, also when the last configuring has no such program: the project can have changed.
+It takes the same way. The program is known when the folder keeps its settings, CMake has left its reply there, the run has no `-D`, and the reply has the program. Then the commands are those of a real run, that of the program among them.
+
+Otherwise the command that builds is that of `build`, and a notice says what only a real run can find out: which program starts, and the `--target` with its name. A name that no reply confirms never gets into a command: with `run --dry-run install` the printed line would install the project. An unknown name is no error, because the project can
+have changed since.
+
+Before CMake is installed, a dry run with a preset of the project does not know the folder and takes a way of its own, `_foretell_preset()`. There `foretell()` gives the same notice.
+
+### 8. The help
+
+`run --help` says below the statuses of the tool that after the start of the program the status is its own.
 
 ## Tests
 
-- Programs are scripts where a compiler adds nothing: a target needs a real one, so the projects have a small `main.c`, compiled once for a module of tests. A program tells its arguments, variables, folder, open files and streams.
-- Signals and the terminal with `pty`, as in the tests of `process.py`.
-- A table of PICT with all options, made before the review of the code. The rules for the last line do not hold for a program that has started; there the rules are its arguments, its folder, its status and an empty standard output before it.
-- In the CI the program of a sample project is started, with a real Qt also one with a window (`QT_QPA_PLATFORM=offscreen` of the caller).
+- **A process of its own.** Most tests call `main()` inside of pytest, and `execve()` would replace pytest. A fixture runs the tool as a process of its own and returns the same `Result`; standard input and further open files can be chosen. Refusals and dry runs still run inside.
+- **Programs.** A target needs a real program. One in C tells its arguments, variables, folder, open files, streams, and which signals are ignored or blocked; a script would not do, because Python changes `LC_CTYPE` and `SIGPIPE` itself. It is compiled once for a session. The scenarios with changed sources compile their own.
+- **Signals and the terminal** with `pty`, as in the tests of `process.py`.
+- **All options together** with a table of PICT, made before the review of the code. The general rules of `tests/rules.py` hold for the commands of the build. For the program they are its arguments, its folder, its status, and that standard output has nothing of the tool.
+- **CI:** the program of a sample project is started, with a real Qt also one with a window (`QT_QPA_PLATFORM=offscreen` of the caller).
+- **Coverage** ends with the process, so the tests need the patch of `coverage` for `execve()`.
 - `become()` changes signals and ends in another program: a mutation tester looks at it at once.
+- `scripts/check_scenarios.py --change` has to know requirements that a change replaces: this one changes "Details of a run" of `cli`.
 
 ## Risks
 
 - **A generator without `all`.** Those of Visual Studio and Xcode call it otherwise. They have several configurations, which `build` refuses.
 - **A program that needs a variable to find its plugins or QML modules.** It fails as it does when it is started by hand. The help says that the variables of a preset are not for it.
+- **CMake that runs again during the build.** It could give the program another path. `run` has configured just before, so this needs a file that changes in between; the run then ends with 1 and names the old path, or starts the old file.
 - **Another system.** On Windows no process can become another one. The tool was not tested there; the design of `run` has to change for it.

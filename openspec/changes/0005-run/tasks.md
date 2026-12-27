@@ -1,59 +1,39 @@
 # Tasks
 
-In every task the tests come first and fail before their code is there. Each scenario gets a test that starts the command and carries its name as a mark.
+In every task the tests come first and fail before their code is there. Each scenario gets a test that starts the command and carries its name as a mark; it belongs to the task whose code makes it pass.
 
 ## 1. What is there to build on
 
-- [ ] 1.1 `Model.programs` in `cmake.py`
-- [ ] 1.2 `Steps.targets()` in `build.make()`, without a change for `build` and `test`
-- [ ] 1.3 `Arguments.behind`, what stands after `--` in `cli.py`, and the line that removes a folder
-- [ ] 1.4 One place for similar names and for lists of at most ten
+- [ ] 1.1 `Model.programs` in `cmake.py`, also for a target without a file
+- [ ] 1.2 `Steps.targets()` in `build.make()`, and the targets in `build_command()` before the options for Ninja; the commands of `build` and `test` stay as they are
+- [ ] 1.3 One place for similar names and for lists of at most ten
+- [ ] 1.4 `scripts/check_scenarios.py --change` with requirements that a change replaces
 
 ## 2. The process becomes the program
 
-- [ ] 2.1 Standard output that leads to standard error, and back
-- [ ] 2.2 `process.become()`: signals, streams, variables, open files, a file that the system refuses
+- [ ] 2.1 A fixture that runs the tool as a process of its own, a program in C that tells how it was started, and coverage up to `execve()`
+- [ ] 2.2 Standard output that is kept for the program, with a full disk and a reader that has gone, and `Output.short`
+- [ ] 2.3 `process.become()`: signals, mask, streams, variables, open files, and everything back after each failure
+- [ ] 2.4 Planted faults in 2.2 and 2.3, in a container
 
 ## 3. The command
 
-- [ ] 3.1 `running.py`: options, the chosen program, the printed command, the help
-- [ ] 3.2 Scenario: Program outside of the default target
-- [ ] 3.3 Scenario: Plugin of the project
-- [ ] 3.4 Scenario: Error in the code
-- [ ] 3.5 Scenario: Only program
-- [ ] 3.6 Scenario: Another name of the file
-- [ ] 3.7 Scenario: Several programs
-- [ ] 3.8 Scenario: Misspelled name
-- [ ] 3.9 Scenario: Only a library
-- [ ] 3.10 Scenario: Arguments
-- [ ] 3.11 Scenario: Arguments without a name
-- [ ] 3.12 Scenario: Forgotten dashes
-- [ ] 3.13 Scenario: Help
-- [ ] 3.14 Scenario: Another Qt
+- [ ] 3.1 `running.py` with the options of `build` starts the only program of a project. Scenarios: Only program, Another name of the file, Program outside of the default target, Plugin of the project, Error in the code, Status
+- [ ] 3.2 The choice and its messages. Scenarios: Several programs, Misspelled name, Only a library
+- [ ] 3.3 What stands after `--`, and offered commands. Scenarios: Arguments, Arguments without a name, Forgotten dashes, Another Qt
+- [ ] 3.4 The printed line, in the folder of the project and in another one, and the details. Scenario of `cli`: Status and duration, for the program
+- [ ] 3.5 The dry run, also before CMake is installed. Scenarios: Known program, New clone
+- [ ] 3.6 The help and its examples. Scenario: Help
 
 ## 4. The program as if it was started alone
 
-- [ ] 4.1 Scenario: Folder and variables
-- [ ] 4.2 Scenario: File of the shell
-- [ ] 4.3 Scenario: Questions of the program
-- [ ] 4.4 Scenario: Ctrl-C
-- [ ] 4.5 Scenario: Request to terminate
-- [ ] 4.6 Scenario: Reader that has gone
-- [ ] 4.7 Scenario: Stopped before the start
-- [ ] 4.8 Scenario: Build beside the program
-- [ ] 4.9 Scenario: Status
-- [ ] 4.10 Scenario: Crash
-- [ ] 4.11 Scenario: File that the system refuses
-- [ ] 4.12 Scenario: Output into a file
-- [ ] 4.13 Scenario: Errors into a file
+- [ ] 4.1 Scenarios: Folder and variables, File of the shell, Questions of the program
+- [ ] 4.2 Scenarios: Ctrl-C, Request to terminate, Reader that has gone, Stopped before the start, Build beside the program
+- [ ] 4.3 Scenarios: Crash, File that the system refuses, Output into a file, Errors into a file
 
-## 5. A dry run
+## 5. Documents and wider tests
 
-- [ ] 5.1 Scenario: Known program
-- [ ] 5.2 Scenario: New clone
-
-## 6. Documents and wider tests
-
-- [ ] 6.1 `docs/project-interface.md`, `README.md`, `CHANGELOG.md`
-- [ ] 6.2 A table of PICT with all options, and the general rules for a program that has started
-- [ ] 6.3 A sample project in the CI whose program is started, one with a window
+- [ ] 5.1 `docs/project-interface.md`, `README.md`, `CHANGELOG.md`
+- [ ] 5.2 A table of PICT with all options, and the general rules with a program that has started
+- [ ] 5.3 A sample project in the CI whose program is started, one with a window
+- [ ] 5.4 Every scenario has its test, the coverage of lines and branches is above 95 %
