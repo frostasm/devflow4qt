@@ -5,7 +5,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from devflow4qt.output import Status, ToolError, shown, unreadable
 
@@ -54,6 +54,7 @@ _API: Final = Path(".cmake/api/v1")
 _CLIENT: Final = "client-devflow4qt"
 _CODE_MODEL: Final = "codemodel-v2"
 _CMAKE_FILES: Final = "cmakeFiles-v1"
+_EXECUTABLE: Final = "EXECUTABLE"  # the type of a target that is a program
 
 
 def read_cache(folder: Path) -> dict[str, str]:
@@ -201,6 +202,20 @@ def request_model(folder: Path) -> None:
         raise _unusable("write", error) from error
 
 
+class Executable(NamedTuple):
+    """A program of the project.
+
+    Attributes:
+        name: That of its target.
+        path: The path of its file, absolute.
+        is_installed: Whether it has a rule for the installation.
+    """
+
+    name: str
+    path: Path
+    is_installed: bool
+
+
 @dataclass(frozen=True)
 class Model:
     """What CMake has generated.
@@ -212,6 +227,7 @@ class Model:
         flags: The flags and definitions of the compiler for a target and a language:
             one text for each of its compile groups, equal ones once.
         files: Every CMake file that the run has read.
+        programs: The programs that have a file, in the order of the reply.
     """
 
     build_type: str
@@ -219,6 +235,7 @@ class Model:
     several: bool
     flags: Mapping[tuple[str, str], tuple[str, ...]]
     files: tuple[Path, ...]
+    programs: tuple[Executable, ...] = ()
 
 
 def read_model(folder: Path) -> Model:
@@ -243,12 +260,16 @@ def read_model(folder: Path) -> Model:
         configuration = code["configurations"][0]
         source = Path(inputs["paths"]["source"])
         generator = index["cmake"]["generator"]
+        targets = [
+            _read_json(reply / entry["jsonFile"]) for entry in configuration["targets"]
+        ]
         return Model(
             build_type=configuration["name"],
             generator=generator["name"],
             several=generator["multiConfig"],
-            flags=_flags(reply, configuration["targets"]),
+            flags=_flags(targets),
             files=tuple(source / entry["path"] for entry in inputs["inputs"]),
+            programs=_programs(folder, targets),
         )
     except (OSError, ValueError, KeyError) as error:
         raise ToolError(
@@ -257,11 +278,10 @@ def read_model(folder: Path) -> Model:
         ) from error
 
 
-def _flags(reply: Path, targets: list[Any]) -> dict[tuple[str, str], tuple[str, ...]]:
+def _flags(targets: list[Any]) -> dict[tuple[str, str], tuple[str, ...]]:
     # A dict as a set that keeps its order.
     flags: dict[tuple[str, str], dict[str, None]] = {}
-    for entry in targets:
-        target = _read_json(reply / entry["jsonFile"])
+    for target in targets:
         for group in target.get("compileGroups", []):
             # In the order of the command line, where a flag can undo a definition.
             parts = [f"-D{define['define']}" for define in group.get("defines", [])]
@@ -270,6 +290,19 @@ def _flags(reply: Path, targets: list[Any]) -> dict[tuple[str, str], tuple[str, 
             texts = flags.setdefault((target["name"], group["language"]), {})
             texts[" ".join(parts)] = None
     return {key: tuple(texts) for key, texts in flags.items()}
+
+
+def _programs(folder: Path, targets: list[Any]) -> tuple[Executable, ...]:
+    # A reply need not name a file, and without one there is nothing to start.
+    return tuple(
+        Executable(
+            target["name"],
+            folder / target["artifacts"][0]["path"],  # absolute outside of the folder
+            is_installed="install" in target,
+        )
+        for target in targets
+        if target["type"] == _EXECUTABLE and target.get("artifacts")
+    )
 
 
 def _read_json(path: Path) -> Any:  # noqa: ANN401 - whatever the file holds

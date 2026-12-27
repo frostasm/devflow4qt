@@ -91,6 +91,7 @@ def build_command(
     chosen: Build,
     jobs: int | None,
     *more: str,
+    targets: Sequence[str] = (),
     variables: Mapping[str, Value] = {},
 ) -> Command:
     """Return a command that builds; `cmake --build` does not know the preset itself.
@@ -100,11 +101,15 @@ def build_command(
         chosen: What is built.
         jobs: How many jobs may run at the same time; None leaves it to CMake.
         more: The last options.
+        targets: The targets to build, which stand before `more`; none is the default
+            target.
         variables: The variables that it gets besides those of the preset; they win.
     """
     options = ["--build", str(chosen.place)]
     if jobs is not None:
         options += ["-j", str(jobs)]
+    if targets:
+        options += ["--target", *targets]
     args = (str(cmake), *options, *more)
     project, preset = chosen.project, chosen.preset
     if preset is None:

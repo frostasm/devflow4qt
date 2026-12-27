@@ -7,6 +7,7 @@ CMake and Ninja, and its steps write down how and when they are called.
 import fcntl
 import json
 import os
+import shlex
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
@@ -34,6 +35,7 @@ from tests.support import (
     end,
     fake_qt,
     notices,
+    paste,
     plain_cmake,
     snapshot,
     write_presets,
@@ -51,6 +53,7 @@ BUILD_TYPE: Final = "CMAKE_BUILD_TYPE"
 
 CHECK_CMAKE: Final = "check_cmake"
 BEFORE_CONFIGURING: Final = "before_configuring"
+TARGETS: Final = "targets"
 VARIABLES: Final = "variables"
 BEFORE_BUILDING: Final = "before_building"
 AFTER_BUILDING: Final = "after_building"
@@ -85,9 +88,13 @@ class Recorder(Steps):
 
     task: str = ", build it and run its tests"
 
-    def __init__(self, folder: Path, refuses: str = "") -> None:
+    def __init__(
+        self, folder: Path, refuses: str = "", wanted: Sequence[str] = ()
+    ) -> None:
         self.folder = folder
         self.refuses = refuses
+        self.wanted = wanted  # the targets that it names
+        self.models: list[Model | None] = []
         self.moments: list[Moment] = []
         self.chosen: Build | None = None
         self.cmake: Program | None = None
@@ -117,6 +124,13 @@ class Recorder(Steps):
     def before_configuring(self, chosen: Build) -> None:
         self.chosen = chosen
         self._note(BEFORE_CONFIGURING)
+
+    @override
+    def targets(self, chosen: Build, model: Model | None) -> Sequence[str]:
+        self.chosen = chosen
+        self.models.append(model)
+        self._note(TARGETS)
+        return self.wanted
 
     @override
     def variables(self, preset: Preset | None) -> Mapping[str, Value]:
@@ -179,6 +193,7 @@ def test_the_steps_of_a_real_run(
     assert steps.moments == [
         Moment(CHECK_CMAKE),
         Moment(BEFORE_CONFIGURING, in_use=True),
+        Moment(TARGETS, configured=True, in_use=True),
         Moment(VARIABLES, configured=True, in_use=True),
         Moment(BEFORE_BUILDING, configured=True, in_use=True),
         Moment(AFTER_BUILDING, configured=True, built=True, in_use=True),
@@ -220,6 +235,7 @@ def test_the_steps_of_a_dry_run(
     assert end(dry) == (0, f"devflow4qt: the steps say: {foretold}")
     assert steps.moments == [
         Moment(CHECK_CMAKE),
+        Moment(TARGETS),
         Moment(VARIABLES),
         Moment(AFTER_BUILDING),
     ]
@@ -322,8 +338,111 @@ def test_no_step_follows_a_failure(fails: str, run: Run, project: Path) -> None:
     )
     called = [CHECK_CMAKE, BEFORE_CONFIGURING]
     if fails == "building":
-        called += [VARIABLES, BEFORE_BUILDING]
+        called += [TARGETS, VARIABLES, BEFORE_BUILDING]
     assert [moment.step for moment in steps.moments] == called
+
+
+# The targets of the steps.
+
+
+# A build step of its own, outside of the default target.
+RARE: Final = "add_custom_target(rare COMMAND ${CMAKE_COMMAND} -E touch rare_built)\n"
+
+
+def test_the_targets_of_the_steps(
+    run: Run, project: Path, programs: dict[str, Program]
+) -> None:
+    """They are built in one go, and stand before the options for Ninja."""
+    write_project(project, STEP + RARE)
+    folder = project / "build/dev"
+    made = [folder / "built", folder / "rare_built"]
+
+    def steps() -> Recorder:
+        return Recorder(folder, wanted=("all", "rare"))
+
+    result = run(steps(), "-j", "2")
+    assert result.status == 0, result.err
+    args = (str(programs["cmake"].path), "--build", "build/dev", "-j", "2")
+    words = [*args, "--target", "all", "rare", *QUIET]
+    line = f"env {OF_STEPS}=on {shlex.join(words)}"
+    assert cmake_lines(result.err)[1:] == [line]
+    assert [file.exists() for file in made] == [True, True]
+    for file in made:
+        file.unlink()
+    dry = run(steps(), "-j", "2", DRY)
+    assert dry.out.splitlines()[1:] == [line]
+    paste(dry.out.splitlines(), project)
+    assert [file.exists() for file in made] == [True, True]
+
+
+def test_the_model_for_the_targets(run: Run, project: Path) -> None:
+    """A real run has that of its configuring, a dry run that of the last one."""
+    folder = project / "build/dev"
+    new, real, later = (Recorder(folder) for _ in range(3))
+    assert run(new, DRY).status == 0
+    assert run(real, f"-D{BUILD_TYPE}=Release").status == 0
+    model = read_model(folder)
+    assert run(later, DRY).status == 0
+    assert [new.models, real.models, later.models] == [[None], [model], [model]]
+    assert later.chosen is not None
+    assert later.chosen.folder == folder
+
+
+class Forgetting(Recorder):
+    """Steps that empty the log of the build program when the targets are asked for."""
+
+    def __init__(self, folder: Path, log: Path, refuses: str = "") -> None:
+        super().__init__(folder, refuses)
+        self.log = log
+
+    @override
+    def targets(self, chosen: Build, model: Model | None) -> Sequence[str]:
+        self.log.unlink()  # CMake has asked it by now
+        return super().targets(chosen, model)
+
+
+@pytest.mark.parametrize("refuses", ["", TARGETS])
+def test_a_refusal_of_the_targets(
+    refuses: str,
+    run: Run,
+    project: Path,
+    programs: dict[str, Program],
+    tmp_path: Path,
+) -> None:
+    """It ends the run before the build program is asked for anything."""
+    folder, log = project / "build/dev", tmp_path / "asked"
+    ninja = tmp_path / "ninja"
+    ninja.write_text(
+        f'#!/bin/sh\necho "$@" >>{shlex.quote(str(log))}\n'
+        f'exec {shlex.quote(str(programs["ninja"].path))} "$@"\n',
+        encoding="utf-8",
+    )
+    ninja.chmod(0o755)
+    steps = Forgetting(folder, log, refuses)
+    result = run(steps, f"-DCMAKE_MAKE_PROGRAM={ninja}")
+    assert not is_in_use(folder)
+    if not refuses:  # without a refusal it is asked for its version, and then builds
+        assert result.status == 0, result.err
+        assert log.read_text(encoding="utf-8").splitlines()[0] == "--version"
+        return
+    said = f"devflow4qt: {TARGETS} refuses; choose another one"
+    assert end(result) == (2, said)
+    assert steps.moments[-1] == Moment(TARGETS, configured=True, in_use=True)
+    assert len(cmake_lines(result.err)) == 1
+    assert not (folder / "built").exists()
+    assert not log.exists()
+
+
+def test_a_refusal_of_the_targets_in_a_dry_run(
+    run: Run, project: Path, programs: dict[str, Program]
+) -> None:
+    steps = Recorder(project / "build/dev", refuses=TARGETS)
+    dry = run(steps, DRY)
+    said = f"devflow4qt: {TARGETS} refuses; choose another one"
+    assert end(dry) == (2, said)
+    assert dry.out.splitlines() == [
+        configure_line(programs, f"{NEW} --log-level=NOTICE")
+    ]
 
 
 # The variables of the steps.

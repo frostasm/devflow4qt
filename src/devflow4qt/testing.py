@@ -1,11 +1,10 @@
 """The command `test`: build a project and run its tests."""
 
 import argparse
-import difflib
 import os
 import re
 import shlex
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Final, override
@@ -16,6 +15,7 @@ from devflow4qt.build_choice import Build
 from devflow4qt.cmake import is_not_found, read_cache
 from devflow4qt.defines import name_and_value
 from devflow4qt.foretell import UNKNOWN_FOLDER
+from devflow4qt.names import MOST_LISTED, similar, some
 from devflow4qt.output import (
     COMMAND,
     Output,
@@ -112,8 +112,6 @@ _REPORT: Final = "Testing/Temporary/devflow4qt.xml"
 _BUILD_TESTING: Final = "BUILD_TESTING"
 # What CMake takes for off, in any case of letters, beside NOTFOUND.
 _OFF: Final = ("0", "OFF", "NO", "FALSE", "N", "IGNORE", "")
-# How many names or labels a message lists.
-_MOST_LISTED: Final = 10
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -373,8 +371,8 @@ def _run_ctest(
 
 def _shown_names(names: Sequence[str]) -> str:
     """Return names of tests for the last line, not more than anybody reads."""
-    said = ", ".join(map(shown, names[:_MOST_LISTED]))
-    more = len(names) - _MOST_LISTED
+    said = ", ".join(map(shown, names[:MOST_LISTED]))
+    more = len(names) - MOST_LISTED
     return f"{said} and {more} more" if more > 0 else said
 
 
@@ -473,36 +471,26 @@ def _what_does_not_fit(
 def _unknown_names(names: Sequence[str], tests: Sequence[ctest.Test]) -> str:
     known = list(dict.fromkeys(test.name for test in tests))
     # Looking through thousands of names for each of thousands would take minutes.
-    similar = {name: _similar(name, known) for name in names[:_MOST_LISTED]}
+    alike = {name: similar(name, known) for name in names[:MOST_LISTED]}
 
     def with_similar(name: str) -> str:
-        if not similar[name]:
+        if not alike[name]:
             return repr(name)
-        return f"{name!r} (similar: {', '.join(map(repr, similar[name]))})"
+        return f"{name!r} (similar: {', '.join(map(repr, alike[name]))})"
 
-    said = _some(names, with_similar)
+    said = some(names, with_similar)
     text = f"no test has the name{'s' if len(names) > 1 else ''} {said}"
-    if all(similar.values()):
+    if all(alike.values()):
         return text
-    return f"{text}; the project has {_some(known)}"
-
-
-def _similar(name: str, known: Sequence[str]) -> list[str]:
-    """Return up to three names that hold a name, or else resemble it.
-
-    Those that begin with it come first.
-    """
-    longer = [other for other in known if name in other]
-    longer.sort(key=lambda other: not other.startswith(name))
-    return longer[:3] or difflib.get_close_matches(name, known, n=3)
+    return f"{text}; the project has {some(known)}"
 
 
 def _unknown_labels(labels: Sequence[str], tests: Sequence[ctest.Test]) -> str:
     known = sorted({label for test in tests for label in test.labels})
-    title = f"label{'s' if len(labels) > 1 else ''} {_some(labels)}"
+    title = f"label{'s' if len(labels) > 1 else ''} {some(labels)}"
     if not known:
         return f"no test has the {title} or any other; leave out --label"
-    return f"no test has the {title}; the project has {_some(known)}"
+    return f"no test has the {title}; the project has {some(known)}"
 
 
 def _names_without_labels(given: Arguments) -> str:
@@ -512,14 +500,6 @@ def _names_without_labels(given: Arguments) -> str:
     do = "does" if len(names) == 1 else "do"
     the_label = "the label" if len(labels) == 1 else "one of the labels"
     return (
-        f"{_some(names)} {do} not have {the_label} {_some(labels)}; "
+        f"{some(names)} {do} not have {the_label} {some(labels)}; "
         "leave out the names or --label"
     )
-
-
-def _some(words: Sequence[str], say: Callable[[str], str] = repr) -> str:
-    """Return names or labels for a message, not more than anybody reads."""
-    said = [say(word) for word in words[:_MOST_LISTED]]
-    if more := len(words) - len(said):
-        said.append(f"{more} more")
-    return listed(said)

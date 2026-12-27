@@ -1,6 +1,22 @@
 {
  "name": "app",
  "type": "EXECUTABLE",
+ "artifacts": [
+  {
+   "path": "bin/demo app"
+  }
+ ],
+ "install": {
+  "prefix": {
+   "path": "/usr/local"
+  },
+  "destinations": [
+   {
+    "path": "bin",
+    "backtrace": 1
+   }
+  ]
+ },
  "compileGroups": [
   {
    "language": "CXX",
