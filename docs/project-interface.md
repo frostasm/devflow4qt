@@ -117,7 +117,7 @@ Python package keeps its own arrangement and adds `devflow4qt` to a group.
 |---|---|
 | `build/<name>` | the builds, or the folders that the presets of the project name for them |
 | `build/install` | the usual place of an installation, made anew every time |
-| `build/check` | the builds of `check`, which never uses the folder of a preset; every build starts from an empty folder |
+| `build/check` | the builds of `check`, which never uses the folder of a preset; every build starts from an empty folder. A report of tests there is that of the last run which had this step |
 | `build/pre-push` | the build folder of the hook for a push, made anew after a change of Qt |
 | `devflow4qt-info.txt` in each of these folders | the version and the folder of the Qt of this build, and the path of the project |
 | `CTestTestfile.cmake` in each folder of a build | CMake writes these lists of tests, and `test` adds a comment at their end before it configures. CMake writes each list anew where testing is on. One that still has the comment, or that was not known and is older, is from an earlier run: `test` then ends with 2, or with 1 after the build, instead of running old tests, and says what helps. The lists of another build in the folder stay as they are, and those of a repository that the project does not use |
@@ -131,7 +131,7 @@ Python package keeps its own arrangement and adds `devflow4qt` to a group.
 `devflow4qt-info.txt` lets `build` notice a change of Qt, also one that plain CMake has made. A folder without this file, which only
 plain CMake has configured, keeps its Qt and gets the file.
 
-`build/install`, `build/check` and `build/pre-push` in the project belong to the tool, which empties them. A preset can name `build/` itself, also beside
+`build/install`, `build/check` and `build/pre-push` in the project belong to the tool, which empties them with everything in them. `check` empties only the folders of the builds that it is about to make, and none that is a link, that no `check` of this project has made, or in which git knows a file: it then ends with 2. A preset can name `build/` itself, also beside
 other builds in it, but not one of these three or a folder in them, nor one that holds the project: the command then ends with 2 and removes nothing.
 
 Outside of the project a folder can hold files of somebody else, or be shared by two projects by mistake. There the tool empties or removes a folder only when its

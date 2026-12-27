@@ -25,12 +25,16 @@ A step that the project does not switch on, or that finds nothing to look at, SH
 - **THEN** `build`, `test` and `asan` run, the exit status is 0, and the last line names `format` and `clang-tidy` as left out
 
 #### Scenario: Project without tests
-- **WHEN** a project registers no test, and `devflow4qt check` runs
+- **WHEN** a project registers no test and includes nothing that could do it later, and `devflow4qt check` runs
 - **THEN** `build` runs, nothing is compiled for `asan`, the exit status is 0, and the output names `enable_testing()`
 
 #### Scenario: Tests of one build type
 - **WHEN** a project registers its tests only for the configuration `Debug`, and `devflow4qt check` runs
 - **THEN** `test` is left out, and `asan` runs them
+
+#### Scenario: Tests that CTest cannot list
+- **WHEN** a file that a project names in `TEST_INCLUDE_FILES` has an error, and `devflow4qt check` runs
+- **THEN** `test` and `asan` have failed and are not left out, and the exit status is 1
 
 #### Scenario: Settings above the repository
 - **WHEN** only the home folder above the repository has a `.clang-tidy`, and `devflow4qt check` runs
@@ -48,12 +52,12 @@ A step that the project does not switch on, or that finds nothing to look at, SH
 - **THEN** `format` is left out, the output says that only git tells which files are those of the project, and the other steps run
 
 #### Scenario: Computer without git
-- **WHEN** a repository has a `.clang-format`, git is not installed, and `devflow4qt check` runs
+- **WHEN** a repository has a `.clang-format` and no `build/check` yet, git is not installed, and `devflow4qt check` runs
 - **THEN** the other steps run, and the exit status is 3
 
 ### Requirement: Chosen steps
-`devflow4qt check STEP...` SHALL run only the named steps, each once and in the usual order, and before them what they need: `test` and `clang-tidy` need `build`. When a named step would be left out, the tool SHALL end with 2 before the first step, or with 1 when
-only a build shows it, and say what switches it on. An unknown name SHALL lead to 2, and the output names the steps.
+`devflow4qt check STEP...` SHALL run only the named steps, each once and in the usual order, and before them what they need: `test` and `clang-tidy` need `build`. When a named step would be left out, the tool SHALL end with 2 before the first step
+and say what switches it on. When only configuring or building shows this, the step SHALL fail, and the others run. An unknown name SHALL lead to 2, and the output names the steps.
 
 #### Scenario: One step
 - **WHEN** `devflow4qt check format` runs on a computer without Qt and without a compiler, and all files are formatted
@@ -67,9 +71,13 @@ only a build shows it, and say what switches it on. An unknown name SHALL lead t
 - **WHEN** a project has no `.clang-tidy`, and `devflow4qt check format clang-tidy` runs
 - **THEN** no step runs, the exit status is 2, and the last line names `.clang-tidy`
 
+#### Scenario: Named step without tests
+- **WHEN** a project registers its tests only for the configuration `Debug`, and `devflow4qt check test asan` runs
+- **THEN** `build` and `asan` pass, `test` has failed, the exit status is 1, and the output names the build type and `enable_testing()`
+
 ### Requirement: After a failure
-A step that fails SHALL NOT keep the others from running, except that after a failed `build` the steps `test`, `asan` and `clang-tidy` do not run: they need it, or would mostly repeat its errors after some minutes. The output SHALL name them. The exit status SHALL be 1 when a step has failed, otherwise 3
-when a step could not run because something is missing on the computer.
+A step that fails SHALL NOT keep the others from running. Only after a `build` that has failed or could not run, `test`, `asan` and `clang-tidy` do not run: they need it, or would mostly repeat its errors. The output SHALL name them. The exit status SHALL be 1 when a step has failed, otherwise 3
+when one could not run because something is missing on the computer, as `build` says it. When a program of the tool cannot be installed, only the steps that need it SHALL fail.
 
 #### Scenario: Two failures
 - **WHEN** a file is not formatted, a test fails, and `devflow4qt check` runs
@@ -80,9 +88,13 @@ when a step could not run because something is missing on the computer.
 - **THEN** `build` fails, `test`, `asan` and `clang-tidy` do not run, the exit status is 1, and the last line names all four
 
 #### Scenario: Computer without a compiler
-- **WHEN** no compiler is installed, all files are formatted, and `devflow4qt check` runs
-- **THEN** `format` passes, the exit status is 3, and the output has the command that installs a compiler
+- **WHEN** no compiler is installed, the project fixes no version of CMake, all files are formatted, and `devflow4qt check` runs
+- **THEN** `format` passes, `test`, `asan` and `clang-tidy` do not run, the exit status is 3, and the output has the command that installs a compiler
 - **AND** the exit status is 1 when a file is not formatted
+
+#### Scenario: Without the network
+- **WHEN** clang-tidy is not installed yet, the other programs are, the network is not reachable, and `devflow4qt check` runs
+- **THEN** `format`, `build`, `test` and `asan` run, `clang-tidy` has failed, and the exit status is 1
 
 ### Requirement: Step format
 The step `format` SHALL fail when `devflow4qt format` would change a file or could not format it, and SHALL change none. It SHALL look at the same files with the same settings and the same versions. Its line SHALL name the files, at most ten and the number
@@ -98,7 +110,7 @@ of the others, and the command that formats them.
 
 ### Requirement: Step build
 The step `build` SHALL build the project as `strict-gcc` of `docs/project-interface.md`: for Release, with the warnings of the compiler as errors, and with GCC, unless the caller names another compiler or there is no GCC. The project alone chooses its warnings, and which code it leaves out.
-After an error the build SHALL go on with what does not depend on it. With a CMake older than 3.24 a run with this step SHALL end with 2 before the first step.
+After an error the build SHALL go on with what does not depend on it, with Ninja until twenty commands have failed. With a CMake older than 3.24 a run with this step SHALL end with 2 before the first step.
 
 #### Scenario: Warning that Debug does not show
 - **WHEN** a variable is used only within `#ifndef QT_NO_DEBUG`, the project asks for `-Wall`, and `devflow4qt check build` runs
@@ -110,7 +122,7 @@ After an error the build SHALL go on with what does not depend on it. With a CMa
 
 #### Scenario: Library of others
 - **WHEN** a project builds a library with a warning between `set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)` and `unset(CMAKE_COMPILE_WARNING_AS_ERROR)`, and `devflow4qt check build` runs
-- **THEN** the step passes
+- **THEN** the step passes, and its line names this library
 
 #### Scenario: Computer with only clang
 - **WHEN** clang is the only compiler on the computer, and `devflow4qt check build` runs
@@ -129,7 +141,7 @@ The step `test` SHALL run all tests in the build of the step `build`, as `devflo
 - **THEN** `test` fails, and `asan` passes
 
 ### Requirement: Step asan
-The step `asan` SHALL build the project as `asan` of `docs/project-interface.md`, and run all tests in this build as `devflow4qt test` does. When no target is compiled with the sanitizer for addresses, whatever the reason, the step SHALL fail, because its success would say nothing.
+The step `asan` SHALL build the project as `asan` of `docs/project-interface.md`, and run all tests in this build as `devflow4qt test` does, also with its limits. When no target has the sanitizer for addresses, or the tests start programs of this build and none of these has it, the step SHALL fail, whatever the reason: its success would say nothing.
 When only some targets lack it, the line of the step SHALL name the first one and the number of the others.
 
 #### Scenario: Memory that is lost
@@ -143,14 +155,15 @@ When only some targets lack it, the line of the step SHALL name the first one an
 #### Scenario: Flags of the project
 - **WHEN** the `CMakeLists.txt` of a project sets `CMAKE_CXX_FLAGS` to `-Wall` and so drops the flags of the tool, and `devflow4qt check asan` runs
 - **THEN** the exit status is 1, and the output names `CMAKE_CXX_FLAGS` and `-fsanitize=address`
+- **AND** it is so too when the project has a library in C, which keeps the flags
 
 #### Scenario: Library without sanitizers
 - **WHEN** a project switches the sanitizers off for one library, and `devflow4qt check asan` runs
 - **THEN** the step passes, and its line names this library
 
 ### Requirement: Step clang-tidy
-The step `clang-tidy` SHALL look at every C and C++ source below the folder of the project that git tracks or would add, that has a `.clang-tidy`, and that the step `build` has compiled, with these settings and in the way in which it was compiled. A notice SHALL have the name or the number of the sources that were not compiled.
-An option that only the compiler of the build knows SHALL NOT make the step fail.
+The step `clang-tidy` SHALL look at every C and C++ source that `format` would choose by its place, that has a `.clang-tidy`, and that the step `build` has compiled, with these settings and in the way in which it was compiled. A notice SHALL have the name or the number of the sources without a command in the build.
+When a unity build hides one, the step SHALL fail. An option that only the compiler of the build knows SHALL lead to a notice, and SHALL NOT make the step fail.
 
 #### Scenario: Source that is not built
 - **WHEN** `examples/a.cpp` is built only with an option that is off, and `devflow4qt check` runs
@@ -158,31 +171,47 @@ An option that only the compiler of the build knows SHALL NOT make the step fail
 
 #### Scenario: Options of GCC
 - **WHEN** a project compiles with `-Wduplicated-cond` and `-fno-canonical-system-headers`, which clang does not know, and `devflow4qt check` runs
-- **THEN** `clang-tidy` passes when nothing is found
+- **THEN** `clang-tidy` passes when nothing is found, and a notice names both
+
+#### Scenario: Unity build
+- **WHEN** a project sets `CMAKE_UNITY_BUILD`, and `devflow4qt check clang-tidy` runs
+- **THEN** `build` passes, `clang-tidy` has failed, and the output offers `-DCMAKE_UNITY_BUILD=OFF`
 
 #### Scenario: Source that clang does not understand
-- **WHEN** GCC accepts `src/a.cpp`, clang reports an error in it, and `devflow4qt check` runs
-- **THEN** the step fails, and the message of clang is shown
+- **WHEN** GCC accepts `src/a.cpp`, clang reports an error in it or in a header of the system that it includes, and `devflow4qt check` runs
+- **THEN** the step fails, also with `WarningsAsErrors: 'bugprone-*'`, and the message of clang is shown
 
 ### Requirement: Findings of clang-tidy
-A finding SHALL count when it stands in a file below the folder of the project that git tracks or would add, also in a header that a source includes. Files of a build and files below a `.clang-tidy` that switches off every check SHALL NOT count. The output SHALL have each finding once, with its place and
-its check. Every finding SHALL make the step fail. When the settings name `WarningsAsErrors`, only the findings that it names do, and the line of the step has the number of the others.
+A finding SHALL count when it stands in a file below the folder of the project that git tracks or would add, also in a header that a source includes. When the settings name a `HeaderFilterRegex`, only the headers that fit it count. Files of a build and files below a `.clang-tidy` that switches off every check SHALL NOT count.
+The output SHALL have each finding once, with its place and its check.
 
 #### Scenario: Finding in a header
 - **WHEN** two sources include `src/a.h`, a check that `.clang-tidy` names finds something in it, and `devflow4qt check` runs
 - **THEN** the finding is shown once, the exit status is 1, and the line of the step says how many findings there are, and of which checks
 
-#### Scenario: Findings that are no errors
-- **WHEN** `.clang-tidy` has `WarningsAsErrors: 'bugprone-*'`, only a check of `modernize-*` finds something, and `devflow4qt check` runs
-- **THEN** the finding is shown, the step passes, and its line says that there is one finding that is no error
-
 #### Scenario: Generated code
 - **WHEN** a check finds something only in a file that `moc` or `uic` has made, and `devflow4qt check` runs
 - **THEN** `clang-tidy` passes
 
-#### Scenario: Code of others
+#### Scenario: Headers that the project names
+- **WHEN** `.clang-tidy` has `HeaderFilterRegex: 'src/app/.*'`, a check finds something only in `src/vendor/json.hpp`, and `devflow4qt check` runs
+- **THEN** `clang-tidy` passes
+
+#### Scenario: Folder of others
 - **WHEN** `third_party/.clang-tidy` has `Checks: '-*'`, `src/a.cpp` includes a header from there in which a check would find something, and `devflow4qt check` runs
 - **THEN** no source below `third_party/` is looked at, and the step passes
+
+### Requirement: Findings that are errors
+Every finding that counts SHALL make the step `clang-tidy` fail. When the settings of a source name something in `WarningsAsErrors`, only the findings that it names do, and the line of the step SHALL have the number of the others. A finding that is an error for one source SHALL count as one, also when it is none for another.
+An error that keeps clang-tidy from reading a source SHALL make the step fail, wherever it stands and whatever the settings name.
+
+#### Scenario: Findings that are no errors
+- **WHEN** `.clang-tidy` has `WarningsAsErrors: 'bugprone-*'`, only a check of `modernize-*` finds something, and `devflow4qt check` runs
+- **THEN** the finding is shown, the step passes, and its line says that there is one finding that is no error
+
+#### Scenario: Nothing named as an error
+- **WHEN** `.clang-tidy` has `WarningsAsErrors: ''`, a check finds something, and `devflow4qt check` runs
+- **THEN** the step fails
 
 ### Requirement: Wrong settings of a step
 Before the first step the tool SHALL see whether the programs of all steps of this run can read their settings, and whether the arguments fit the builds. When something is wrong, it SHALL show it and end with 2. Wrong settings that only a later step shows SHALL make this step fail.
@@ -205,7 +234,7 @@ A step SHALL NOT run with other settings than those of the project. A check that
 - **THEN** a notice names it, and the other checks are used
 
 ### Requirement: Folders of the check
-Each build of `check` SHALL begin in an empty folder below `build/check`. Before the first step the tool SHALL empty the folders of all builds of this run, but only those that a `check` of this project has made there and that have no other build, no file that git knows and nothing that this run needs. It SHALL follow no link in them.
+Each build of `check` SHALL begin in an empty folder below `build/check`. Before the first step the tool SHALL empty the folders of all builds of this run, but only those that a `check` of this project has made there and in which is no file that git knows, no mounted folder and nothing that this run needs. It SHALL follow no link in them.
 Otherwise it SHALL end with 2, name the folder and the reason, and change nothing. The folders SHALL stay after the run.
 
 #### Scenario: What an earlier build has left
@@ -224,6 +253,14 @@ Otherwise it SHALL end with 2, name the folder and the reason, and change nothin
 - **WHEN** somebody has put files into `build/check/asan`, in which no build was, or has added a file in it to git, and `devflow4qt check` runs
 - **THEN** the exit status is 2, and the files are unchanged
 
+#### Scenario: Other projects in the build
+- **WHEN** the build of a project fetches another project into its folder and builds it there, as `ExternalProject` does, and `devflow4qt check` runs twice
+- **THEN** both runs end in the same way
+
+#### Scenario: Project with two paths
+- **WHEN** `devflow4qt check` has run on a computer, and runs again in a container that has the same project in another folder
+- **THEN** all steps run as usual
+
 #### Scenario: Folder that two projects share
 - **WHEN** `build` is a link to the same folder in two work trees, `devflow4qt check` has run in the first one, and runs in the second one
 - **THEN** the exit status is 2, the output names the first one, and its builds are unchanged
@@ -232,16 +269,23 @@ Otherwise it SHALL end with 2, name the folder and the reason, and change nothin
 - **WHEN** a `devflow4qt check` was killed at any moment, no program of it is running any more, and it is started again
 - **THEN** all steps run as usual
 
+### Requirement: Folders without an answer of git
+When a folder has to be emptied, and it is not certain that git knows no file in it, the tool SHALL end before the first step with 3 when git is not installed, and with 1 below the message of git when it refuses the repository. It SHALL change nothing. The last line SHALL say what helps.
+
+#### Scenario: Git that has gone
+- **WHEN** `devflow4qt check` has run in a repository, git is not installed any more, and `devflow4qt check build` runs
+- **THEN** no step runs, the exit status is 3, the last line names git, and the folders are unchanged
+
 ### Requirement: One check at a time
-From before the first folder is emptied until its last program has ended, a `check` that builds SHALL keep every other one that builds from running in the same project. The second one SHALL end at once with 1 and say that a `check` is running. A `check` that builds nothing and the other commands SHALL run beside it.
+From before the first folder is emptied until its last program has ended, a `check` that builds SHALL keep every other one that builds from running in the same project. The second one SHALL end at once with 1 and say that a `check` is running. A `check` that builds nothing and the other commands SHALL run beside it. On a file system without locks a notice SHALL say that another run would not be noticed.
 
 #### Scenario: Two at the same time
 - **WHEN** a `devflow4qt check` is running, and `devflow4qt check`, `devflow4qt check format` and `devflow4qt build` start in the same project
 - **THEN** the second `check` ends at once with 1, the other two run, and the first `check` goes on undisturbed
 
 ### Requirement: Settings of the builds
-`check` SHALL accept the options of `build` except `--preset`, for all of its builds. A preset of the project called `strict-gcc` or `asan` SHALL count for the build of this name with everything but its folder. When the project has presets, but not that of a build, a notice SHALL say that the others do not count.
-The line of a build SHALL say when, by a preset, `-D` or the project, its warnings are no errors.
+`check` SHALL accept the options of `build` except `--preset`, for all of its builds. A preset of the project called `strict-gcc` or `asan` SHALL count for the build of this name with everything but its folder. What `strict-gcc` leaves open SHALL be as without a preset; `asan` has to name its sanitizers itself. When the project has presets, but not that of a build, a notice SHALL
+say that the others do not count.
 
 #### Scenario: Option of the project
 - **WHEN** `devflow4qt check -DWITH_TESTS=ON` runs
@@ -249,7 +293,10 @@ The line of a build SHALL say when, by a preset, `-D` or the project, its warnin
 
 #### Scenario: Preset of the project
 - **WHEN** a preset `strict-gcc` of the project sets a variable that the project needs, and names the folder `out/strict`
-- **THEN** `build` uses the variable, warnings are errors, and `out/strict` is not made
+- **THEN** `build` uses the variable, builds for Release, warnings are errors, and `out/strict` is not made
+
+### Requirement: Warnings that are no errors
+The line of the step `build` SHALL say when, by a preset, `-D` or the project, its warnings are no errors. When this is so only for some targets, it SHALL name the first one and the number of the others.
 
 #### Scenario: Preset that is less strict
 - **WHEN** a preset `strict-gcc` of the project names a Debug build and `CMAKE_COMPILE_WARNING_AS_ERROR=OFF`, and `devflow4qt check build` runs
@@ -301,43 +348,52 @@ The findings SHALL go to standard output, each with the lines of clang-tidy abou
 - **THEN** a line with the number of files that are done comes before the minute is over
 
 ### Requirement: Last line
-The last line SHALL name the steps that have failed, could not run, did not run or were left out, the number of those that have passed, and when steps were named, that only these were checked. After a failure it SHALL have one command, which runs the steps again that have failed, could not run or did not run, with the options of this run.
+The last line SHALL name the steps that have failed, could not run, did not run or were left out, the number of those that have passed, and when steps were named, that only these were checked. After a failure it SHALL have one command: that of this run when `build` has failed or could not run, otherwise one that runs the steps again that have failed or could not run, with the options of this run.
 
 #### Scenario: Last line of a success
 - **WHEN** `clang-tidy` is left out, and the other steps pass
 - **THEN** the last line says that 4 steps have passed and that `clang-tidy` was left out
 
 #### Scenario: After a failed build
-- **WHEN** `format` has passed and `build` has failed in `devflow4qt check --qt-path` with a Qt, the error is corrected, and a user pastes the command of the last line
-- **THEN** `build`, `test`, `asan` and `clang-tidy` run with this Qt, and `format` does not
+- **WHEN** a project has no tests, `build` has failed in `devflow4qt check --qt-path` with a Qt, the error is corrected, and a user pastes the command of the last line
+- **THEN** `build` runs with this Qt, `test` and `asan` are left out, and the exit status is 0
 
 #### Scenario: After failed tests
 - **WHEN** `test` has failed, all other steps have passed, and a user pastes the command of the last line
 - **THEN** `build` and `test` run, and nothing else
 
 ### Requirement: Shorter ways after a failure
-So that nobody builds everything again after each correction, the output SHALL have for each source with a finding that counts the command that looks at it again, and for failed tests one that builds and runs them again, both in the folder that stays. The commands for the other sources SHALL only be shown with `--verbose`.
+The output SHALL have commands for the folders that stay: after a failed `build` one that goes on building, for failed tests one that builds and runs them again, and for each source with a finding that counts one that looks at it again; for a header the first source that shows the finding is enough. This one SHALL end with 0 only when it finds
+nothing more that makes the step fail. The commands for the other sources SHALL only be shown with `--verbose`.
 
 #### Scenario: One finding
 - **WHEN** clang-tidy finds something in `src/a.cpp`, a user corrects it and pastes the command for this source
-- **THEN** only this source is looked at, and the command ends with 0
+- **THEN** only this source is looked at, and the command ends with 0, also in a project with options that only GCC knows
+
+#### Scenario: Finding that is still there
+- **WHEN** clang-tidy finds something in `src/a.cpp` or in a header that it includes, and a user pastes the command for this source without a correction
+- **THEN** the finding is shown, and the command does not end with 0
+
+#### Scenario: Warning that was corrected
+- **WHEN** `build` has failed for a warning in one source, a user corrects it and pastes the command that goes on building
+- **THEN** only what has changed or was not built yet is built, with warnings as errors, and the command ends with 0
 
 #### Scenario: One test
 - **WHEN** one of three tests fails in `asan`, a user corrects the code and pastes the command for the failed tests
 - **THEN** only what has changed is built, only this test runs, with the sanitizers, and the command ends with 0
 
 ### Requirement: Files that change during the check
-When a file of the project has changed between the begin and the end of a run, a notice SHALL name it, or the number of such files, and say that the result is not for one state of the project. This SHALL NOT change the exit status, because a build of the project can write into its sources too.
+When a file that git names has changed between the begin and the end of a run, a notice SHALL name it, or the number of such files, and the last line SHALL say that the result is not for one state of the project. This SHALL NOT change the exit status, because a build of the project can write into its sources too.
 
 #### Scenario: Work that goes on
 - **WHEN** `src/a.cpp` is changed while `asan` is built, and all steps pass
 - **THEN** the exit status is 0, and a notice names `src/a.cpp`
 
 ### Requirement: Help of the check
-The help SHALL say what each step does and what switches it on; that a run builds the project twice from nothing and takes several times as long as a build; that everything in `build/check` is removed by the next run; which commands are for a single change; that a CI has to name the steps that it expects, because a step that is left out is no failure;
-and how a project leaves out code of others.
+The help SHALL say what each step does and what switches it on; that a run builds the project twice from nothing, and that nothing is kept of one that was stopped; that the next run removes everything in its folders below `build/check`, also changed sources of libraries that CMake has fetched there; which commands are for a single change;
+that a CI has to name the steps that it expects; and how a project leaves out code of others.
 
-#### Scenario: Code of others
+#### Scenario: Warnings of a library
 - **WHEN** a library that the project builds itself has a warning, and a user follows the help
 - **THEN** `build` passes without a change of this library
 
