@@ -195,7 +195,10 @@ def assert_stopped(checkout: Checkout, running: Running, first: signal.Signals) 
     assert marked(checkout.mark) == [], "the step has outlived the check"
     assert status == status_after(first), running.err
     assert not SUMMARY.search(running.out)
-    if first is not signal.SIGINT:
+    if first is signal.SIGINT:
+        # Ctrl-C ends as it always did: the exception has nothing to say.
+        assert running.err.endswith("\nKeyboardInterrupt\n"), running.err
+    else:
         assert "Traceback" not in running.err
 
 
@@ -282,6 +285,7 @@ class Clock:
 
     asks_at: int = 0
     looks: int = 0
+    slept: int = 0
 
     def monotonic(self) -> float:
         self.looks += 1
@@ -290,7 +294,7 @@ class Clock:
         return float(self.looks)
 
     def sleep(self, seconds: float) -> None:
-        pass
+        self.slept += 1
 
 
 def stop_after_a_request(
@@ -390,6 +394,21 @@ def test_requests_before_a_round_do_not_shorten_it(
     assert clock.looks == 2 * 4 + 1
 
 
+def test_a_request_shortens_its_own_round_only(
+    script: ModuleType,
+    ended: subprocess.Popen[bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = Clock()
+    group = Group(alive=True, ends_at=signal.SIGKILL, asks_at=signal.SIGINT)
+    monkeypatch.setattr(os, "killpg", group)
+    monkeypatch.setattr(script, "time", clock)
+    monkeypatch.setattr(script, "STOP_WAIT_S", 2.5)
+    stop_after_a_request(script, ended)
+    # The first round ends at once; the second one has its whole time, two pauses.
+    assert clock.slept == 2
+
+
 @pytest.fixture
 def mark() -> Generator[str]:
     with unique_mark() as number:
@@ -417,6 +436,29 @@ def test_a_request_while_the_time_limit_is_handled_stops_the_step(
         script._run_command([sys.executable, "-S", "-c", SLEEPER, mark], tmp_path)
     assert signal.SIGINT in sent, "the step was not stopped"
     assert marked(mark) == []
+
+
+def test_a_step_past_its_time_limit_is_waited_for(
+    script: ModuleType,
+    mark: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    groups: list[int] = []
+    killpg = os.killpg
+
+    def note_group(group: int, number: int) -> None:
+        groups.append(group)
+        killpg(group, number)
+
+    monkeypatch.setattr(os, "killpg", note_group)
+    monkeypatch.setattr(script, "COMMAND_TIMEOUT_S", 0.1)
+    with pytest.raises(subprocess.TimeoutExpired) as failed:
+        script._run_command([sys.executable, "-S", "-c", SLEEPER, mark], tmp_path)
+    # The traceback keeps the `Popen` of the step, so nothing else has waited for it.
+    assert failed.traceback
+    [group] = groups
+    assert not Path(f"/proc/{group}").exists(), "nobody has waited for the step"
 
 
 def test_a_step_that_survives_sigkill_is_not_waited_for(

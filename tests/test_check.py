@@ -423,6 +423,12 @@ def test_the_handlers_of_the_caller_are_put_back(
             signal.signal(number, handler)
 
 
+def test_each_check_hears_its_first_request(check: Check) -> None:
+    check.steps.during = request_to_stop
+    with requests_heard():
+        assert [check.run()[0], check.run()[0]] == [143, 143]
+
+
 @pytest.mark.parametrize(
     "own", [signal.SIG_IGN, lambda number, frame: None], ids=["ignored", "handled"]
 )
@@ -438,6 +444,17 @@ def test_the_sigchld_of_the_caller_is_put_back(
     finally:
         signal.signal(signal.SIGCHLD, before)
     assert set(during) == {signal.SIG_DFL}
+
+
+def test_the_sigchld_of_the_caller_is_put_back_after_a_stop(check: Check) -> None:
+    check.steps.during = request_to_stop
+    before = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        with requests_heard():
+            assert check.run()[0] == 143
+        assert signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGCHLD, before)
 
 
 @pytest.mark.parametrize(
