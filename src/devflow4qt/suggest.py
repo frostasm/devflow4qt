@@ -115,8 +115,9 @@ def remove_and(chosen: Build, arguments: Arguments) -> str | None:
         arguments: Those of the run that follows, for the folder where the user is.
 
     Returns:
-        The line; None when the tool may not show one that removes this folder, or when
-        the run that follows needs what is in it or cannot start.
+        The line; None when the tool may not show one that removes this folder, when the
+        run that follows needs what is in it or cannot start, or when a sign of it cannot
+        stand in the line of a message.
     """
     if arguments.command == "run":
         arguments = replace(arguments, command="build", names=(), behind=())
@@ -132,7 +133,8 @@ def remove_and(chosen: Build, arguments: Arguments) -> str | None:
     if not is_disposable(folder, project):
         return None
     # Without -f, `rm` asks for what nobody may write, as the objects of git.
-    return f"{change}rm -rf {shlex.quote(str(name))} && {suggest(arguments)}"
+    line = f"{change}rm -rf {shlex.quote(str(name))} && {suggest(arguments)}"
+    return line if line.isprintable() else None
 
 
 def what_goes(chosen: Build) -> str:

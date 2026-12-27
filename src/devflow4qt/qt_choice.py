@@ -28,6 +28,7 @@ from devflow4qt.qt import (
     qts_of_cache,
     qts_of_files,
 )
+from devflow4qt.suggest import offered
 
 _OF_QT6, _OF_EITHER = FOLDER_VARIABLES
 # In `-D` they have to lead to a Qt 6: CMake would take another one without a word. The
@@ -355,7 +356,9 @@ def check_taken(
         else:
             problem = f"CMake has taken {taken[0]} for {place} instead of {hidden}, "
             problem += f"{reason} it"
-        helps = f"to build with Qt {hidden.qt.version}, run: {with_path(hidden.qt)}"
+        line = offered(with_path(hidden.qt))
+        way = f"run{line}" if line else "name it with --qt-path"
+        helps = f"to build with Qt {hidden.qt.version}, {way}"
         raise QtRefusedError("; ".join(filter(None, (problem, lost, helps))))
     # Another way to name a Qt does not help with one that is too old.
     too_old = choice.is_direct and searches.rules_out(choice.expected[0].qt)
@@ -368,10 +371,9 @@ def check_taken(
         helps = "name one of them with --qt-path"
     else:
         helps = (offer(failed) if failed and too_old else None) or _OR_NONE
-    if choice.is_direct and not too_old and (command := again()):
-        helps += (
-            f"; if cmake_minimum_required of the project is below 3.12, run: {command}"
-        )
+    command = again() if choice.is_direct and not too_old else None
+    if command and (line := offered(command)):
+        helps += f"; if cmake_minimum_required of the project is below 3.12, run{line}"
     raise QtRefusedError("; ".join(filter(None, (problem, lost, helps))))
 
 

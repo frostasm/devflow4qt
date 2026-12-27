@@ -682,6 +682,24 @@ def won(old: Path, new: Path, by: str, variable: str, command: str) -> str:
     )
 
 
+def test_a_command_that_would_break_the_last_line(
+    tool: Tool, old: Path, tmp_path: Path
+) -> None:
+    """A name with a newline is possible in CMake, but not in the line of a message."""
+    new = fake_qt(tmp_path / "Qt/6.10.1", "6.10.1")
+    project = write_project(tmp_path / "demo", CORE)
+    define = f"-D{PREFIXES}={old}"
+    result = tool("test", define, "a\nb", cwd=project, env={"Qt6_ROOT": str(new)})
+    assert result.status == 1
+    assert result.last.startswith("devflow4qt: CMake has taken Qt 6.10.1 ")
+    assert result.last.endswith("; to build with Qt 6.8.3, name it with --qt-path")
+    project = write_old_project(tmp_path / "old project", CORE)
+    result = tool("test", "--qt-path", str(old), "a\nb", cwd=project)
+    assert result.status == 1
+    assert result.last.startswith("devflow4qt: the project did not accept Qt 6.8.3 ")
+    assert result.last.endswith(f"; {OR_NONE}")
+
+
 @pytest.mark.parametrize(
     ("who", "variable", "body"),
     [

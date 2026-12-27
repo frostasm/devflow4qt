@@ -642,6 +642,16 @@ def test_a_toolchain_file_that_the_cache_names_in_another_way(
     assert remove_and(chosen, arguments) is None
 
 
+def test_a_line_that_does_not_fit_in_a_message(tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", files={"build/dev/file": ""})
+    write_record(project / "build/dev", Record(project, accepted=False))
+    chosen = Build(project, Path("build/dev"))
+    assert remove_and(chosen, Arguments("test", names=["a b"]))
+    assert remove_and(chosen, Arguments("test", names=["a\nb"])) is None
+    # In the place of `run` the line only builds, without the arguments of the program.
+    assert remove_and(chosen, Arguments("run", behind=["a\nb"]))
+
+
 def test_the_python_of_the_tool_is_not_removed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
