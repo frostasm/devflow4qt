@@ -1,0 +1,43 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the design of check after a second review"
+  - "docs: correct the design of check with the rest of the second review"
+note: >-
+  Tried for it: CTest names no command of a test before its program is built, but the option `--no-tests=error` works with 3.21.4; clang-tidy 18.1.3 and 23.1.8 end with 0 for `-fno-gcse` and `-static-libgcc` with the four `-Wno-` options at the end, report `-O9` as a promoted warning without a place, and refuse `-gctf` and `-flto=2`, the last one in a third form.
+findings: 28
+taken_over: all others
+same:
+  - [claude-opus-5-6 C1, gpt-6.2-sol 1]
+  - [claude-opus-5-6 C2, gpt-6.2-sol 7]
+  - [claude-opus-5-6 I1, gpt-6.2-sol 6]
+  - [claude-opus-5-6 I3, gpt-6.2-sol 10]
+  - [claude-opus-5-6 I4, gpt-6.2-sol 2, in part]
+  - [claude-opus-5-6 I5, gpt-6.2-sol on the tasks]
+rejected:
+  - finding: gpt-6.2-sol 1, in part
+    reason: >-
+      No further proof that a project at another path is the same one. The record names `build/check/<name>` of its project, the folder is in this project, and the recorded folder does not lead to it.
+  - finding: gpt-6.2-sol 3
+    reason: >-
+      clang-tidy runs without a keeper, so no two keepers run at the same time. What a program leaves running after its success stays, as with `build` and `test`.
+  - finding: gpt-6.2-sol 4
+    reason: >-
+      A preset that changes during the run is named by the notice about changed files. A folder of data in a folder of a build is refused by its missing record, and the message says what helps.
+  - finding: gpt-6.2-sol 5
+    reason: >-
+      A variable that is taken away is not in the environment of the tool, so no printed line refers to it. No preset copies `CCACHE_DISABLE`.
+  - finding: gpt-6.2-sol 8, in part
+    reason: >-
+      The option works with the oldest CTest that the tool takes (tried). For names that do not fit, the command of the run is there.
+  - finding: gpt-6.2-sol 11
+    reason: >-
+      A project that includes a folder of its own with `SYSTEM` wants no warnings from there. D12 says it now.
+  - finding: gpt-6.2-sol 12
+    reason: >-
+      Two headers of which one is generated, whose paths end in the same way and are printed without their beginning. The command then goes on failing, and `check clang-tidy` decides.
+  - finding: gpt-6.2-sol 13, in part
+    reason: >-
+      The scenario about precompiled headers is about the version of the tool; D24 says what older ones cannot do. An empty list of commands means that the build has compiled nothing or that the project has switched the list off for its targets; the notice names the sources.
+  - finding: gpt-6.2-sol 14, in part
+    reason: >-
+      The command of an analyzer is printed with what it says, as `format` does it. Tracked files below `build/` are not among the files that are compared.

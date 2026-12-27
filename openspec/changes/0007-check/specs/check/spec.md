@@ -162,8 +162,8 @@ When only some targets lack it, the line of the step SHALL name the first one an
 - **THEN** the step passes, and its line names this library
 
 ### Requirement: Step clang-tidy
-The step `clang-tidy` SHALL look at every C and C++ source that `format` would choose by its place, that has a `.clang-tidy`, and that the step `build` has compiled, with these settings and in the way in which it was compiled. A notice SHALL have the name or the number of the sources without a command in the build.
-When a unity build hides one, or the build has no commands at all, the step SHALL fail. An option `-f…` or `-m…` that clang refuses SHALL lead to a notice, not to a failure.
+The step `clang-tidy` SHALL look at every C and C++ source that `format` would choose by its place, that has a `.clang-tidy`, and that the step `build` has compiled, with these settings and in the way in which it was compiled. A notice SHALL have the name or the number of the others.
+When a unity build hides one, or the build has no commands at all, the step SHALL fail. An option `-f…`, `-g…` or `-m…` that clang refuses SHALL lead to a notice, not to a failure.
 
 #### Scenario: Source that is not built
 - **WHEN** `examples/a.cpp` is built only with an option that is off, and `devflow4qt check` runs
