@@ -879,8 +879,9 @@ def test_the_log_after_an_answer(
         ("execute_process(COMMAND printf noise)\n", ""),
         # A line that looks like the beginning of the JSON.
         ('execute_process(COMMAND echo "{")\n', ""),
+        ('execute_process(COMMAND cat "deep.txt")\n', ""),
     ],
-    ids=["error", "no line of its own", "a second beginning"],
+    ids=["error", "no line of its own", "a second beginning", "too deep"],
 )
 def test_ctest_that_fails_to_list(
     text: str,
@@ -894,6 +895,7 @@ def test_ctest_that_fails_to_list(
 ) -> None:
     build = with_log(written(tmp_path, text), there=there)
     (build / "broken.cmake").write_text("no_such_command()\n", encoding="utf-8")
+    (build / "deep.txt").write_text('{\n"tests": ' + "[" * 200_000, encoding="utf-8")
     command = asking(programs, build)
     with pytest.raises(ToolError) as error:
         ctest.list_tests(command, build, Output(), lock)

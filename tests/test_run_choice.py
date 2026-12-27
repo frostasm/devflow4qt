@@ -79,6 +79,7 @@ def given(monkeypatch: pytest.MonkeyPatch) -> list[argparse.Namespace]:
             [],
             ["--dry-run", "--no-such-option"],
         ),
+        (["app", "--", "-host"], ["app"], ["-host"]),
         ([""], [""], []),
         (["run"], ["run"], []),
     ],
@@ -119,6 +120,24 @@ BEHIND_DASHES: Final = "arguments of the program stand after --, as in devflow4q
             ["--file", "notes.txt", "--preset", "release"],
             f"--file notes.txt ({BEHIND_DASHES} --preset release -- --file notes.txt)",
         ),
+        # Each word keeps its place, also one that is there twice, the value of an option
+        # or the name of the command.
+        (
+            ["app", "--width", "2", "--height", "2"],
+            f"--width 2 --height 2 ({BEHIND_DASHES} app -- --width 2 --height 2)",
+        ),
+        (["app", "a", "b", "a"], f"a b a ({BEHIND_DASHES} app -- a b a)"),
+        (["-j", "2", "app", "2"], f"2 ({BEHIND_DASHES} --jobs 2 app -- 2)"),
+        (
+            ["--preset", "debug", "app", "debug", "--", "debug"],
+            f"debug ({BEHIND_DASHES} --preset debug app -- debug debug)",
+        ),
+        (["app", "run"], f"run ({BEHIND_DASHES} app -- run)"),
+        # Whoever pastes it still wants to change nothing.
+        (
+            ["--dry-run", "app", "--delete-all"],
+            f"--delete-all ({BEHIND_DASHES} --dry-run app -- --delete-all)",
+        ),
         # A message is one line, and so is a command in it.
         (["app", "a\nb"], "'a\\nb' (arguments of the program stand after --)"),
         (
@@ -129,6 +148,8 @@ BEHIND_DASHES: Final = "arguments of the program stand after --, as in devflow4q
             ["app", "--verbos"],
             f"--verbos (did you mean --verbose? {BEHIND_DASHES} app -- --verbos)",
         ),
+        (["app", "-host"], f"-host (did you mean -h? {BEHIND_DASHES} app -- -host)"),
+        (["app", "-h=1"], f"-h=1 (did you mean -h? {BEHIND_DASHES} app -- -h=1)"),
     ],
 )
 def test_what_is_neither_an_option_nor_the_name(
@@ -159,6 +180,16 @@ def test_forgotten_dashes(word: str, alone: Tool, tmp_path: Path) -> None:
         "",
     )
     assert not (project / "build").exists()
+
+
+@pytest.mark.scenario("run", "Repeated words")
+def test_repeated_words(tool: Tool, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo")
+    words = ("-j", "2", "--dry-run", "app", "--width", "2", "-host", "2")
+    result = tool("run", *words, cwd=project)
+    line = "devflow4qt run --jobs 2 --dry-run app -- --width 2 -host 2"
+    assert (result.status, result.out) == (2, "")
+    assert f" stand after --, as in {line}); " in result.last
 
 
 def test_the_usage(tool: Tool, tmp_path: Path) -> None:
@@ -286,6 +317,45 @@ def test_only_a_library(tool: Tool, tmp_path: Path) -> None:
         f"{no_program}; arguments of the program stand after --",
     )
     assert not (project / DEV / "libparser.a").exists()
+
+
+TAKEN_FOR_AN_OPTION: Final = (
+    "devflow4qt: CMake would take the name '--clean-first' of a program for an option; "
+    "rename its target"
+)
+
+
+@pytest.mark.parametrize("words", [[], ["clean-first"]], ids=["no name", "wrong name"])
+def test_a_program_with_the_name_of_an_option(
+    words: list[str], tool: Tool, tmp_path: Path
+) -> None:
+    """CMake would clean the folder, and not build the program."""
+    body = "add_executable(--clean-first EXCLUDE_FROM_ALL main.c)\n"
+    project = write_project(tmp_path / "demo", body, languages="C", files=NOTES)
+    result = tool("run", *words, cwd=project)
+    assert (*end(result), result.out) == (2, TAKEN_FOR_AN_OPTION, "")
+    assert " --build " not in result.err
+
+
+def test_the_name_of_an_option_among_others(tool: Tool, tmp_path: Path) -> None:
+    """It is the first in the list, but not that of the offered command."""
+    body = """\
+add_executable(--clean-first main.c)
+add_executable(app main.c)
+install(TARGETS --clean-first)
+"""
+    project = write_project(tmp_path / "demo", body, languages="C", files=NOTES)
+    line = "devflow4qt run app"
+    both = "'--clean-first' and 'app'"
+    for words, said in (
+        ([], f"the project has the programs {both}; name one of them: {line}"),
+        (
+            ["clean-first"],
+            f"no program has the name 'clean-first' (the project has {both}), "
+            f"{AFTER_DASHES}: {line}",
+        ),
+    ):
+        assert end(tool("run", *words, cwd=project)) == (2, f"{OF_DEBUG}{said}")
 
 
 def test_a_folder_without_a_build_type(

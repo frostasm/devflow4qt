@@ -32,8 +32,8 @@ WHICH_PROGRAM: Final = (
     "name in the command that builds"
 )
 LAST: Final = (
-    "devflow4qt: a real run would configure build/dev, build it and start a program; "
-    "this dry run has changed nothing"
+    "devflow4qt: a real run would configure build/dev and, if it finds the program, "
+    "build and start it; this dry run has changed nothing"
 )
 APP: Final = "add_executable(app tell.c)\n"
 TELL: Final = {"tell.c": TELLS}
@@ -107,6 +107,7 @@ def test_a_program_that_only_a_real_run_can_find(
         pytest.param(APP, ["gone", "--", "x"], id="unknown name"),
         pytest.param(f"{APP}add_executable(other tell.c)\n", [], id="several"),
         pytest.param("add_library(parser STATIC tell.c)\n", [], id="none"),
+        pytest.param("add_executable(--clean-first tell.c)\n", [], id="an option"),
     ],
 )
 def test_a_program_that_the_last_configuring_does_not_tell(

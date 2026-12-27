@@ -271,7 +271,7 @@ def read_model(folder: Path) -> Model:
             files=tuple(source / entry["path"] for entry in inputs["inputs"]),
             programs=_programs(folder, targets),
         )
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, RecursionError) as error:
         raise ToolError(
             f"no reply of the file API of CMake in {shown(folder)}; "
             "run the command again"

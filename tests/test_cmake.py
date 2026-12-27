@@ -473,7 +473,15 @@ def test_the_newest_reply_counts(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "damage",
-    ["no folder", "no index", "no answer", "no file", "no JSON", "an error"],
+    [
+        "no folder",
+        "no index",
+        "no answer",
+        "no file",
+        "no JSON",
+        "too deep",
+        "an error",
+    ],
 )
 def test_no_reply(damage: str, tmp_path: Path) -> None:
     if damage != "no folder":
@@ -487,6 +495,8 @@ def test_no_reply(damage: str, tmp_path: Path) -> None:
             next(reply.glob("codemodel-*.json")).unlink()
         elif damage == "no JSON":
             index.write_text("{", encoding="utf-8")
+        elif damage == "too deep":
+            index.write_text("[" * 200_000, encoding="utf-8")
         else:
             text = index.read_text(encoding="utf-8")
             data = json.loads(text)

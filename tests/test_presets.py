@@ -740,6 +740,18 @@ def test_a_file_that_is_no_json(
     assert reason
 
 
+@pytest.mark.parametrize("file", ["CMakePresets.json", "CMakeUserPresets.json"])
+def test_a_file_that_goes_too_deep_is_no_json_either(file: str, tmp_path: Path) -> None:
+    """A message, not a traceback."""
+    (tmp_path / file).write_text("[" * 200_000, encoding="utf-8")
+    with pytest.raises(ToolError) as raised:
+        read_files(tmp_path)
+    assert raised.value.status == Status.WRONG
+    message = str(raised.value)
+    assert message.startswith(f"{tmp_path / file} is no valid JSON: ")
+    assert message.endswith("; correct it")
+
+
 def test_the_names_in_the_files(tmp_path: Path) -> None:
     assert read_files(tmp_path) == ([], False)
     write_presets(

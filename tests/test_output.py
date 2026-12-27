@@ -19,11 +19,12 @@ from devflow4qt.output import (
     Status,
     Stopped,
     ToolError,
+    allow_fallback,
     limit_writing,
     shown,
     write,
 )
-from tests.processes import LIMIT_S
+from tests.processes import LIMIT_S, wait_until
 
 NULL: int = Path(os.devnull).stat().st_rdev
 
@@ -96,8 +97,13 @@ TOO_MANY_FILES = """
 
 @pytest.fixture(autouse=True)
 def no_limit() -> Iterator[None]:
-    """Let no request to stop count but that of the test itself."""
+    """Let no request to stop count but that of the test itself.
+
+    Nor does a run of the tool in this process, which can have kept standard output from
+    what standard error cannot take.
+    """
     limit_writing(limited=False)
+    allow_fallback(allowed=True)
     yield
     limit_writing(limited=False)
 
@@ -160,6 +166,81 @@ def test_a_line_is_written_out_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     assert signal.getsignal(signal.SIGALRM) == signal.SIG_DFL
     stream.close()
     os.close(reader)
+
+
+@pytest.fixture
+def alarms() -> Iterator[list[int]]:
+    """Take the alarms of a test, and leave no timer of it behind."""
+    taken: list[int] = []
+    handler = signal.signal(signal.SIGALRM, lambda number, _: taken.append(number))
+    yield taken
+    signal.setitimer(signal.ITIMER_REAL, 0)
+    signal.signal(signal.SIGALRM, handler)
+
+
+@pytest.mark.parametrize("interval", [0, 30], ids=["once", "again and again"])
+def test_the_deadline_of_the_caller_goes_on_after_a_line(
+    interval: float,
+    alarms: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The time that the line has taken counts: here 100 of 600 seconds."""
+    clock = iter((1000.0, 1100.0))
+    monkeypatch.setattr(output, "monotonic", lambda: next(clock), raising=False)
+    signal.setitimer(signal.ITIMER_REAL, 600, interval)
+    Output().last("a line")
+    left, again = signal.getitimer(signal.ITIMER_REAL)
+    assert 440 < left <= 500
+    assert again == interval
+    assert alarms == []
+
+
+def test_a_deadline_that_passes_during_a_line_still_comes(
+    alarms: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clock = iter((1000.0, 1700.0))
+    monkeypatch.setattr(output, "monotonic", lambda: next(clock), raising=False)
+    signal.setitimer(signal.ITIMER_REAL, 600)
+    Output().last("a line")
+    wait_until(lambda: alarms == [signal.SIGALRM])
+    assert signal.getitimer(signal.ITIMER_REAL) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("run", "--typo"),
+        ("run", "-j", "0"),
+        ("run",),
+        ("run", "--dry-run"),
+        ("--jobs=1", "run"),
+    ],
+    ids=[
+        "wrong option",
+        "wrong value",
+        "no project",
+        "no project, dry",
+        "option before",
+    ],
+)
+def test_a_run_says_nothing_into_standard_output_when_errors_cannot_be_written(
+    arguments: tuple[str, ...], home: Path, tmp_path: Path
+) -> None:
+    """Standard output is that of the program, from the first line of the tool on."""
+    with Path("/dev/full").open("wb") as full:
+        result = subprocess.run(
+            [sys.executable, "-m", "devflow4qt", *arguments],
+            cwd=tmp_path,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=full,
+            timeout=LIMIT_S,
+            check=False,
+        )
+    assert (result.returncode, result.stdout) == (Status.FAILED, b"")
 
 
 def test_bytes_are_written_as_they_are(monkeypatch: pytest.MonkeyPatch) -> None:

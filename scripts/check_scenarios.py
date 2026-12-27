@@ -15,6 +15,8 @@ from typing import Final, NamedTuple
 
 REQUIREMENT: Final = re.compile(r"### Requirement: (?P<name>.+)")
 SCENARIO: Final = re.compile(r"#### Scenario: (?P<name>.+)")
+# The line that opens or closes a block of code; one of backticks has no other after it.
+FENCE: Final = re.compile(r" {0,3}(?P<sign>`{3,}(?=[^`]*$)|~{3,})(?P<rest>.*)")
 # A section of a change whose requirements take the place of those in force.
 MODIFIED: Final = "## MODIFIED Requirements"
 # A section of a change whose requirements stop being in force.
@@ -37,6 +39,21 @@ class Requirement(NamedTuple):
     name: str  # empty for scenarios before the first requirement
 
 
+def outside_code(text: str) -> Iterator[str]:
+    """Yield the lines of a Markdown text that are in no fenced block of code."""
+    opening = ""  # the sign of the block that the line is in
+    for line in text.splitlines():
+        fence = FENCE.match(line)
+        if not opening:
+            if fence:
+                opening = fence["sign"]
+            else:
+                yield line
+        # The same sign, at least as long, and nothing after it.
+        elif fence and fence["sign"].startswith(opening) and not fence["rest"].strip():
+            opening = ""
+
+
 def read_requirements(folder: Path) -> dict[Requirement, list[Scenario]]:
     """Return the requirements of all `spec.md` in a folder, with their scenarios.
 
@@ -45,7 +62,7 @@ def read_requirements(folder: Path) -> dict[Requirement, list[Scenario]]:
     requirements: dict[Requirement, list[Scenario]] = {}
     for path in sorted(folder.glob("*/spec.md")):
         capability, section, name = path.parent.name, "", ""
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in outside_code(path.read_text(encoding="utf-8")):
             if line.startswith("## "):
                 section, name = line.strip(), ""
             elif section == REMOVED:

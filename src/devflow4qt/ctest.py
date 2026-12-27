@@ -463,7 +463,7 @@ def list_tests(
     if answer.returncode == 0:
         try:
             return _tests(answer.stdout)
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             pass  # no JSON of this form: a failure as well
     output.failure(asking.text(), answer.stderr)
     raise ToolError(

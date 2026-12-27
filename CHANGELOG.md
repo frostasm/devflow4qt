@@ -31,7 +31,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - The program starts as if its path had been typed: in the current folder, with the variables and the terminal of the caller. The
     process of the tool becomes the program, so its exit status and its signals are those of the command.
   - What is printed before the program starts goes to standard error, so standard output has only what the program prints.
-  - `--dry-run` prints the command of the program when the last configuring of the build folder tells which program it is.
+  - `--dry-run` prints the command of the program when the last configuring of the build folder tells which program it is, and the
+    run has no `-D`.
 - The tool installs CMake 4.4.5 and Ninja 1.13.0 for itself with uv. A project can choose other versions in the group `dev` of its
   `pyproject.toml`.
 - Of [what the tool uses of a project](docs/project-interface.md), `build` uses the folder of the project, the presets, the versions

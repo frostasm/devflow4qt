@@ -13,7 +13,7 @@ from typing import Final, cast
 import pytest
 
 from devflow4qt.cli import main
-from devflow4qt.output import COMMAND, Output
+from devflow4qt.output import COMMAND, Output, _Kept
 from devflow4qt.programs import Program, find_programs
 from tests.processes import LIMIT_S
 from tests.support import Result
@@ -113,8 +113,8 @@ def tool(
     """Run the tool in this process, as `tool("build", "-DX=1", cwd=project, env={})`.
 
     It has its programs, an empty HOME and no terminal. `run` keeps standard output for a
-    program, so this gets its place back after each run. A run that starts the program
-    fails: it needs `alone`.
+    program, so this gets its place back after each run, and what has kept it is closed.
+    A run that starts the program fails: it needs `alone`.
     """
 
     def become(path: bytes, *_: object) -> None:
@@ -127,6 +127,7 @@ def tool(
             for name, value in {"XDG_DATA_HOME": str(programs_home), **env}.items():
                 patch.setenv(name, value)
             capfd.readouterr()  # what the test itself has printed
+            patch.setattr(_Kept, "number", -1, raising=False)
             output = os.dup(1)
             try:
                 status = main(arguments)
@@ -135,6 +136,8 @@ def tool(
             finally:
                 os.dup2(output, 1)
                 os.close(output)
+                if _Kept.number >= 0:
+                    os.close(_Kept.number)  # no program takes it here
         return Result(status, *capfd.readouterr())
 
     return run

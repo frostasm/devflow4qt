@@ -12,11 +12,13 @@ from enum import IntEnum
 from io import RawIOBase, TextIOWrapper
 from pathlib import Path
 from signal import Signals
+from time import monotonic
 from types import FrameType
 from typing import Any, Final, TextIO
 
 COMMAND: Final = "devflow4qt"
 PATIENCE: Final = 1.0  # seconds
+_AT_ONCE: Final = 1e-6  # seconds; a timer set to 0 would be cleared
 _MARK: Final = f"{COMMAND}: "
 # The numbers of the standard streams; standard error is the last one.
 _STDOUT: Final = 1
@@ -248,6 +250,20 @@ def limit_writing(*, limited: bool) -> None:
     _Patience.is_limited = limited
 
 
+class _Fallback:
+    """Whether standard output may get what standard error cannot take."""
+
+    is_allowed = True
+
+
+def allow_fallback(*, allowed: bool) -> None:
+    """Say whether standard output may tell that standard error cannot be written.
+
+    Not for a command that starts a program: its standard output is that of the program.
+    """
+    _Fallback.is_allowed = allowed
+
+
 def _look(_number: int, _frame: FrameType | None) -> None:
     """Give up a write that has to end; the handler for the timer of `_watched()`."""
     if _Patience.is_limited:
@@ -262,7 +278,13 @@ def _watched() -> Generator[None]:
     Only a timer reaches every write that blocks. `poll()` calls a terminal ready that
     does not take a whole line, and a request to stop that comes just before the system
     begins to write does not interrupt it. A write that goes on loses nothing.
+
+    A timer that the caller has set, as with `alarm()`, comes back afterwards with the
+    time that is left; one that has passed meanwhile fires at once.
     """
+    # Cleared before the handler changes, which would take what the caller waits for.
+    delay, interval = signal.setitimer(signal.ITIMER_REAL, 0)
+    begin = monotonic()
     handler = signal.signal(signal.SIGALRM, _look)
     # A caller can have blocked it, and then nothing would wake the write.
     mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, (signal.SIGALRM,))
@@ -273,6 +295,9 @@ def _watched() -> Generator[None]:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         signal.signal(signal.SIGALRM, handler)
+        if delay:
+            left = max(delay - (monotonic() - begin), _AT_ONCE)
+            signal.setitimer(signal.ITIMER_REAL, left, interval)
 
 
 def flush() -> None:
@@ -294,7 +319,8 @@ def write(stream: TextIO, text: str | bytes) -> None:
     Raises:
         Stopped: Nobody reads the output any more.
         ToolError: The stream cannot be written for another reason, such as a full disk.
-            From then on standard error leads to where it can still be told.
+            From then on standard error leads to where it can still be told, or to
+            nothing, see `allow_fallback()`.
     """
     try:
         with _watched():
@@ -318,7 +344,8 @@ def write(stream: TextIO, text: str | bytes) -> None:
         title = "standard output"
         if stream is sys.stderr:
             title = "standard error"
-            sys.stderr = sys.stdout
+            if _Fallback.is_allowed:
+                sys.stderr = sys.stdout
         raise ToolError(
             f"cannot write to {title}: {error.strerror}; "
             "make room, or lead it to another place"

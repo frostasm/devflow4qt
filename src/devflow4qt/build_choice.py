@@ -95,7 +95,8 @@ def choose_build(
     if preset:
         if preset.untold:
             output.notice(
-                "the printed commands that follow the one for configuring leave out "
+                "the printed commands of CMake and CTest that follow the one for "
+                "configuring leave out "
                 f"{', '.join(preset.untold)} of the preset {name!r}, because it is not "
                 "certain which variables of the caller are in the values; set them "
                 "yourself when you paste one"

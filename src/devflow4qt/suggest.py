@@ -27,7 +27,8 @@ _TEMPORARY: Final = re.compile(r"/builds-v\d+/\.tmp")
 class Arguments:
     """What an offered command repeats of the run; one for every command of the tool.
 
-    `--dry-run` is left out: whoever pastes a line wants the build.
+    `--dry-run` is not among them: whoever pastes a line wants the build, unless the line
+    only corrects what was typed.
 
     Attributes:
         command: The command, such as `build`.
@@ -62,11 +63,15 @@ class Arguments:
         return cls(**{name: there[name] for name in names if name in there})
 
 
-def suggest(arguments: Arguments) -> str:
+def suggest(arguments: Arguments, *, dry_run: bool = False) -> str:
     """Return the command line of a run for a message.
 
     Paths stay as the user has written them, so the line fits the folder where the user
     is.
+
+    Args:
+        arguments: Those of the run.
+        dry_run: Whether it has `--dry-run`.
     """
     # When nothing starts the tool again, its name still tells what to run.
     words = [*(_start() or [COMMAND]), arguments.command]
@@ -81,6 +86,8 @@ def suggest(arguments: Arguments) -> str:
         words += ["--jobs", str(arguments.jobs)]
     if arguments.verbose:
         words.append("--verbose")
+    if dry_run:
+        words.append("--dry-run")
     for label in arguments.labels:
         words += _option("--label", label)
     if any(name.startswith("-") for name in arguments.names):

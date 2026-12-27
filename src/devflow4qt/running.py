@@ -1,6 +1,7 @@
 """The command `run`: build a project and start a program of it."""
 
 import argparse
+import re
 import shlex
 from collections.abc import Sequence
 from dataclasses import replace
@@ -9,7 +10,7 @@ from typing import Final, NoReturn, override
 
 from devflow4qt import build
 from devflow4qt.build import Ready, Steps, make
-from devflow4qt.build_choice import Build
+from devflow4qt.build_choice import NINJA_GENERATOR, Build
 from devflow4qt.cmake import Executable, Model
 from devflow4qt.names import similar, some
 from devflow4qt.output import COMMAND, Output, Status, ToolError, shown
@@ -66,6 +67,9 @@ examples, in the folder of a project or below it:
 
 # The target of all generators with one build type that is built when none is named.
 _DEFAULT_TARGET: Final = "all"
+# The first CMake that sees with Ninja that another build has written the file of a
+# program, and links it again. With make no version does. Tried with GNU ld.
+_SEES_OTHER_BUILDS: Final = (3, 31)
 _BEHIND_DASHES: Final = "arguments of the program stand after --"
 
 
@@ -117,7 +121,7 @@ def run(arguments: argparse.Namespace, project: Path, output: Output) -> str:
 class _Steps(Steps):
     """What `run` adds to a build: the question which program is meant, and its start."""
 
-    task: str = ", build it and start a program"
+    task: str = " and, if it finds the program, build and start it"
 
     def __init__(self, given: Arguments, folder: Path | None, output: Output) -> None:
         """Take what the run has been given.
@@ -146,6 +150,7 @@ class _Steps(Steps):
     @override
     def after_building(self, ready: Ready) -> str:
         if self._program is not None:
+            self._tell_other_builds(self._program, ready)
             if not self._output.dry_run:
                 self._become(self._program, ready)
             self._output.command(self._how_to_start(self._program, ready)[1])
@@ -163,6 +168,22 @@ class _Steps(Steps):
         self._output.unknown(
             "which program starts, and the --target with its name in the command "
             "that builds"
+        )
+
+    def _tell_other_builds(self, program: Executable, ready: Ready) -> None:
+        """Say that a program can be that of another build, where CMake does not see it."""
+        place, model = ready.chosen.place, ready.model
+        if program.path.is_relative_to(ready.chosen.folder):
+            return
+        # Empty when a dry run cannot know the version, which can then be an old one.
+        numbers = tuple(map(int, re.findall(r"\d+", ready.cmake.version)[:2]))
+        is_ninja = model is not None and model.generator == NINJA_GENERATOR
+        if is_ninja and numbers >= _SEES_OTHER_BUILDS:
+            return
+        self._output.notice(
+            f"the file of the program {program.name!r} is outside of {shown(place)}, so "
+            "another build can have written it; give each build a "
+            "RUNTIME_OUTPUT_DIRECTORY of its own"
         )
 
     def _become(self, program: Executable, ready: Ready) -> NoReturn:
@@ -187,10 +208,17 @@ class _Steps(Steps):
 
 
 def _meant(given: Arguments, programs: Sequence[Executable]) -> Executable | None:
-    """Return the program with the given name, or the only one; None without just one."""
-    names = given.names or [program.name for program in programs]
-    fitting = [program for program in programs if program.name in names]
-    return fitting[0] if len(fitting) == 1 else None
+    """Return the program with the given name, or the only one, if it can be built."""
+    if given.names:
+        programs = [program for program in programs if program.name in given.names]
+    if len(programs) == 1 and _possible([programs[0].name]):
+        return programs[0]
+    return None
+
+
+def _possible(names: Sequence[str]) -> list[str]:
+    """Return the names that CMake takes for a target in `--target`, not for an option."""
+    return [name for name in names if not name.startswith("-")]
 
 
 def _last_program(given: Arguments, model: Model | None) -> Executable | None:
@@ -215,7 +243,8 @@ def _chosen_program(given: Arguments, chosen: Build, model: Model) -> Executable
         model: What CMake has generated.
 
     Raises:
-        ToolError: There is no such program, or without a name more than one.
+        ToolError: There is no such program, or without a name more than one, or CMake
+            cannot build it by its name.
     """
     if program := _meant(given, model.programs):
         return program
@@ -246,13 +275,19 @@ def _no_such_program(given: Arguments, chosen: Build, model: Model) -> ToolError
         if given.names:  # the name can be an argument
             text += f"; {_BEHIND_DASHES}"
         return ToolError(text, Status.WRONG)
+    if not _possible(names):
+        return ToolError(
+            f"CMake would take the name {names[0]!r} of a program for an option; "
+            "rename its target",
+            Status.WRONG,
+        )
     if given.names:
         text, names = _wrong_name(given.names[0], names)
     else:
         text = f"the project has the programs {some(names)}; name one of them"
     if model.build_type:
         text = f"{of_type}, {text}"
-    line = suggest(replace(given, names=names[:1]))
+    line = suggest(replace(given, names=_possible(names)[:1]))
     return ToolError(f"{text}{offered(line)}", Status.WRONG)
 
 
@@ -263,7 +298,7 @@ def _wrong_name(name: str, names: list[str]) -> tuple[str, list[str]]:
         name: The name.
         names: Those of all programs, one or more.
     """
-    alike = similar(name, names)
+    alike = similar(name, _possible(names))
     there = f"the project has {some(names)}"
     if alike:
         there = f"similar: {', '.join(map(repr, alike))}"

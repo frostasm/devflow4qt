@@ -69,6 +69,36 @@ def test_every_scenario_in_force_needs_a_test(
     assert run(root, capsys) == (0, "")
 
 
+# Headings in blocks of code, which only show how a requirement looks.
+EXAMPLES: Final = """
+````markdown
+```
+#### Scenario: After a shorter fence
+```
+````
+~~~
+```
+#### Scenario: After another sign
+~~~~
+  ```sh
+## REMOVED Requirements
+```sh
+#### Scenario: After a fence with a language
+   ```
+```one line``` opens no block
+
+#### Scenario: Third one
+"""
+
+
+def test_a_heading_in_a_block_of_code_is_none(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write(root, "openspec/specs/cli/spec.md", SPEC + EXAMPLES)
+    write(root, "tests/test_a.py", marked(("cli", "First"), ("cli", "Second one")))
+    assert run(root, capsys) == (1, "cli: no test for the scenario `Third one`\n")
+
+
 def test_a_change_counts_only_when_it_is_named(
     root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

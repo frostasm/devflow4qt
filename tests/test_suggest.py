@@ -75,6 +75,8 @@ def home(home: Path) -> Path:
             " -DB:BOOL=ON --jobs 2 --verbose",
         ),
         (["--project=-a", "--qt-path=-b"], " --project=-a --qt-path=-b"),
+        # As the value of an option, a word can begin as the one for the help.
+        (["--preset=-host"], " --preset=-host"),
     ],
 )
 def test_a_suggested_command(given: list[str], text: str) -> None:

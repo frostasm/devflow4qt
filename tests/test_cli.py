@@ -350,9 +350,15 @@ def test_an_unexpected_error_keeps_its_traceback(
         (["build", "dry"], "dry", "build"),
         (["build", "-"], "-", "build"),
         (["--vers"], "--vers (did you mean --version?)", ""),
+        # argparse takes each word that begins so for `-h`, and the run ends with 0.
+        (["build", "-help"], "-help (did you mean -h?)", "build"),
+        (["build", "-hj2"], "-hj2 (did you mean -h?)", "build"),
+        (["build", "-h=2"], "-h=2 (did you mean -h?)", "build"),
+        (["build", "-h 2"], "-h 2 (did you mean -h?)", "build"),
+        (["-host"], "-host (did you mean -h?)", ""),
     ],
 )
-def test_a_shortened_option_is_refused(
+def test_what_only_resembles_an_option_is_refused(
     argv: list[str],
     problem: str,
     help_of: str,
@@ -405,9 +411,22 @@ def test_an_option_before_the_command_is_refused(
     )
 
 
+@pytest.mark.parametrize("option", ["-h", "--help"])
+def test_the_help_of_a_command(
+    option: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    put_command(monkeypatch, never)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["build", "--unknown", option])
+    assert exit_info.value.code == 0
+    out, err = capsys.readouterr()
+    assert (out.partition(" [-h]")[0], err) == ("usage: devflow4qt build", "")
+
+
 @pytest.mark.parametrize(
     ("argv", "start"),
     [
+        (["-h", "build"], "usage: "),
         (["--help", "build"], "usage: "),
         (["--version", "--dry", "build"], "devflow4qt "),
     ],

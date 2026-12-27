@@ -143,6 +143,18 @@ def users_of(folder: Path) -> set[int]:
     return found
 
 
+def test_runs_in_the_process_of_the_tests_leave_no_file_open(
+    tool: Tool, tmp_path: Path
+) -> None:
+    """Each keeps standard output for a program that does not come."""
+    tool("run", cwd=tmp_path)  # the first one may open what stays
+    open_files = Path("/proc/self/fd")
+    before = len(list(open_files.iterdir()))
+    for _ in range(3):
+        assert tool("run", cwd=tmp_path).status == 2
+    assert len(list(open_files.iterdir())) == before
+
+
 # What the program gets.
 
 
@@ -273,9 +285,10 @@ add_dependencies(step app)
 @pytest.mark.scenario("run", "Build beside the program")
 def test_a_build_beside_the_program(tool: Tool, tmp_path: Path) -> None:
     project = project_of(tmp_path, WAITS)
-    with started(*RUN, cwd=project) as process:
-        assert process.stdout is not None
-        assert process.stdout.readline() == "started\n"
+    said = project / "said"
+    # Into files: a pipe that nobody empties meanwhile would hold the tool up.
+    with started(*BASH, "exec devflow4qt run >said 2>log", cwd=project) as process:
+        wait_until(lambda: said.exists() and said.read_text("utf-8") == "started\n")
         program = project / "build/dev/app"
         before = program.read_bytes()
         (project / "app.c").write_text(WAITS.replace("goes on", "changed"), "utf-8")
@@ -284,8 +297,8 @@ def test_a_build_beside_the_program(tool: Tool, tmp_path: Path) -> None:
         assert program.read_bytes() != before
         assert process.poll() is None
         (project / "go").touch()
-        assert process.stdout.read() == "goes on\n"
         assert process.wait(LIMIT_S) == 0
+    assert said.read_text("utf-8") == "started\ngoes on\n"
 
 
 # Its end, and what it prints.

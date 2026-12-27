@@ -121,6 +121,8 @@ def interrupt_at(place):
     monitoring.set_events(monitoring.PROFILER_ID, monitoring.events.LINE)
 
 
+# A run that the computer pauses would drop its line, which the test counts.
+output.PATIENCE = 3600.0
 ends = []
 while os.fstat(raised).st_size == len(ends):
     child = os.fork()
@@ -292,6 +294,14 @@ def test_as_if_the_program_was_started_alone(
     os.close(writer)
     assert starts["tool"] == starts["alone"]
     assert errors == {"alone": "", "tool": "the line\n"}
+
+
+def test_a_program_keeps_the_deadline_of_the_caller(tmp_path: Path) -> None:
+    """As with `perl -e 'alarm 600; exec ...'`."""
+    program = python("import signal; print(500 < signal.alarm(0) <= 600)")
+    tool = python(script(meanwhile="signal.alarm(600)"), *program)
+    result = execute(*caller(), *tool, cwd=tmp_path)
+    assert result == (0, "True\n", "the line\n")
 
 
 def test_the_signals_that_python_ignores(tell_start: Path, tmp_path: Path) -> None:
