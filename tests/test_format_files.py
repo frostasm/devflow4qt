@@ -53,7 +53,7 @@ NOTHING_LEFT: Final = (
 OUTSIDE: Final = "outside of the project"
 REMOVED: Final = "known to git, but not on the disk"
 NO_FILE_IN_FOLDER: Final = (
-    "git names no C, C++ or CMake file in it, and may ignore it; see .gitignore"
+    "it has no C, C++ or CMake file, or git ignores it; see .gitignore"
 )
 GENERATED: Final = (
     "not tracked by git, and below a folder with a CMakeCache.txt; name the build "
@@ -76,8 +76,8 @@ def left_out(result: Result) -> list[str]:
 def without_settings(project: Path) -> str:
     return (
         f"devflow4qt: no file in {project} has settings for its formatter; put a "
-        ".clang-format for C and C++, or a .gersemirc, which can be empty, for CMake "
-        "into this folder"
+        ".clang-format for C and C++, such as one with the line BasedOnStyle: LLVM, or a "
+        ".gersemirc, which can be empty, for CMake into this folder"
     )
 
 
@@ -427,7 +427,8 @@ def test_a_language_without_settings(
     result = tool("format", "a.c", "b.cpp", cwd=project)
     assert (*end(result), result.out) == (0, formatted(1, 1), "a.c\n")
     assert left_out(result) == [
-        "left out: b.cpp: its settings have no section for its language"
+        "left out: b.cpp: clang-format sees a language in it for which its "
+        ".clang-format has no section, such as Objective-C in a header"
     ]
     assert read(project, "a.c", "b.cpp") == {"a.c": CPP_DONE, "b.cpp": CPP}
 

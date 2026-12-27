@@ -191,7 +191,7 @@ def test_all_is_looked_at_before_the_first_file_is_replaced(
         told(
             f"{versions[CLANG_FORMAT]}: 3 files, 2 changed",
             f"{versions[GERSEMI]}: 2 files, 1 changed",
-            "formatted 3 of 5 files",
+            "formatted 3 of 5 files; 2 were formatted already",
         ),
     )
     assert stage.asked == [

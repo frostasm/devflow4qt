@@ -16,7 +16,7 @@ In every task the tests come first and fail before their code is there. Each sce
 - [x] 2.3 `clang_format.py`: settings, results, refused and ignored files, a header with Objective-C, a name that begins with `@`
 - [x] 2.4 `gersemi.py` and `gersemi_settings.py`: settings, copies, a run that fails, messages, unknown commands
 - [x] 2.5 `replacing.py`: why not, replace; access lists, a protected folder, a second name, a full disk, a file that changes meanwhile, also there and back
-- [ ] 2.6 Planted faults in 2.5, in a container
+- [x] 2.6 Planted faults in 2.5, in a container
 - [x] 2.7 `scripts/qt_commands.py`, `data/qt_commands.json` and `qt_definitions.py`
 
 ## 3. The command
@@ -33,8 +33,8 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 4. Documents and wider tests
 
-- [ ] 4.1 `docs/project-interface.md`, `README.md`, `CHANGELOG.md`
-- [ ] 4.2 `tests/format_rules.py`, and a table of PICT with all options and the states of a project that keeps these rules
-- [ ] 4.3 The CI formats a sample project
-- [ ] 4.4 Every scenario has its test, the coverage of lines and branches is above 95 %
-- [ ] 4.5 Agents that know only `--help` try the command
+- [x] 4.1 `docs/project-interface.md`, `README.md`, `CHANGELOG.md`
+- [x] 4.2 `tests/format_rules.py`, and a table of PICT with all options and the states of a project that keeps these rules
+- [x] 4.3 The CI formats a sample project
+- [x] 4.4 Every scenario has its test, the coverage of lines and branches is above 95 %
+- [x] 4.5 Agents that know only `--help` try the command

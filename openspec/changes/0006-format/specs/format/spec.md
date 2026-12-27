@@ -199,6 +199,10 @@ last line SHALL name at most ten such files.
 Standard output SHALL have the path of every file that was replaced, one in each line, as it is reached from the current folder, in the order of the paths in the project; a name with a line break is quoted. Standard error SHALL say for each formatter that was used its version, how many files it has looked at, and how many
 of them have changed.
 
+#### Scenario: Reader that has seen enough
+- **WHEN** two files are not formatted, and `devflow4qt format | head -n 0` runs
+- **THEN** both are formatted, and the last line on standard error says so
+
 #### Scenario: Two of ten
 - **WHEN** two of ten C++ files are not formatted, and `devflow4qt format` runs in the folder `src/`
 - **THEN** standard output has exactly the paths of these two files, each as it is reached from `src/`, and standard error has the version of clang-format and the numbers 2 and 10

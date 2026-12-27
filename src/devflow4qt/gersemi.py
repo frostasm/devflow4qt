@@ -303,6 +303,7 @@ def _notice(unknown: Collection[str]) -> str:
     one = len(names) == 1
     return (
         f"{GERSEMI} does not know the command{'' if one else 's'} {listed(names)}, and "
-        f"leaves {'its' if one else 'their'} arguments as they are; definitions in "
-        f".gersemirc can describe {'it' if one else 'them'}"
+        f"leaves {'its' if one else 'their'} arguments as they are; to teach it, list the "
+        f".cmake files that define {'it' if one else 'them'} under definitions in "
+        ".gersemirc"
     )

@@ -735,7 +735,8 @@ def test_unknown_commands(gersemi: Gersemi, tmp_path: Path) -> None:
     )
     assert result.notices == (
         "gersemi does not know the commands a_command and my_command, and leaves their "
-        "arguments as they are; definitions in .gersemirc can describe them",
+        "arguments as they are; to teach it, list the .cmake files that define them "
+        "under definitions in .gersemirc",
     )
 
 

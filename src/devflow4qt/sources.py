@@ -95,9 +95,7 @@ _LINK: Final = "links are not followed; name the file or the folder itself"
 _NO_FILE: Final = "no regular file"
 _OTHER_KIND: Final = "neither C, C++ nor CMake by the name"
 _REMOVED: Final = "known to git, but not on the disk"
-_EMPTY: Final = (
-    "git names no C, C++ or CMake file in it, and may ignore it; see .gitignore"
-)
+_EMPTY: Final = "it has no C, C++ or CMake file, or git ignores it; see .gitignore"
 _GENERATED: Final = (
     f"not tracked by git, and below a folder with a {CACHE}; name the build folder in "
     ".gitignore, or add the files to git"
@@ -132,8 +130,8 @@ def select(project: Path, names: Sequence[str] | None, output: Output) -> Select
     if names is None and not groups:
         raise ToolError(
             f"no file in {shown(project)} has settings for its formatter; put a "
-            ".clang-format for C and C++, or a .gersemirc, which can be empty, for CMake "
-            "into this folder",
+            ".clang-format for C and C++, such as one with the line BasedOnStyle: LLVM, "
+            "or a .gersemirc, which can be empty, for CMake into this folder",
             Status.WRONG,
         )
     left_out = (

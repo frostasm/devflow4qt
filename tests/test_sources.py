@@ -28,9 +28,7 @@ FOREIGN: Final = "in another git repository, such as a submodule"
 OTHER_KIND: Final = "neither C, C++ nor CMake by the name"
 NO_FILE: Final = "no regular file"
 REMOVED: Final = "known to git, but not on the disk"
-EMPTY: Final = (
-    "git names no C, C++ or CMake file in it, and may ignore it; see .gitignore"
-)
+EMPTY: Final = "it has no C, C++ or CMake file, or git ignores it; see .gitignore"
 GENERATED: Final = (
     "not tracked by git, and below a folder with a CMakeCache.txt; name the build "
     "folder in .gitignore, or add the files to git"
@@ -866,7 +864,8 @@ def test_settings_above_the_root(tmp_path: Path) -> None:
     assert failure(project) == (
         Status.WRONG,
         f"no file in {project} has settings for its formatter; put a .clang-format for "
-        "C and C++, or a .gersemirc, which can be empty, for CMake into this folder",
+        "C and C++, such as one with the line BasedOnStyle: LLVM, or a .gersemirc, which "
+        "can be empty, for CMake into this folder",
     )
     selection = select(project, [str(project)], Output())
     assert selection.groups == ()

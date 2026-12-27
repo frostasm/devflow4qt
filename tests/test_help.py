@@ -275,9 +275,16 @@ def test_what_the_help_of_format_says(tool: Tool, tmp_path: Path) -> None:
         '.gersemirc with "disable_formatting: true" into it.'
     ) in said
     assert "It needs git, unless you name only files." in said
+    assert '"clang-format==18.1.8", and run uv lock' in said
+    assert "Without a PATH the whole project counts" in said
+    assert "definitions: [cmake/functions.cmake]" in said
+    assert "name them in a .clang-format-ignore" in said  # from clang-format 18 on
     assert "Do not edit files meanwhile" in said
     assert "format does not check the code" in said
-    assert "--dry-run is no check: it ends with 0 also when files would change." in said
+    assert (
+        "--dry-run is no check: it ends with 0 also when files would change or cannot be "
+        "formatted."
+    ) in said
 
 
 @pytest.mark.scenario("format", "Changed files")

@@ -63,7 +63,12 @@ def of_files(changed: int, looked_at: int) -> str:
 
 
 def formatted(changed: int, looked_at: int) -> str:
-    return f"devflow4qt: formatted {of_files(changed, looked_at)}"
+    """Return the last line of a run without a failure."""
+    rest = looked_at - changed
+    others = f"; {rest} {'was' if rest == 1 else 'were'} formatted already"
+    return (
+        f"devflow4qt: formatted {of_files(changed, looked_at)}{others if rest else ''}"
+    )
 
 
 def refused(settings: Path, program: Program) -> str:

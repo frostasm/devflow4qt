@@ -34,7 +34,10 @@ _SWITCHED_OFF: Final = re.compile(rb"^DisableFormat:\s+true$", re.MULTILINE)
 _IS_TOLD: Final = 14
 # The end of what it says then about a file in a language that the settings do not have.
 _UNSUITABLE: Final = b": Unsuitable"
-_NO_SECTION: Final = "its settings have no section for its language"
+_NO_SECTION: Final = (
+    "clang-format sees a language in it for which its {name} has no section, such as "
+    "Objective-C in a header"
+)
 # clang-format gives nothing for a file that it ignores, and also for one with only spaces.
 _NOTHING_GIVEN: Final = (
     "clang-format gives nothing for it, as for a file that .clang-format-ignore names"
@@ -141,7 +144,7 @@ class ClangFormat:
                 return Refusal(path, change)
             return LeftOut(_NOTHING_GIVEN, (path,))
         if _is_unsuitable(answer):
-            return LeftOut(_NO_SECTION, (path,))
+            return LeftOut(_NO_SECTION.format(name=settings.name), (path,))
         message = os.fsdecode(answer.stderr).rstrip() or (
             f"{CLANG_FORMAT} ended with status {shell_status(answer.returncode)} "
             "and no message"

@@ -27,7 +27,10 @@ BOTH_LANGUAGES: Final = (
 )
 UNFORMATTED: Final = b"int   a ;\n"
 FORMATTED: Final = b"int a;\n"
-NO_SECTION: Final = "its settings have no section for its language"
+NO_SECTION: Final = (
+    "clang-format sees a language in it for which its .clang-format has no section, such "
+    "as Objective-C in a header"
+)
 NOTHING_GIVEN: Final = (
     "clang-format gives nothing for it, as for a file that .clang-format-ignore names"
 )

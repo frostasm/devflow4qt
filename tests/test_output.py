@@ -559,17 +559,18 @@ def test_only_the_result_goes_to_the_kept_output(
             "devflow4qt: cannot write to standard output: No space left on device; "
             "make room, or lead it to another place\n",
         ),
-        (unread_pipe, 3, ""),
+        # Such as `head`, which has seen enough: the work goes on.
+        (unread_pipe, 0, "devflow4qt: done\n"),
     ],
     ids=["full", "gone"],
 )
 def test_a_result_that_cannot_be_written(
     open_output: Callable[[], int], status: int, told: str
 ) -> None:
-    """It ends the tool as any other line does, and without a traceback."""
     kept = open_output()
+    lines = 'Output().result("a"); Output().result("b"); last = "done"'
     result = subprocess.run(
-        [sys.executable, "-c", UNWRITABLE.replace("LINE", 'Output().result("a")')],
+        [sys.executable, "-c", UNWRITABLE.replace("LINE", lines)],
         stdout=kept,
         stderr=subprocess.PIPE,
         encoding="utf-8",

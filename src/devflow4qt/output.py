@@ -94,13 +94,14 @@ class Output:
     def result(self, line: str) -> None:
         """Print a line of the result to the standard output of the caller.
 
-        It is the one that `keep_output()` has kept before.
+        It is the one that `keep_output()` has kept before. A reader who has seen enough,
+        such as `head -n 1`, does not end the work of which the lines tell.
         """
         encoding = sys.stdout.encoding
         with open(
             _Kept.number, "w", encoding=encoding, errors=_KEEP_BYTES, closefd=False
         ) as kept:
-            write(kept, f"{line}\n")
+            write(kept, f"{line}\n", needs_reader=False)
 
     def failure(self, line: str, text: str) -> None:
         """Show a question to a program that has failed.
@@ -319,7 +320,7 @@ def flush() -> None:
         write(stream, "")
 
 
-def write(stream: TextIO, text: str | bytes) -> None:
+def write(stream: TextIO, text: str | bytes, *, needs_reader: bool = True) -> None:
     """Write a text out at once, or bytes as they are.
 
     After a request to stop, a stream that does not take the text within `PATIENCE`, or
@@ -328,6 +329,8 @@ def write(stream: TextIO, text: str | bytes) -> None:
     Args:
         stream: Has a buffer, as `open_streams()` leaves the standard ones.
         text: What to write.
+        needs_reader: Whether the tool stops when nobody reads the stream any more.
+            Otherwise the stream leads to nothing from then on.
 
     Raises:
         Stopped: Nobody reads the output any more.
@@ -346,8 +349,8 @@ def write(stream: TextIO, text: str | bytes) -> None:
         _discard(stream)
     except OSError as error:
         if error.errno in (errno.EPIPE, errno.EIO):
-            if _Patience.is_limited:
-                # Ctrl-C ends `tee` too, and the last line may still reach a terminal.
+            # Ctrl-C ends `tee` too, and the last line may still reach a terminal.
+            if _Patience.is_limited or not needs_reader:
                 _discard(stream)
                 return
             # A closed pipe, or a terminal that is gone: stop as after a signal.

@@ -26,30 +26,38 @@ DESCRIPTION: Final = """\
 Format the C, C++ and CMake files of a project, as its settings say.
 
 clang-format formats C and C++, and gersemi formats CMake. The tool installs
-them with uv when a run needs them. It needs git, unless you name only files.
-It needs no Qt, no compiler and no CMake.
+them with uv when a run needs them. A project can choose another version: name
+it in the group dev of its pyproject.toml, such as "clang-format==18.1.8", and
+run uv lock. It needs git, unless you name only files. It needs no Qt, no
+compiler and no CMake.
 
-Without a PATH these files below the folder of the project count, when git
-tracks them or would add them:
+Without a PATH the whole project counts, also when you are in a folder below
+it; the PATH . is only the current folder. Of a folder these files count, when
+git tracks them or would add them:
   C and C++  .c .cc .cpp .cxx .C .h .hh .hpp .hxx .inl .ipp .tpp .ixx .cppm
   CMake      CMakeLists.txt .cmake
 QML files do not count yet.
 
 A formatter takes a file only when its settings are in the folder of the file
 or above it, up to the root of the git work tree: .clang-format or
-_clang-format for C and C++, and .gersemirc, which can be empty, for CMake.
+_clang-format for C and C++, such as one with the line BasedOnStyle: LLVM, and
+.gersemirc, which can be empty, for CMake. For the CMake functions of the
+project .gersemirc can name the files that define them, such as
+definitions: [cmake/functions.cmake]
 
 Files of others count too, when git tracks them. To leave a folder out, put a
 .clang-format with "DisableFormat: true" and a .gersemirc with
-"disable_formatting: true" into it.
+"disable_formatting: true" into it. To leave out single C and C++ files,
+name them in a .clang-format-ignore beside your .clang-format.
 
 Only files that change are written, each as a whole. Do not edit files
 meanwhile: a save in the moment of the replacement is lost.
 
-Standard output has only the paths of the changed files. The exit status is 0
-also when files have changed, and 1 when a file could not be formatted; the
-others still are. format does not check the code, and --dry-run is no check:
-it ends with 0 also when files would change."""
+Standard output has only the paths of the changed files, and standard error
+has the rest. The exit status is 0 also when files have changed, and 1 when a
+file could not be formatted; the others still are. format does not check the
+code, and --dry-run is no check: it ends with 0 also when files would change
+or cannot be formatted."""
 EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
   {COMMAND} format
@@ -61,7 +69,8 @@ examples, in the folder of a project or below it:
       format the files that differ from the last commit, also new ones that git
       does not ignore; when format fails, xargs ends with 123
   {COMMAND} format --dry-run
-      print the paths of the files that would change, and change nothing
+      print the paths of the files that would change, and change nothing; this
+      needs the formatters, which the first real run on a computer installs
 """
 
 _FORMATTERS: Final = {
@@ -283,7 +292,9 @@ def _outcome(
     if replaced and output.dry_run:
         return f"a real run would format {count}; {changes_nothing}"
     if replaced:
-        return f"formatted {count}"
+        rest = total - len(replaced)
+        others = f"; {rest} {'was' if rest == 1 else 'were'} formatted already"
+        return f"formatted {count}{others if rest else ''}"
     done = f"{_files(total)} {'is' if total == 1 else 'are'} formatted already"
     if unknown:
         return f"{done}; {changes_nothing}" if total else changes_nothing
