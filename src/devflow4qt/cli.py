@@ -268,7 +268,7 @@ def _start(command: Handler, arguments: argparse.Namespace, output: Output) -> s
             origin = "named by --project"
         output.detail(f"project {shown(project)} ({origin})")
     elif not is_here:
-        output.notice(f"project: {project}")
+        output.notice(f"project: {shown(project)}")
     _name_untested_system(output)
     return command(arguments, project, output)
 

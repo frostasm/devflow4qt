@@ -132,6 +132,19 @@ def test_a_command_gets_what_the_user_gave(
     )
 
 
+def test_a_notice_about_the_project_is_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    folder = tmp_path / "a\nb"
+    folder.mkdir()
+    put_command(monkeypatch, done)
+    monkeypatch.setattr("devflow4qt.cli.find_project", lambda start, name: folder)
+    monkeypatch.chdir(tmp_path)
+    assert main(["build"]) == 0
+    line = f"devflow4qt: notice: project: {str(folder)!r}"
+    assert capsys.readouterr().err.splitlines()[0] == line
+
+
 @pytest.mark.parametrize(
     ("options", "named"), [([], None), (["--project", "a b"], Path("a b"))]
 )
