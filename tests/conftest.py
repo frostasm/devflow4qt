@@ -14,11 +14,17 @@ import pytest
 
 from devflow4qt.cli import main
 from devflow4qt.output import COMMAND, Output, _Kept
-from devflow4qt.programs import CLANG_FORMAT, GERSEMI, Program, find_programs
+from devflow4qt.programs import (
+    CLANG_FORMAT,
+    CLANG_TIDY,
+    GERSEMI,
+    Program,
+    find_programs,
+)
 from tests.processes import LIMIT_S, requests_restored
 from tests.support import Result
 
-PROGRAMS: Final = ("cmake", "ninja", CLANG_FORMAT, GERSEMI)
+PROGRAMS: Final = ("cmake", "ninja", CLANG_FORMAT, GERSEMI, CLANG_TIDY)
 # Variables that change what CMake, Qt, a compiler, uv or git do; a test sets its own.
 # Git gives those of the repository to its hooks, and one of them runs the tests.
 _OF_THE_TEST: Final = re.compile(
@@ -106,7 +112,7 @@ def programs_home(
 
 @pytest.fixture(scope="session")
 def programs(programs_home: Path) -> dict[str, Program]:
-    """The CMake, the Ninja, the clang-format and the gersemi of the tool."""
+    """The CMake, the Ninja, the formatters and the clang-tidy of the tool."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("XDG_DATA_HOME", str(programs_home))
         return find_programs(PROGRAMS, programs_home, Output())

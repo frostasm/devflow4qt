@@ -23,6 +23,7 @@ from devflow4qt.process import Command, ask, run
 
 CLANG_FORMAT: Final = "clang-format"
 GERSEMI: Final = "gersemi"
+CLANG_TIDY: Final = "clang-tidy"
 
 # Where the package of a program has it, below the folder of its installation. The last
 # place is that of the version of the tool. Older packages of Ninja have a script of
@@ -36,13 +37,15 @@ _PLACES: Final = {
         "clang_format/bin/clang-format",
         "clang_format/data/bin/clang-format",
     ),
+    CLANG_TIDY: ("clang_tidy/data/bin/clang-tidy",),
     GERSEMI: ("gersemi/__main__.py",),
 }
 # The packages that a program needs beside its own. Each has a version too.
 _NEEDS: Final = {GERSEMI: ("pyyaml",)}  # to read its settings
 # The first version of a program that the tool can work with. An older gersemi needs
-# other packages too, whose versions nobody would fix.
-_OLDEST: Final = {GERSEMI: "0.28.0"}
+# other packages too, whose versions nobody would fix. clang-tidy 15 is the first with
+# `--verify-config`, which names the checks that it does not know.
+_OLDEST: Final = {GERSEMI: "0.28.0", CLANG_TIDY: "15"}
 _LOCK_FILE: Final = "uv.lock"  # also the origin of a version that it fixes
 _IGNORED: Final = ".gitignore"
 _PYPROJECT: Final = "pyproject.toml"

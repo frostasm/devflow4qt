@@ -19,6 +19,7 @@ from devflow4qt.output import Output, Status, ToolError
 from devflow4qt.process import ask
 from devflow4qt.programs import (
     CLANG_FORMAT,
+    CLANG_TIDY,
     GERSEMI,
     Program,
     data_folder,
@@ -32,6 +33,7 @@ CMAKE_PLACE: Final = "cmake/data/bin/cmake"
 NINJA_PLACE: Final = "bin/ninja"
 CLANG_FORMAT_PLACE: Final = "clang_format/data/bin/clang-format"
 GERSEMI_PLACE: Final = "gersemi/__main__.py"
+CLANG_TIDY_PLACE: Final = "clang_tidy/data/bin/clang-tidy"
 # What uv is asked for; the parser for YAML is not in the wheel of gersemi.
 GERSEMI_REQUIREMENTS: Final = ("gersemi==0.30.0", "pyyaml==6.0.5")
 # The first line of `--version`; the Ninja of the package has a longer one.
@@ -329,11 +331,12 @@ def test_left_overs(data: Path, project: Path) -> None:
     old = [
         *("cmake-4.4.5.1.tmp", "ninja-fedcba9876543210.22.tmp"),
         *("clang-format-23.1.8.1.tmp", "gersemi-0123456789abcdef.1.tmp"),
+        "clang-tidy-23.1.8.1.tmp",
     ]
     new = "cmake-4.4.5.2.tmp"
     # Nothing that has another name is from an installation, however old it is.
     of_others = [
-        *("cmake-.1.tmp", "cmake-4.4.5.old.tmp", "clang-tidy-1.1.tmp"),
+        *("cmake-.1.tmp", "cmake-4.4.5.old.tmp", "clang-query-1.1.tmp"),
         *("my-cmake-4.4.5.1.tmp", "ninja-1.13.0.1.tmp.tmp", "work.tmp"),
         *("cmake-backup.2026.tmp", "ninja-fedcba987654321.22.tmp"),
     ]
@@ -1036,3 +1039,53 @@ def test_a_gersemi_that_turns_out_too_old(data: Path, project: Path) -> None:
         find_programs((GERSEMI,), project, Output())
     assert str(error.value) == too_old(project, "0.27.7")
     assert error.value.status == Status.WRONG
+
+
+# --- clang-tidy
+
+# The first version that says with `--verify-config` which checks it does not know.
+OLDEST_CLANG_TIDY: Final = "15"
+
+
+def test_the_clang_tidy_of_the_tool(
+    programs: Mapping[str, Program], programs_home: Path
+) -> None:
+    folder = programs_home / "devflow4qt/programs/clang-tidy-23.1.8"
+    assert programs[CLANG_TIDY] == Program(
+        "clang-tidy", "23.1.8", folder / CLANG_TIDY_PLACE, "devflow4qt"
+    )
+    answer = subprocess.run(
+        [programs[CLANG_TIDY].path, "--version"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "LLVM version 23.1.8" in answer.stdout
+
+
+def test_an_old_clang_tidy_of_a_project(data: Path, project: Path) -> None:
+    """A release of the oldest version that the tool works with."""
+    write_pyproject(project, '"clang-tidy==15.0.2.1"')
+    lock(project)
+    found = find_programs((CLANG_TIDY,), project, Output())[CLANG_TIDY]
+    path = data / "programs/clang-tidy-15.0.2.1" / CLANG_TIDY_PLACE
+    assert found == Program(CLANG_TIDY, "15.0.2.1", path, "uv.lock")
+    answer = subprocess.run(
+        [path, "--version"], capture_output=True, text=True, check=True
+    )
+    assert "LLVM version 15.0.2" in answer.stdout
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["real", "dry"])
+def test_a_clang_tidy_that_is_too_old(dry_run: bool, data: Path, project: Path) -> None:
+    write_pyproject(project, '"clang-tidy==14.0.6"')
+    lock(project)
+    with pytest.raises(ToolError) as error:
+        find_programs((CLANG_TIDY,), project, Output(dry_run=dry_run))
+    assert str(error.value) == (
+        f"{project}/uv.lock fixes clang-tidy 14.0.6, and devflow4qt needs "
+        f"{OLDEST_CLANG_TIDY} or newer; name clang-tidy>={OLDEST_CLANG_TIDY} in the "
+        "group dev of pyproject.toml, and run uv lock"
+    )
+    assert error.value.status == Status.WRONG
+    assert not data.exists()
