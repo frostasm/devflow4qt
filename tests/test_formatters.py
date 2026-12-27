@@ -104,6 +104,7 @@ def test_as_many_at_the_same_time_as_there_are_processors(
             running.add(number)
             seen.append(len(running))
         together.wait(LIMIT_S)  # goes on only when `most` have come here
+        time.sleep(0.2)  # stay, so that one more than `most` would be seen
         with lock:
             running.remove(number)
 
@@ -118,6 +119,49 @@ def test_a_system_that_does_not_tell_the_processors_of_a_process(
     monkeypatch.setattr(os, "cpu_count", lambda: 2)
     together = Barrier(2)
     assert sorted(at_once(lambda _: together.wait(LIMIT_S), range(2))) == [0, 1]
+
+
+def test_the_error_is_that_of_the_first_item(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Also when a later one comes to its error first."""
+    has_processors(2, monkeypatch)
+    has_failed = Event()
+
+    def work(number: int) -> None:
+        if number == 0:
+            assert has_failed.wait(LIMIT_S)
+        else:
+            has_failed.set()
+        raise ValueError(number)
+
+    with pytest.raises(ValueError, match=r"^0$"):
+        at_once(work, range(2))
+
+
+def test_after_an_error_nothing_is_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    has_processors(2, monkeypatch)
+    has_begun, has_ended = Event(), Event()
+
+    def work(number: int) -> None:
+        if number == 0:
+            assert has_begun.wait(LIMIT_S)
+            raise ValueError(number)
+        has_begun.set()
+        time.sleep(0.5)  # still at work when the other one has failed
+        has_ended.set()
+
+    with pytest.raises(ValueError, match=r"^0$"):
+        at_once(work, range(2))
+    assert has_ended.is_set()
+
+
+def test_a_system_that_does_not_know_how_many_processors_it_has(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delattr(os, "sched_getaffinity")
+    monkeypatch.setattr(os, "cpu_count", lambda: None)
+    assert at_once(str, range(2)) == ["0", "1"]
 
 
 def test_a_program_that_cannot_start_ends_all(
@@ -159,6 +203,7 @@ def from_outside(tool: subprocess.Popen[str], _folder: Path) -> None:
 
 
 def from_a_thread(_tool: subprocess.Popen[str], folder: Path) -> None:
+    time.sleep(0.5)  # until the main thread has looked several times
     (folder / "stop").touch()
 
 
