@@ -1,21 +1,26 @@
 """Build folders that `build` refuses or uses, and two runs in one folder."""
 
+import contextlib
 import errno
 import fcntl
 import os
+import shlex
 import shutil
 import signal
 import subprocess
-import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
 import pytest
 
+from devflow4qt.build_choice import Build
 from devflow4qt.cmake import CACHE, read_cache
+from devflow4qt.found import Content, Found, check_retry
+from devflow4qt.output import ToolError
 from devflow4qt.programs import Program
 from devflow4qt.record import RECORD, Record, read_record
+from devflow4qt.suggest import Arguments
 from tests.processes import LIMIT_S, requests_heard, wait_until
 from tests.support import (
     BROKEN,
@@ -23,10 +28,14 @@ from tests.support import (
     STEP,
     Result,
     cmake_lines,
+    fake_qt,
+    lock,
+    paste,
     plain_cmake,
     snapshot,
     write_presets,
     write_project,
+    write_pyproject,
 )
 
 type Tool = Callable[..., Result]
@@ -248,11 +257,10 @@ def paste_suggested(
 ) -> subprocess.CompletedProcess[str]:
     """Run the command at the end of a message as the user who reads it does."""
     command = result.last.partition("build again: ")[2]
-    path = f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"
     return subprocess.run(
         ["sh", "-c", command],
         cwd=cwd,
-        env={**os.environ, "PATH": path, "XDG_DATA_HOME": str(programs_home)},
+        env={**os.environ, "XDG_DATA_HOME": str(programs_home)},
         capture_output=True,
         text=True,
         check=False,
@@ -263,11 +271,13 @@ def paste_suggested(
 MOVED_NAME: Final = "a démo's copy"
 
 
-def moved_message(folder: Path, made_at: Path, what_helps: str) -> str:
-    return (
-        "the project or its build folder was moved or copied: CMake refuses "
-        f"{folder}, which was configured as {made_at}; {what_helps}"
-    )
+def moved_message(
+    folder: Path, made_at: Path, what_helps: str, *, cache: bool = True
+) -> str:
+    was = f"{folder} was configured as {made_at}"
+    if cache:
+        was = f"CMake refuses {folder}, which was configured as {made_at}"
+    return f"the project or its build folder was moved or copied: {was}; {what_helps}"
 
 
 @pytest.mark.parametrize(
@@ -276,29 +286,31 @@ def moved_message(folder: Path, made_at: Path, what_helps: str) -> str:
         pytest.param(
             MOVED_NAME,
             [],
-            "rm -r build/dev && devflow4qt build",
+            "rm -rf build/dev && devflow4qt build",
             id="in the folder of the project",
         ),
         pytest.param(
             f"{MOVED_NAME}/sub",
             ["-DA=x y", "-j", "2"],
-            "rm -r {folder} && devflow4qt build '-DA=x y' --jobs 2",
+            "rm -rf {folder} && devflow4qt build '-DA=x y' --jobs 2",
             id="below the folder of the project",
         ),
         pytest.param(
             ".",
             ["--project", MOVED_NAME],
-            "rm -r {folder} && devflow4qt build --project {project}",
+            "rm -rf {folder} && devflow4qt build --project {project}",
             id="outside of the project",
         ),
     ],
 )
+@pytest.mark.parametrize("cache", [True, False], ids=["cache", "no cache"])
 @pytest.mark.scenario("build", "Project that was moved")
 def test_a_project_that_was_moved(
     where: str,
     options: list[str],
     command: str,
     *,
+    cache: bool,
     tool: Tool,
     programs_home: Path,
     tmp_path: Path,
@@ -307,6 +319,8 @@ def test_a_project_that_was_moved(
     assert tool("build", cwd=old).status == 0
     project = old.rename(tmp_path / MOVED_NAME)
     (project / "sub").mkdir()
+    if not cache:  # as CMake asks a user to do it
+        (project / "build/dev" / CACHE).unlink()
     before = snapshot(project)
     result = tool("build", *options, cwd=tmp_path / where)
     command = command.format(
@@ -319,13 +333,14 @@ def test_a_project_that_was_moved(
             project / "build/dev",
             old / "build/dev",
             f"remove it and build again: {command}",
+            cache=cache,
         ),
     )
     assert snapshot(project) == before
     pasted = paste_suggested(result, tmp_path / where, programs_home)
     assert (pasted.returncode, pasted.stderr.splitlines()[-1]) == (0, BUILT)
-    cache = read_cache(project / "build/dev")
-    assert cache["CMAKE_CACHEFILE_DIR"] == str(project / "build/dev")
+    values = read_cache(project / "build/dev")
+    assert values["CMAKE_CACHEFILE_DIR"] == str(project / "build/dev")
 
 
 def test_a_preset_folder_that_was_moved(
@@ -336,7 +351,7 @@ def test_a_preset_folder_that_was_moved(
     assert tool("build", "--preset", "mine", cwd=old).status == 0
     project = old.rename(tmp_path / "demo")
     result = tool("build", "--preset", "mine", cwd=project)
-    command = "rm -r build/own && devflow4qt build --preset mine"
+    command = "rm -rf build/own && devflow4qt build --preset mine"
     refused(
         result,
         moved_message(
@@ -360,7 +375,7 @@ def test_a_project_that_begins_with_a_dash(
     project = old.rename(tmp_path / "-moved")
     result = tool("build", "--project=-moved", cwd=tmp_path)
     assert result.last.endswith(
-        f": rm -r {project}/build/dev && devflow4qt build --project=-moved"
+        f": rm -rf {project}/build/dev && devflow4qt build --project=-moved"
     )
     pasted = paste_suggested(result, tmp_path, programs_home)
     assert (pasted.returncode, pasted.stderr.splitlines()[-1]) == (0, BUILT)
@@ -373,6 +388,38 @@ def test_a_build_folder_that_begins_with_a_dash(tool: Tool, tmp_path: Path) -> N
     result = tool("build", "--preset", "mine", cwd=project)
     assert (result.status, (project / "-out/built").exists()) == (0, True)
     assert result.last.startswith(f"devflow4qt: built {project}/-out ")
+
+
+@pytest.mark.parametrize("name", ["~/out", "~", "~root/out"])
+@pytest.mark.scenario("build", "Name of a folder with a tilde")
+def test_a_build_folder_that_begins_with_a_tilde(
+    name: str, tool: Tool, home: Path, tmp_path: Path
+) -> None:
+    """CMake would take it for the home folder, in `-B` and in `--build`."""
+    project = write_project(tmp_path / "demo", BROKEN)
+    write_presets(project, preset(f"${{sourceDir}}/{name}"))
+    folder = project / name
+    # The second run removes the cache with `--fresh`.
+    for body, status in ((BROKEN, 1), (STEP, 0)):
+        write_project(project, body)
+        assert tool("build", "--preset", "mine", cwd=project).status == status
+        assert read_cache(folder)["CMAKE_CACHEFILE_DIR"] == str(folder)
+    assert (folder / "built").exists()
+    assert list(home.iterdir()) == []
+    dry = tool("build", "--preset", "mine", "--dry-run", cwd=project)
+    configure, build = dry.out.splitlines()
+    assert f" --preset mine -B {shlex.quote(str(folder))} " in configure
+    assert f" --build {shlex.quote(str(folder))}" in build
+
+
+def test_a_name_with_a_tilde_further_down_stays_short(
+    tool: Tool, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", STEP)
+    write_presets(project, preset("${sourceDir}/out/~/-x"))
+    result = tool("build", "--preset", "mine", cwd=project)
+    assert result.last == "devflow4qt: built out/~/-x (no build type) without Qt 6"
+    assert (project / "out/~/-x/built").exists()
 
 
 def test_a_moved_folder_outside_of_the_project(tool: Tool, tmp_path: Path) -> None:
@@ -415,6 +462,59 @@ def test_a_moved_folder_around_other_builds(tool: Tool, tmp_path: Path) -> None:
     assert snapshot(project) == before
 
 
+def git(folder: Path, *command: str) -> None:
+    subprocess.run(["git", "-C", folder, *command], check=True)
+
+
+@pytest.mark.parametrize("known", ["a file", "build/install"])
+def test_a_moved_folder_with_what_is_no_build(
+    known: str, tool: Tool, tmp_path: Path
+) -> None:
+    old = write_project(tmp_path / "old", STEP)
+    write_presets(old, preset("${sourceDir}/build"))
+    assert tool("build", "--preset", "mine", cwd=old).status == 0
+    project = old.rename(tmp_path / "demo")
+    if known == "a file":
+        (project / "build/package.sh").touch()
+        git(project, "init", "--quiet")
+        git(project, "add", "--force", "build/package.sh")
+    else:
+        (project / known).mkdir()
+    before = snapshot(project)
+    result = tool("build", "--preset", "mine", cwd=project)
+    refused(
+        result,
+        moved_message(
+            project / "build",
+            old / "build",
+            "give the preset 'mine' another binaryDir",
+        ),
+    )
+    assert snapshot(project) == before
+
+
+@pytest.mark.parametrize("of", ["another project", "this project"])
+@pytest.mark.scenario("build", "Copied cache")
+def test_a_copied_cache(of: str, tool: Tool, tmp_path: Path) -> None:
+    """Somebody keeps it to look at it, beside files of the project."""
+    project = write_project(tmp_path / "demo", STEP, files={"docs/a.md": "mine\n"})
+    write_presets(project, preset("${sourceDir}/docs"))
+    source = project
+    if of == "another project":
+        source = write_project(tmp_path / "other", STEP)
+    assert tool("build", cwd=source).status == 0
+    docs = project / "docs"
+    shutil.copy(source / "build/dev" / CACHE, docs)
+    before = snapshot(project)
+    result = tool("build", "--preset", "mine", cwd=project)
+    another = "give the preset 'mine' another binaryDir"
+    message = f"{docs} is the build folder of another project, {source}; {another}"
+    if of == "this project":
+        message = moved_message(docs, source / "build/dev", another)
+    refused(result, message)
+    assert snapshot(project) == before
+
+
 def test_a_moved_build_of_the_tool_outside_of_the_project(
     tool: Tool, tmp_path: Path
 ) -> None:
@@ -432,6 +532,115 @@ def test_a_moved_build_of_the_tool_outside_of_the_project(
         ),
     )
     assert "rm -r" not in result.err
+
+
+# A retry needs `--fresh`, which CMake has since 3.24.
+
+
+@pytest.fixture
+def old_cmake(programs_home: Path, tmp_path: Path) -> dict[str, str]:
+    """The variables of a user who has CMake 3.22.6; what it would do is that of 4.4.5."""
+    installed = programs_home / "devflow4qt/programs"
+    data = tmp_path / "data/devflow4qt/programs"
+    data.mkdir(parents=True)
+    for program in installed.iterdir():
+        name = program.name.replace("cmake-4.4.5", "cmake-3.22.6")
+        (data / name).symlink_to(program)
+    return {"XDG_DATA_HOME": str(tmp_path / "data")}
+
+
+def project_with_old_cmake(folder: Path, body: str) -> Path:
+    project = write_project(folder, body)
+    write_pyproject(project, '"cmake==3.22.6"')
+    lock(project)
+    return project
+
+
+def no_fresh(place: str) -> str:
+    return (
+        f"devflow4qt: CMake 3.22.6, the version of uv.lock, cannot configure {place} "
+        "anew after a run that did not finish, because only CMake 3.24 or newer has the "
+        "option --fresh"
+    )
+
+
+@pytest.mark.parametrize("cache", [True, False], ids=["cache", "no cache"])
+def test_a_retry_with_a_cmake_without_fresh(
+    cache: bool, tool: Tool, old_cmake: dict[str, str], tmp_path: Path
+) -> None:
+    project = project_with_old_cmake(tmp_path / "demo", BROKEN)
+    first = tool("build", "-DX=1", "-DY=1", cwd=project, env=old_cmake)
+    assert first.status == 1
+    assert "/cmake-3.22.6/" in cmake_lines(first.err)[0]
+    if not cache:  # as after a run that was stopped at first
+        (project / "build/dev" / CACHE).unlink()
+    write_project(project, STEP)
+    before = snapshot(project)
+    line = "rm -rf build/dev && devflow4qt build -DX=1 -DY=2 --verbose"
+    for dry in ([], ["--dry-run"]):
+        options = ["build", "-DY=2", "--verbose", *dry]
+        result = tool(*options, cwd=project, env=old_cmake)
+        assert (result.status, result.last) == (
+            2,
+            f"{no_fresh('build/dev')}; remove it and build again: {line}",
+        )
+        assert cmake_lines(result.err + result.out) == []
+        assert snapshot(project) == before
+    paste([line], project, old_cmake)
+    values = read_cache(project / "build/dev")
+    assert (values["X"], values["Y"]) == ("1", "2")
+    # A folder that was accepted needs no `--fresh`.
+    assert tool("build", cwd=project, env=old_cmake).status == 0
+
+
+def test_a_retry_with_the_qt_of_the_run_before(
+    tool: Tool, old_cmake: dict[str, str], tmp_path: Path
+) -> None:
+    older, newer = (fake_qt(tmp_path / f"qt/{n}", n) for n in ("6.8.3", "6.10.1"))
+    project = project_with_old_cmake(tmp_path / "demo", BROKEN)
+    options = ["--qt-path", str(older), "-DX=1"]
+    assert tool("build", *options, cwd=project, env=old_cmake).status == 1
+    for given, qt in ([], older), (["--qt-path", str(newer)], newer):
+        result = tool("build", *given, cwd=project, env=old_cmake)
+        assert result.last.endswith(
+            f": rm -rf build/dev && devflow4qt build --qt-path {qt} -DX=1"
+        )
+
+
+@pytest.mark.parametrize(
+    ("version", "is_refused"),
+    [
+        ("3.23.5", True),
+        ("3.9", True),
+        ("3.24.0rc1", False),
+        ("4.0.1", False),
+        ("", False),  # a dry run cannot always know it
+    ],
+)
+def test_which_cmake_can_begin_anew(
+    version: str, is_refused: bool, tmp_path: Path
+) -> None:
+    chosen, arguments = Build(tmp_path, Path("build/dev")), Arguments("build")
+    record = Record(tmp_path, accepted=False)
+    cmake = Program("cmake", version, tmp_path / "cmake", "uv.lock")
+    for content in (Content.NEW, Content.TRIED, Content.PLAIN_FAILED):
+        refuses = is_refused and content is not Content.PLAIN_FAILED
+        found = Found(content, {}, record)
+        with pytest.raises(ToolError) if refuses else contextlib.nullcontext():
+            check_retry(arguments, chosen, found, cmake)
+
+
+def test_a_retry_without_fresh_in_a_folder_that_must_stay(
+    tool: Tool, old_cmake: dict[str, str], tmp_path: Path
+) -> None:
+    project = project_with_old_cmake(tmp_path / "demo", BROKEN)
+    write_presets(project, preset(tmp_path / "out"))
+    assert tool("build", "--preset", "mine", cwd=project, env=old_cmake).status == 1
+    result = tool("build", "--preset", "mine", cwd=project, env=old_cmake)
+    assert (result.status, result.last) == (
+        2,
+        f"{no_fresh(str(tmp_path / 'out'))}; give the preset 'mine' another binaryDir",
+    )
 
 
 @pytest.mark.parametrize(

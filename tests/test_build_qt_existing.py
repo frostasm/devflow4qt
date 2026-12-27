@@ -62,7 +62,7 @@ def anew(options: str, version: str = "6.10.1", folder: str = "build/dev") -> st
     """Return the end of a message with the commands that build with another Qt."""
     return (
         f"build anew with Qt {version}, which loses the variables set in the folder: "
-        f"rm -r {folder} && devflow4qt build{options and ' '}{options}"
+        f"rm -rf {folder} && devflow4qt build{options and ' '}{options}"
     )
 
 
@@ -465,6 +465,28 @@ def test_a_folder_around_other_builds(
         f"devflow4qt: built build (no build type) with Qt 6.8.3 in {old}",
     )
     assert snapshot(project / "build/dev") == before
+    refused(
+        tool("build", *options, str(new), cwd=project),
+        f"build has Qt 6.8.3 in {old}, but --qt-path names Qt 6.10.1 in {new}; "
+        f"{LEAVE_OUT}give the preset 'all' another binaryDir for Qt 6.10.1",
+    )
+
+
+@pytest.mark.parametrize("known", ["a file", "build/install"])
+@pytest.mark.scenario("build", "Files that are no build")
+def test_a_folder_with_what_is_no_build(
+    known: str, tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", CORE)
+    write_presets(project, {"name": "all", "binaryDir": "${sourceDir}/build"})
+    options = ["--preset", "all", "--qt-path"]
+    assert tool("build", *options, str(old), cwd=project).status == 0
+    if known == "a file":
+        (project / "build/package.sh").touch()
+        for command in (["init", "--quiet"], ["add", "build/package.sh"]):
+            subprocess.run(["git", *command], cwd=project, check=True)
+    else:
+        (project / known).mkdir()
     refused(
         tool("build", *options, str(new), cwd=project),
         f"build has Qt 6.8.3 in {old}, but --qt-path names Qt 6.10.1 in {new}; "
@@ -955,7 +977,7 @@ def test_the_qt_of_the_folder_after_a_failure(
 
 @pytest.mark.parametrize("cache", ["there", "gone"])
 @pytest.mark.parametrize("search", [CORE, EITHER], ids=["Qt6", "QT NAMES"])
-@pytest.mark.parametrize("who", ["nobody", "--qt-path"])
+@pytest.mark.parametrize("who", ["nobody", "--qt-path", "-DQt6_ROOT"])
 def test_a_project_that_asks_for_a_qt_that_is_not_there(
     *,
     who: str,
@@ -978,17 +1000,20 @@ def test_a_project_that_asks_for_a_qt_that_is_not_there(
     write_project(project, asks)
     wanted = "CMake has found no Qt 6.9 or newer for build/dev"
     options, status = [], 3
-    helps = "install Qt 6.9 or newer and name its folder with --qt-path"
-    if who == "--qt-path":
-        options, status = [f"--qt-path={old}"], 1
-        helps = "name one that it accepts, or none"
+    if who != "nobody":
+        options, status = [f"{who}={old}"], 1
         wanted = (
-            f"the project did not accept Qt 6.8.3 in {old} (named by --qt-path): "
-            f"{wanted}"
+            f"the project did not accept Qt 6.8.3 in {old} (named by {who}): {wanted}"
         )
     lost = "the -D of this run were not kept; "
-    for more, said in (([], ""), ([], ""), (["-DDEMO=ON"], lost)):
+    once = lost if who == "-DQt6_ROOT" else ""
+    for more, said in (([], once), ([], once), (["-DDEMO=ON"], lost)):
         result = tool("build", *options, *more, cwd=project)
+        helps = (
+            "install Qt 6.9 or newer and build anew with its folder in the place of "
+            "FOLDER, which loses the variables set in the folder: rm -rf build/dev && "
+            f"{' '.join(['devflow4qt build', *more])} --qt-path FOLDER"
+        )
         assert end(result) == (status, f"devflow4qt: {wanted}; {said}{helps}")
         assert file.read_bytes() == before if cache == "there" else not file.exists()
         assert record_of(project) == record

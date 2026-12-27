@@ -160,8 +160,7 @@ def installed_qts(home: Path) -> list[Qt]:
 
     A folder that cannot be read is skipped.
     """
-    arm = platform.machine() in ("aarch64", "arm64")
-    kit = "gcc_arm64" if arm else "gcc_64"
+    kit = _kit_of_this_computer()
     # Not `Qt/*/<kit>` at once: one version that nobody may pass would end the search.
     folders = sorted(version / kit for version in home.glob("Qt/*"))
     found = [qt for folder in folders if (qt := _qt_if_readable(folder))]
@@ -171,8 +170,11 @@ def installed_qts(home: Path) -> list[Qt]:
 def qts_in(folder: Path) -> list[Qt]:
     """Return the Qts below the folders in a folder, such as the kits of one version.
 
-    A folder that cannot be read is skipped.
+    When one of them is the kit for this computer, only this one. A folder that cannot be
+    read is skipped.
     """
+    if own := _qt_if_readable(folder / _kit_of_this_computer()):
+        return [own]
     return [qt for entry in sorted(folder.glob("*")) if (qt := _qt_if_readable(entry))]
 
 
@@ -344,6 +346,11 @@ def _is_of_qt(package: str, folder: Path) -> bool:
     version = _minor(_version_of(folder, package))
     beside = folder.parent / _PACKAGE
     return bool(version) and version == _minor(_version_of(beside, _PACKAGE))
+
+
+def _kit_of_this_computer() -> str:
+    """Return how the official installer calls the folder with the Qt for this computer."""
+    return "gcc_arm64" if platform.machine() in ("aarch64", "arm64") else "gcc_64"
 
 
 def _path_in(base: Path, value: str) -> Path:

@@ -44,6 +44,7 @@ from devflow4qt.foretell import (
 from devflow4qt.found import (
     Found,
     accept_folder,
+    check_retry,
     count_failed_runs,
     kept_folder,
     look_into,
@@ -70,6 +71,7 @@ from devflow4qt.qt_ways import (
     offer_qts,
 )
 from devflow4qt.sanitizers import report_lacking_checks
+from devflow4qt.suggest import Arguments
 
 SUMMARY: Final = "configure the project and build it"
 
@@ -122,7 +124,7 @@ class _Plan:
     """What a run knows and has decided before CMake configures.
 
     Attributes:
-        arguments: The options of the run.
+        arguments: What an offered command repeats of the run.
         chosen: What is built.
         found: What is in its folder.
         choice: What names a Qt.
@@ -130,7 +132,7 @@ class _Plan:
         command: The command that configures.
     """
 
-    arguments: argparse.Namespace
+    arguments: Arguments
     chosen: Build
     found: Found
     choice: Choice
@@ -183,6 +185,7 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
         ToolError: A setting is wrong, something is missing, or configuring or building
             has failed.
     """
+    given = Arguments.of(arguments)
     defines: list[str] = arguments.defines
     qt_path = arguments.qt_path and arguments.qt_path.absolute()
     choice = choice_of_options(qt_path, values_of(defines), project)
@@ -197,9 +200,10 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
     check_place(chosen.folder, project)
     with locked(chosen.folder, output) as lock:
         found, choice = count_failed_runs(
-            look_into(arguments, chosen), choice, defines, project
+            look_into(given, chosen), choice, defines, project
         )
-        kept = kept_qt(arguments, chosen, found, choice)
+        check_retry(given, chosen, found, programs[_CMAKE])
+        kept = kept_qt(given, chosen, found, choice)
         command, program = configure_command(
             cmake,
             ninja,
@@ -219,7 +223,7 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
             if first := first_configuration(program, chosen, found, defines):
                 raise _several(chosen, first, command)
         else:
-            plan = _Plan(arguments, chosen, found, choice, kept, command)
+            plan = _Plan(given, chosen, found, choice, kept, command)
             model = _configure(plan, output, lock)
             last = _accept(plan, model, output)
             program = configured_program(chosen.folder, model)

@@ -13,7 +13,7 @@ from typing import Final, cast
 import pytest
 
 from devflow4qt.cli import main
-from devflow4qt.output import Output
+from devflow4qt.output import COMMAND, Output
 from devflow4qt.programs import Program, find_programs
 from tests.support import Result
 
@@ -40,16 +40,31 @@ def folders_of_uv() -> dict[str, str]:
     }
 
 
+@pytest.fixture(scope="session")
+def tool_in_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A folder for PATH in which the user has the tool, as `uv tool install` links it."""
+    folder = tmp_path_factory.mktemp("tool_in_path")
+    (folder / COMMAND).symlink_to(Path(sys.executable).parent / COMMAND)
+    return folder
+
+
 @pytest.fixture
 def home(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folders_of_uv: dict[str, str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    folders_of_uv: dict[str, str],
+    tool_in_path: Path,
 ) -> Path:
-    """An empty HOME, without the variables of the caller that would change a result."""
+    """An empty HOME, without the variables of the caller that would change a result.
+
+    The tool is in PATH, so the lines that it offers begin with its name.
+    """
     folder = tmp_path / "home"
     folder.mkdir()
     for name in [name for name in os.environ if _OF_THE_TEST.fullmatch(name)]:
         monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(folder))
+    monkeypatch.setenv("PATH", f"{tool_in_path}{os.pathsep}{os.environ['PATH']}")
     for name, value in folders_of_uv.items():
         monkeypatch.setenv(name, value)
     return folder

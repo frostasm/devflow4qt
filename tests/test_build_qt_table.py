@@ -292,7 +292,7 @@ def check_message(run: Result, row: Row, setting: Setting) -> None:
                 paths.append(setting.qts["link"])
             assert any(str(path) in text for path in paths), f"{word}: {run.err}"
         elif word == "rm":
-            assert "rm -r " in run.last, run.err
+            assert "rm -rf " in run.last, run.err
         else:
             assert word in WORDS, word
             assert word in run.last, f"{word}: {run.err}"

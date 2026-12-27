@@ -174,9 +174,7 @@ def run_as_user(
     line: str, folder: Path, programs_home: Path, env: Mapping[str, str] = {}
 ) -> None:
     """Run a line that the tool suggests in a shell, as a user pastes it."""
-    scripts = Path(sys.executable).parent  # there is the command `devflow4qt`
-    path = f"{scripts}:{os.environ['PATH']}"
-    paste([line], folder, {"PATH": path, "XDG_DATA_HOME": str(programs_home), **env})
+    paste([line], folder, {"XDG_DATA_HOME": str(programs_home), **env})
 
 
 def write_pyproject(folder: Path, dev: str, more: str = "") -> None:

@@ -25,6 +25,8 @@ _BUILD_TYPES: Final = {
 # It names the generator in the environment and in the cache.
 GENERATOR: Final = "CMAKE_GENERATOR"
 NINJA_GENERATOR: Final = "Ninja"
+# With them a folder begins that CMake would take for an option or for a home folder.
+_MISREAD: Final = ("-", "~")
 # The variable of the environment with more folders where CMake looks for programs.
 _PROGRAM_FOLDERS: Final = "CMAKE_PROGRAM_PATH"
 
@@ -35,7 +37,8 @@ class Build:
 
     Attributes:
         project: The folder of the project.
-        place: The build folder as CMake gets it, from the folder of the project.
+        place: The build folder as CMake gets it, from the folder of the project;
+            absolute when it is outside of it, or when CMake would misread its name.
         build_type: The build type of a new folder; empty with a preset, which counts
             as it is.
         preset: The preset of the project; None for a build of the tool.
@@ -97,8 +100,7 @@ def choose_build(
         place = preset.folder
         if place.is_relative_to(project):
             relative = place.relative_to(project)
-            # CMake would take a name that begins with a dash for an option.
-            place = place if str(relative).startswith("-") else relative
+            place = place if str(relative).startswith(_MISREAD) else relative
         output.detail(f"preset {name!r} in {shown(place)} ({origin})")
         return Build(project, place, preset=preset, variables=variables)
     lines = (

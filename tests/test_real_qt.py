@@ -367,7 +367,7 @@ def test_the_qt_of_the_system(
     env = as_system(qts.old)
     result = tool("build", cwd=project, env=env)
     assert_built(result, project, qts.old)
-    command = f"rm -r build/dev && devflow4qt build --qt-path {kit}"
+    command = f"rm -rf build/dev && devflow4qt build --qt-path {kit}"
     assert notices(result.err) == [
         f"CMake has taken Qt {qts.old.version} in {qts.old.folder} for build/dev, "
         f"and ~/Qt also has Qt {qts.new.version} in {kit}; "

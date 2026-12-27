@@ -1,13 +1,14 @@
 """The ways from a run to a build with another Qt, which its messages offer."""
 
-import argparse
 from collections.abc import Mapping
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Final
 
 from devflow4qt.build_choice import Build
 from devflow4qt.defines import last_ones, values_of
+from devflow4qt.foretell import UNKNOWN_FOLDER
 from devflow4qt.found import Found
 from devflow4qt.missing import QtRequest
 from devflow4qt.output import Output, shown
@@ -18,19 +19,24 @@ from devflow4qt.qt_choice import (
     choice_with_preset,
     defines_without_qt,
 )
-from devflow4qt.suggest import remove_and, suggest, way_to_another_folder
+from devflow4qt.suggest import (
+    Arguments,
+    remove_and,
+    suggest,
+    way_to_another_folder,
+)
 
 # With NEW, `Qt6_ROOT` counts also below `cmake_minimum_required(VERSION 3.12)`.
 _POLICY: Final = "CMAKE_POLICY_DEFAULT_CMP0074"
 
 
 def kept_qt(
-    arguments: argparse.Namespace, chosen: Build, found: Found, choice: Choice
+    arguments: Arguments, chosen: Build, found: Found, choice: Choice
 ) -> KeptQt | None:
     """Return the Qt that the build folder keeps, after a look at what names others.
 
     Args:
-        arguments: The options of the run.
+        arguments: What an offered command repeats of the run.
         chosen: What is built.
         found: What is in its folder.
         choice: The names of a Qt in this run.
@@ -55,23 +61,22 @@ def kept_qt(
 
 
 def _way_to_build_with(
-    arguments: argparse.Namespace, chosen: Build, choice: Choice, qt: Qt
+    arguments: Arguments, chosen: Build, choice: Choice, qt: Qt
 ) -> str:
     """Return the way to a build with another Qt than that of the build folder.
 
     Args:
-        arguments: The options of the run.
+        arguments: What an offered command repeats of the run.
         chosen: What is built.
         choice: The names of a Qt in this run.
         qt: The other Qt.
     """
-    command = suggest(arguments)
     if not any(name.qt.is_same(qt) for name in choice.expected):
         if _is_named_by_preset(chosen):
             return f"name Qt {qt.version} in the preset {arguments.preset!r}"
         others = defines_without_qt(arguments.defines, chosen.project)
-        command = suggest(arguments, qt_path=qt.folder, defines=others)
-    if line := remove_and(chosen, command):
+        arguments = replace(arguments, qt_path=qt.folder, defines=others)
+    if line := remove_and(chosen, arguments):
         return (
             f"build anew with Qt {qt.version}, which loses the variables set in the "
             f"folder: {line}"
@@ -80,7 +85,7 @@ def _way_to_build_with(
 
 
 def for_an_old_project(
-    arguments: argparse.Namespace, chosen: Build, found: Found, choice: Choice
+    arguments: Arguments, chosen: Build, found: Found, choice: Choice
 ) -> str | None:
     """Return the command of a run by which an old project takes the named Qt too.
 
@@ -88,7 +93,7 @@ def for_an_old_project(
     another Qt.
 
     Args:
-        arguments: The options of the run.
+        arguments: What an offered command repeats of the run.
         chosen: What is built.
         found: What was in its folder.
         choice: What names a Qt, maybe since a failed run.
@@ -100,23 +105,25 @@ def for_an_old_project(
         return None
     defines = last_ones([*arguments.defines, f"{_POLICY}=NEW"])
     if _is_named_by_preset(chosen):
-        return suggest(arguments, defines=defines)
+        return suggest(replace(arguments, defines=defines))
     return suggest(
-        arguments,
-        qt_path=arguments.qt_path or choice.expected[0].qt.folder,
-        defines=defines_without_qt(defines, chosen.project),
+        replace(
+            arguments,
+            qt_path=arguments.qt_path or choice.expected[0].qt.folder,
+            defines=defines_without_qt(defines, chosen.project),
+        )
     )
 
 
 def name_other_qts(
-    arguments: argparse.Namespace, chosen: Build, found: Found, qt: Qt, output: Output
+    arguments: Arguments, chosen: Build, found: Found, qt: Qt, output: Output
 ) -> None:
     """Tell which other Qts are in `~/Qt`, after nobody has named the one that was taken.
 
     The notice has the command that builds with the newest of them.
 
     Args:
-        arguments: The options of the run.
+        arguments: What an offered command repeats of the run.
         chosen: What is built.
         found: What was in its folder.
         qt: The Qt that CMake has taken for it.
@@ -127,9 +134,9 @@ def name_other_qts(
         return
     newest = others[0]
     defines = found.defines_with(arguments.defines)
-    command = suggest(arguments, qt_path=newest.folder, defines=defines)
+    arguments = replace(arguments, qt_path=newest.folder, defines=defines)
     helps = "a new build folder gets one with --qt-path FOLDER"
-    if line := remove_and(chosen, command):
+    if line := remove_and(chosen, arguments):
         helps = f"to build with Qt {newest.version}: {line}"
         if found.plain_has_failed:
             helps = f"the variables of plain CMake get lost; {helps}"
@@ -140,7 +147,7 @@ def name_other_qts(
 
 
 def offer_qts(
-    arguments: argparse.Namespace,
+    arguments: Arguments,
     chosen: Build,
     found: Found,
     request: QtRequest,
@@ -150,35 +157,56 @@ def offer_qts(
     """Print the commands that build with the Qts of `~/Qt` that a search accepts.
 
     Args:
-        arguments: The options of the run.
+        arguments: What an offered command repeats of the run.
         chosen: What is built.
         found: What was in its folder.
         request: What the search accepts.
         output: Where the commands go.
 
     Returns:
-        What helps, for the last line; None when no command can help: there is no
-        such Qt, or the preset names another one.
+        What helps, for the last line; None when only a name of a Qt helps: there is no
+        such Qt for a folder without one, or the preset names another one.
     """
-    qts = [qt for qt in installed_qts(Path.home()) if request.accepts(qt)]
-    if not qts or _is_named_by_preset(chosen):
+    if _is_named_by_preset(chosen):
         return None
     # A name of -D beside --qt-path would be a second one.
     given = found.defines_with(arguments.defines)
     defines = defines_without_qt(given, chosen.project)
+    qts = [qt for qt in installed_qts(Path.home()) if request.accepts(qt)]
+    if not qts and found.qt:
+        without_qt = replace(arguments, qt_path=None, defines=defines)
+        return _way_to_a_new_qt(without_qt, chosen, request)
+    if not qts:
+        return None
     commands = []
     for qt in qts:
-        command = suggest(arguments, qt_path=qt.folder, defines=defines)
-        if found.qt:
-            line = remove_and(chosen, command)
-            if line is None:
-                folders = " or ".join(shown(qt.folder) for qt in qts)
-                return f"a new build folder gets one with --qt-path: {folders}"
-            command = line
+        with_qt = replace(arguments, qt_path=qt.folder, defines=defines)
+        command = remove_and(chosen, with_qt) if found.qt else suggest(with_qt)
+        if command is None:
+            folders = " or ".join(shown(qt.folder) for qt in qts)
+            return f"a new build folder gets one with --qt-path: {folders}"
         commands.append(command)
     for command in commands:
         output.command(command)
     return "build with a Qt of ~/Qt by one of the commands above, the newest first"
+
+
+def _way_to_a_new_qt(arguments: Arguments, chosen: Build, request: QtRequest) -> str:
+    """Return what helps for a folder that has a Qt, when no Qt in `~/Qt` fits.
+
+    Args:
+        arguments: What an offered command repeats of the run, without a Qt.
+        chosen: What is built.
+        request: What the search accepts.
+    """
+    if line := remove_and(chosen, arguments):
+        return (
+            f"install {request} and build anew with its folder in the place of "
+            f"{UNKNOWN_FOLDER}, which loses the variables set in the folder: "
+            f"{line} --qt-path {UNKNOWN_FOLDER}"
+        )
+    another = way_to_another_folder(chosen)
+    return f"install {request}, {another}, and name the Qt with --qt-path"
 
 
 def name_qts(cache: Mapping[str, str], place: str, output: Output) -> None:

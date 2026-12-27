@@ -3,6 +3,7 @@
 import errno
 import fcntl
 import os
+import shutil
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from enum import Enum, auto
@@ -11,6 +12,7 @@ from typing import Final, NoReturn
 
 from devflow4qt.cmake import CACHE, HOME_VARIABLE, read_cache
 from devflow4qt.output import Output, Status, ToolError, shown, unreadable
+from devflow4qt.process import Command, ask
 from devflow4qt.qt import real_path
 from devflow4qt.record import RECORD, Record, is_leftover, read_record
 
@@ -18,9 +20,19 @@ PLACE_VARIABLE: Final = "CMAKE_CACHEFILE_DIR"  # where the cache was configured
 BUILDS: Final = "build"  # the folder of a project for its build folders
 # The folders below build/ that the tool keeps for itself (docs/project-interface.md).
 _RESERVED: Final = ("check", "install", "pre-push")
+_CMAKE_FILES: Final = "CMakeFiles"
 # The folders of a build in which CMake makes builds of its own: those of FetchContent
 # and of try_compile.
-_OWN_BUILDS: Final = ("_deps", "CMakeFiles")
+_OWN_BUILDS: Final = ("_deps", _CMAKE_FILES)
+_REPOSITORY: Final = ".git"  # a folder, or a file in a worktree and a submodule
+# The variables by which git tells its hooks another repository than that of a folder.
+_OF_A_HOOK: Final = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+)
 # The errors of flock() that say that a file system has no locks.
 _NO_LOCKS: Final = (
     errno.ENOLCK,
@@ -36,7 +48,7 @@ class Owner(Enum):
 
     OURS = auto()
     UNUSED = auto()  # not there, empty, or build/ with only builds of this project
-    MOVED = auto()  # made at another place, so CMake refuses it
+    MOVED = auto()  # a build of this project that was made at another place
     OTHER_PROJECT = auto()
     NOBODY = auto()
 
@@ -81,7 +93,9 @@ def find_owner(
 
     Returns:
         The owner, with links resolved. The cache says it, and only without a cache
-        the record.
+        the record. What was made at another place is a build of this project when it
+        names this project, or when its place in the project that it names is the same;
+        any other one can be a cache that somebody has copied.
 
     Raises:
         ToolError: The folder, or one below `build/`, cannot be read.
@@ -93,10 +107,14 @@ def find_owner(
         except OSError as error:
             raise unreadable(error) from error
         return Owner.UNUSED if unused else Owner.NOBODY
-    made_at = cache.get(PLACE_VARIABLE)
+    is_ours = real_path(home) == real_path(project)
+    made_at = place_of(cache, record)
     if made_at and real_path(made_at) != real_path(folder):
-        return Owner.MOVED
-    return Owner.OURS if real_path(home) == real_path(project) else Owner.OTHER_PROJECT
+        # The old folders can be gone, so their links say nothing.
+        same_way = os.path.relpath(made_at, home) == os.path.relpath(folder, project)
+        if is_ours or same_way:
+            return Owner.MOVED
+    return Owner.OURS if is_ours else Owner.OTHER_PROJECT
 
 
 @contextmanager
@@ -148,14 +166,24 @@ def is_disposable(folder: Path, project: Path) -> bool:
         project: The folder of the project.
 
     Returns:
-        Whether the folder is inside of the project, with links resolved, and holds no
-        other build folder; False when not all of it can be looked through.
+        Whether the folder is inside of the project, with links resolved, looks like a
+        build, and holds nothing else: no other build folder, no folder that the tool
+        keeps for itself, no repository and no file that git knows; False in doubt, as
+        when not all of it can be looked through.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
     """
     place, root = real_path(folder), real_path(project)
     if place == root or not place.is_relative_to(root):
         return False
     try:
-        return not _holds_another_build(place)
+        return (
+            _looks_like_a_build(place)
+            and not _holds_a_reserved_folder(place, root)
+            and not _holds_a_build_or_a_repository(place)
+            and not _may_hold_files_of_git(place)
+        )
     except OSError:
         return False
 
@@ -213,6 +241,19 @@ def home_of(cache: Mapping[str, str], record: Record | None) -> Path | None:
     return record.project if record else None
 
 
+def place_of(cache: Mapping[str, str], record: Record | None) -> Path | None:
+    """Return where a build folder was made, when it says it itself.
+
+    Args:
+        cache: The values of the cache of the folder, as `read_cache` returns them.
+        record: The record of the folder; it counts only without a cache.
+    """
+    if cache:
+        place = cache.get(PLACE_VARIABLE)
+        return Path(place) if place else None
+    return record.folder if record else None
+
+
 def _is_unused(folder: Path, project: Path) -> bool:
     """Whether a folder that names no project can be used all the same."""
     if not folder.exists():
@@ -240,16 +281,43 @@ def _holds_only_ours(folder: Path, project: Path) -> bool:
     )
 
 
-def _holds_another_build(folder: Path) -> bool:
-    """Whether a folder below holds a build that is no part of the build in `folder`."""
-    for below, _, files in folder.walk(on_error=_raise):
-        if below == folder:
-            continue
-        if RECORD in files:
+def _looks_like_a_build(folder: Path) -> bool:
+    return (folder / RECORD).is_file() or (folder / _CMAKE_FILES).is_dir()
+
+
+def _holds_a_reserved_folder(folder: Path, project: Path) -> bool:
+    builds = real_path(project / BUILDS)
+    return builds.is_relative_to(folder) and any(
+        (builds / name).exists(follow_symlinks=False) for name in _RESERVED
+    )
+
+
+def _holds_a_build_or_a_repository(folder: Path) -> bool:
+    """Whether a folder holds what is no part of the build in it."""
+    for below, folders, files in folder.walk(on_error=_raise):
+        way = below.relative_to(folder).parts
+        is_own = bool(way) and way[0] in _OWN_BUILDS
+        if _REPOSITORY in (*folders, *files) and not is_own:
             return True
-        if CACHE in files and below.relative_to(folder).parts[0] not in _OWN_BUILDS:
+        if way and (RECORD in files or (CACHE in files and not is_own)):
             return True
     return False
+
+
+def _may_hold_files_of_git(folder: Path) -> bool:
+    """Whether git knows a file in a folder, or gives no answer.
+
+    Without git, or without a repository around the folder, there is nothing to ask.
+    """
+    around = ((above / _REPOSITORY).exists() for above in (folder, *folder.parents))
+    if not any(around) or shutil.which("git") is None:
+        return False
+    question = Command(("git", "ls-files"), folder, dict.fromkeys(_OF_A_HOOK))
+    try:
+        answer = ask(question)
+    except ToolError:
+        return True
+    return answer.returncode != 0 or bool(answer.stdout)
 
 
 def _raise(error: OSError) -> NoReturn:

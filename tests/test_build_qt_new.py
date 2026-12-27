@@ -264,6 +264,22 @@ def test_a_folder_without_a_qt(tool: Tool, home: Path, tmp_path: Path) -> None:
     assert not (project / "build").exists()
 
 
+def test_a_folder_with_kits_for_several_systems(
+    tool: Tool, home: Path, tmp_path: Path
+) -> None:
+    """Only that of this computer can build here; without it nobody knows which one."""
+    project = write_project(tmp_path / "demo", CORE)
+    folder = home / "Qt/6.8.3"
+    names = ("android_arm64_v8a", KIT, "wasm_singlethread")
+    kits = [fake_qt(folder / name, "6.8.3") for name in names]
+    beginning = f"devflow4qt: --qt-path {folder} leads to no Qt 6; name one with"
+    result = tool("build", "--qt-path", str(folder), cwd=project)
+    assert end(result) == (2, f"{beginning} --qt-path: {kits[1]}")
+    kits[1].rename(tmp_path / "away")
+    result = tool("build", "--qt-path", str(folder), cwd=project)
+    assert end(result) == (2, f"{beginning} --qt-path: {kits[0]} or {kits[2]}")
+
+
 def test_a_folder_that_is_not_there(tool: Tool, home: Path, tmp_path: Path) -> None:
     project = write_project(tmp_path / "demo", CORE)
     data = tmp_path / "data"
@@ -1042,7 +1058,7 @@ def test_the_qt_of_the_system(
     result = tool("build", "-DDEMO=a b", cwd=here, env=env)
     assert end(result) == built(system, "6.4.2")
     folder = f"'{project}/build/dev'" if below else "build/dev"
-    command = f"rm -r {folder} && devflow4qt build --qt-path {kit} '-DDEMO=a b'"
+    command = f"rm -rf {folder} && devflow4qt build --qt-path {kit} '-DDEMO=a b'"
     said = [f"project: {project}"] if below else []
     assert notices(result.err) == [
         *said,
@@ -1075,7 +1091,7 @@ def test_several_qts_in_the_home_folder(
     assert notices(result.err) == [
         f"CMake has taken Qt 6.8.3 in {link} for build/dev, and ~/Qt also has "
         f"Qt 6.10.1 in {kits[0]}, Qt 6.4.2 in {kits[2]}; to build with Qt 6.10.1: "
-        f"rm -r build/dev && devflow4qt build --qt-path {kits[0]} -DDEMO=ON"
+        f"rm -rf build/dev && devflow4qt build --qt-path {kits[0]} -DDEMO=ON"
     ]
 
 
@@ -1165,5 +1181,5 @@ def test_the_notice_after_plain_cmake_has_failed(
     (notice,) = notices(result.err)
     assert notice.endswith(
         f"; the variables of plain CMake get lost; to build with Qt 6.8.3: "
-        f"rm -r build/dev && devflow4qt build --qt-path {kit}"
+        f"rm -rf build/dev && devflow4qt build --qt-path {kit}"
     )

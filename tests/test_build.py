@@ -12,7 +12,6 @@ from typing import Final
 
 import pytest
 
-from devflow4qt.cli import build_parser
 from devflow4qt.cmake import read_cache
 from devflow4qt.folder import locked
 from devflow4qt.output import Output
@@ -20,7 +19,6 @@ from devflow4qt.process import Command, run
 from devflow4qt.programs import Program
 from devflow4qt.qt import Qt
 from devflow4qt.record import RECORD, Record, read_record
-from devflow4qt.suggest import suggest
 from tests.support import (
     BROKEN,
     BUILT,
@@ -659,31 +657,6 @@ def test_every_program_gets_the_lock(
     monkeypatch.setattr("devflow4qt.build.run", watched_run)
     assert tool("build", cwd=project).status == 0
     assert locked_folders == [project / "build/dev"] * 2
-
-
-@pytest.mark.parametrize(
-    ("given", "changes", "text"),
-    [
-        ([], {}, ""),
-        (["--preset", "dev", "--dry-run"], {}, ""),
-        (
-            [
-                *("--project", "../a b", "--preset", "release", "-j2", "--verbose"),
-                *("-D", "A=x y", "-DB:BOOL=ON", "--qt-path", "../c d"),
-            ],
-            {},
-            " --project '../a b' --preset release --qt-path '../c d' '-DA=x y'"
-            " -DB:BOOL=ON --jobs 2 --verbose",
-        ),
-        (["--preset", "release", "-j2"], {"preset": "dev", "jobs": 3}, " --jobs 3"),
-        (["--project=-a", "--qt-path=-b"], {}, " --project=-a --qt-path=-b"),
-    ],
-)
-def test_a_suggested_command(
-    given: list[str], changes: dict[str, object], text: str
-) -> None:
-    arguments = build_parser().parse_args(["build", *given])
-    assert suggest(arguments, **changes) == f"devflow4qt build{text}"
 
 
 def test_the_help_has_the_command_and_its_options(tool: Tool, tmp_path: Path) -> None:

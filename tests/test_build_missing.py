@@ -83,7 +83,7 @@ def not_accepted(qt: Path, by: str, wanted: str = "Qt 6") -> str:
 
 def offered(result: Result) -> list[str]:
     """Return the lines of an output that a user can paste as they are."""
-    starts = ("devflow4qt build", "rm -r ")
+    starts = ("devflow4qt build", "rm -rf ")
     return [line for line in result.err.splitlines() if line.startswith(starts)]
 
 
@@ -709,10 +709,54 @@ def test_a_folder_that_has_a_qt(
     result = build_then_ask_for_more(tool, project, system)
     wanted = "Qt 6.9 or newer"
     assert end(result) == (3, no_qt(OFFERED, wanted))
-    line = f"rm -r build/dev && {command(newer)}"
+    line = f"rm -rf build/dev && {command(newer)}"
     assert offered(result) == [line]
     run_as_user(line, project, programs_home)
     assert read_cache(project / "build/dev")["Qt6_DIR"] == str(newer / "lib/cmake/Qt6")
+
+
+@pytest.mark.scenario("build", "No Qt anywhere")
+def test_a_folder_that_has_a_qt_and_no_other_anywhere(
+    tool: Tool, programs_home: Path, system: Path, tmp_path: Path
+) -> None:
+    """Its Qt would be refused beside the new one, so the folder has to go."""
+    project = tmp_path / "demo"
+    result = build_then_ask_for_more(tool, project, system)
+    line = "rm -rf build/dev && devflow4qt build --qt-path FOLDER"
+    helps = (
+        "install Qt 6.9 or newer and build anew with its folder in the place of "
+        f"FOLDER, which loses the variables set in the folder: {line}"
+    )
+    assert end(result) == (3, no_qt(helps, "Qt 6.9 or newer"))
+    installed = fake_qt(tmp_path / "a new Qt", "6.10.1")
+    line = line.replace("FOLDER", f"'{installed}'")
+    run_as_user(line, project, programs_home)
+    qt = read_cache(project / "build/dev")["Qt6_DIR"]
+    assert qt == str(installed / "lib/cmake/Qt6")
+
+
+@pytest.mark.parametrize(
+    ("preset", "way"),
+    [
+        (True, "give the preset 'dev' another binaryDir"),
+        (False, "move that folder away"),
+    ],
+)
+def test_a_folder_that_has_a_qt_and_must_not_be_removed(
+    preset: bool, way: str, tool: Tool, system: Path, tmp_path: Path
+) -> None:
+    project, out = tmp_path / "demo", tmp_path / "out"
+    folder = str(out)
+    if preset:
+        write_presets(project, {"name": "dev", "binaryDir": folder})
+    else:
+        folder = "build/dev"
+        out.mkdir()
+        (project / "build").mkdir(parents=True)
+        (project / folder).symlink_to(out)
+    result = build_then_ask_for_more(tool, project, system)
+    helps = f"install Qt 6.9 or newer, {way}, and name the Qt with --qt-path"
+    assert end(result) == (3, no_qt(helps, "Qt 6.9 or newer", folder))
 
 
 def test_a_folder_of_plain_cmake_that_has_a_qt(
@@ -729,7 +773,7 @@ def test_a_folder_of_plain_cmake_that_has_a_qt(
     write_project(project, NEWER)
     result = tool("build", cwd=project)
     assert result.status == 3
-    assert offered(result) == [f"rm -r build/dev && {command(newer)}"]
+    assert offered(result) == [f"rm -rf build/dev && {command(newer)}"]
 
 
 def test_a_folder_with_a_qt_that_must_not_be_removed(
@@ -770,7 +814,7 @@ def test_a_named_qt_for_a_folder_that_has_it(
     result = tool("build", "--qt-path", str(old), cwd=project)
     last = not_accepted(old, "--qt-path", "Qt 6.9 or newer")
     assert end(result) == (1, f"{last}; {OFFERED}")
-    assert offered(result) == [f"rm -r build/dev && {command(newer)}"]
+    assert offered(result) == [f"rm -rf build/dev && {command(newer)}"]
     assert (project / "build/dev/built").exists()
     record = read_record(project / "build/dev")
     assert record

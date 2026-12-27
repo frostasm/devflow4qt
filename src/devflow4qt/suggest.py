@@ -1,62 +1,108 @@
 """The commands of the tool that a message offers, for the shell of the user."""
 
 import argparse
+import os
+import re
 import shlex
+import shutil
+import sys
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
+from typing import Final, Self
 
 from devflow4qt.build_choice import DEFAULT_BUILD, Build
-from devflow4qt.defines import define_options
-from devflow4qt.folder import is_disposable
+from devflow4qt.cmake import read_cache
+from devflow4qt.defines import define_options, values_of
+from devflow4qt.folder import PLACE_VARIABLE, is_disposable
 from devflow4qt.output import COMMAND
+from devflow4qt.qt import real_path
+
+_TOOLCHAIN: Final = "CMAKE_TOOLCHAIN_FILE"
+# An environment that uv removes after the run, as with `uv run --with` or `--isolated`.
+_TEMPORARY: Final = re.compile(r"/builds-v\d+/\.tmp")
 
 
-def suggest(arguments: argparse.Namespace, **changes: object) -> str:
-    """Return the command line of a run for a message, with some options changed.
+@dataclass(frozen=True)
+class Arguments:
+    """What an offered command repeats of the run; one for every command of the tool.
+
+    `--dry-run` is left out: whoever pastes a line wants the build.
+
+    Attributes:
+        command: The command, such as `build`.
+        project: `--project` as the user has written it; None without it.
+        preset: `--preset`.
+        qt_path: `--qt-path` as the user has written it; None without it.
+        defines: The `-D`, each as NAME=VALUE.
+        jobs: `--jobs`; None without it.
+        verbose: Whether there is `--verbose`.
+    """
+
+    command: str
+    project: Path | None = None
+    preset: str = DEFAULT_BUILD
+    qt_path: Path | None = None
+    defines: Sequence[str] = ()
+    jobs: int | None = None
+    verbose: bool = False
+
+    @classmethod
+    def of(cls, options: argparse.Namespace) -> Self:
+        """Return those of a run; an option that its command does not have is not given."""
+        there = vars(options)
+        names = (field.name for field in fields(cls))
+        return cls(**{name: there[name] for name in names if name in there})
+
+
+def suggest(arguments: Arguments) -> str:
+    """Return the command line of a run for a message.
 
     Paths stay as the user has written them, so the line fits the folder where the user
-    is. `--dry-run` is left out: whoever pastes the line wants the build.
-
-    Args:
-        arguments: The options of the run.
-        changes: New values of options by their names in `arguments`.
+    is.
     """
-    options = argparse.Namespace(**{**vars(arguments), **changes})
-    words = [COMMAND, options.command]
-    if options.project is not None:
-        words += _option("--project", str(options.project))
-    if options.preset != DEFAULT_BUILD:
-        words += _option("--preset", options.preset)
-    if options.qt_path is not None:
-        words += _option("--qt-path", str(options.qt_path))
-    words += define_options(options.defines)
-    if options.jobs is not None:
-        words += ["--jobs", str(options.jobs)]
-    if options.verbose:
+    # When nothing starts the tool again, its name still tells what to run.
+    words = [*(_start() or [COMMAND]), arguments.command]
+    if arguments.project is not None:
+        words += _option("--project", str(arguments.project))
+    if arguments.preset != DEFAULT_BUILD:
+        words += _option("--preset", arguments.preset)
+    if arguments.qt_path is not None:
+        words += _option("--qt-path", str(arguments.qt_path))
+    words += define_options(arguments.defines)
+    if arguments.jobs is not None:
+        words += ["--jobs", str(arguments.jobs)]
+    if arguments.verbose:
         words.append("--verbose")
     return shlex.join(words)
 
 
-def _option(name: str, value: str) -> list[str]:
-    """Return an option; as one word when its value looks like an option itself."""
-    return [f"{name}={value}"] if value.startswith("-") else [name, value]
+def remove_and(chosen: Build, arguments: Arguments) -> str | None:
+    """Return the line that removes a build folder and then runs the tool.
 
-
-def remove_and(chosen: Build, command: str) -> str | None:
-    """Return the line that removes a build folder and then runs a command.
+    When the user is in this folder, the line first changes into that of the project.
 
     Args:
         chosen: What is built, and in which folder.
-        command: What follows, for the folder where the user is.
+        arguments: Those of the run that follows, for the folder where the user is.
 
     Returns:
-        The line; None when the tool may not show one that removes this folder.
+        The line; None when the tool may not show one that removes this folder, or when
+        the run that follows needs what is in it or cannot start.
     """
-    folder, project = chosen.folder, chosen.project
+    here, folder, project = Path.cwd(), chosen.folder, chosen.project
+    change, name = "", folder
+    if here.is_relative_to(real_path(folder)):
+        change = f"cd {shlex.quote(str(project))} && "
+        arguments = _from_the_project(arguments, project)
+    elif here.samefile(project):
+        name = chosen.place
+    if _start() is None or _needs(chosen, arguments):
+        return None
     if not is_disposable(folder, project):
         return None
-    if Path.cwd().samefile(project):
-        folder = chosen.place
-    return f"rm -r {shlex.quote(str(folder))} && {command}"
+    # Without -f, `rm` asks for what nobody may write, as the objects of git.
+    return f"{change}rm -rf {shlex.quote(str(name))} && {suggest(arguments)}"
 
 
 def way_to_another_folder(chosen: Build) -> str:
@@ -64,3 +110,77 @@ def way_to_another_folder(chosen: Build) -> str:
     if chosen.preset:
         return f"give the preset {chosen.preset.name!r} another binaryDir"
     return "move that folder away"
+
+
+def _start() -> list[str] | None:
+    """Return the words with which the shell of the user starts this same tool.
+
+    None when they cannot be known, because the environment of the tool is gone then.
+    """
+    own = real_path(Path(sys.executable).parent)
+    folders = os.environ.get("PATH", "").split(os.pathsep)
+    # A relative one leads elsewhere when the line changes the folder.
+    folders = [folder for folder in folders if Path(folder).is_absolute()]
+    if "UV" in os.environ:
+        # `uv run` and `uvx` put our folder there, but only for us.
+        folders = [folder for folder in folders if real_path(folder) != own]
+    found = shutil.which(COMMAND, path=os.pathsep.join(folders))
+    if found and real_path(found).parent == own:
+        return [COMMAND]
+    if _TEMPORARY.search(sys.executable):
+        return None
+    # Without -P a file of the project, such as json.py, would hide a module of Python.
+    return [sys.executable, "-P", "-m", COMMAND]
+
+
+def _option(name: str, value: str) -> list[str]:
+    """Return an option; as one word when its value looks like an option itself."""
+    return [f"{name}={value}"] if value.startswith("-") else [name, value]
+
+
+def _from_the_project(arguments: Arguments, project: Path) -> Arguments:
+    """Return the arguments for a user who changes into the folder of the project."""
+    qt_path = arguments.qt_path
+    return replace(
+        arguments,
+        project=arguments.project and project,
+        qt_path=qt_path and _absolute(qt_path),
+    )
+
+
+def _absolute(path: Path) -> Path:
+    """Return a path from the root, without the current folder in it that `..` leaves."""
+    folder, parts = Path.cwd(), list(path.parts)
+    while parts[:1] == [".."]:
+        folder = folder.parent
+        del parts[0]
+    return folder.joinpath(*parts)
+
+
+def _needs(chosen: Build, arguments: Arguments) -> bool:
+    """Whether a run needs what is in the build folder, or gets there through it."""
+    place = real_path(chosen.folder)
+    return any(
+        real_path(folder).is_relative_to(place)
+        for path in _paths(chosen, arguments)
+        # Unlike `Path.exists()`, this does not raise for a value that is no path.
+        if os.path.exists(path)  # noqa: PTH110
+        for folder in (path, *path.parents)
+    )
+
+
+def _paths(chosen: Build, arguments: Arguments) -> Iterator[Path]:
+    """Yield what can be a path of a run: its Python, its options and its variables."""
+    yield Path(sys.executable)
+    for path in (arguments.project, arguments.qt_path):
+        if path is not None:
+            yield Path.cwd() / path
+    for value in values_of(arguments.defines).values():
+        yield from (chosen.project / item for item in value.split(";"))
+    # A preset can name this file too, and Conan writes it into the build folder.
+    cache = read_cache(chosen.folder)
+    if toolchain := cache.get(_TOOLCHAIN):
+        yield Path(toolchain)
+        # The cache names the place of before when the folder was moved.
+        below = toolchain.removeprefix(cache.get(PLACE_VARIABLE, ""))
+        yield Path(f"{chosen.folder}{below}")

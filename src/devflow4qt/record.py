@@ -5,7 +5,7 @@ import re
 import secrets
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
@@ -21,6 +21,7 @@ _LEFTOVER: Final = re.compile(rf"{re.escape(RECORD)}\.[0-9a-f]{{{2 * _SUFFIX_BYT
 
 # The names and words of the lines of a record.
 _PROJECT: Final = "project"
+_FOLDER: Final = "folder"
 _STATE: Final = "state"
 _QT: Final = "qt"
 _QT_VERSION: Final = "qt-version"
@@ -49,6 +50,9 @@ class Record:
         defines: The `-D` of the failed runs.
         cache_time: `st_mtime_ns` of the `CMakeCache.txt` that a failed run of the tool
             has left; 0 when unknown.
+        folder: The build folder where the record was written, as that run has named it;
+            None when unknown. `write_record` knows it, so a new record has none, and two
+            with the same content are equal.
     """
 
     project: Path
@@ -57,6 +61,7 @@ class Record:
     qt_path: str = ""
     defines: tuple[str, ...] = ()
     cache_time: int = 0
+    folder: Path | None = field(default=None, compare=False)
 
 
 def read_record(folder: Path) -> Record | None:
@@ -93,6 +98,7 @@ def read_record(folder: Path) -> Record | None:
         return None
     qt = values.get(_QT, _NO_QT)
     time = values.get(_CACHE_TIME, "")
+    place = values.get(_FOLDER)
     return Record(
         project=Path(project),
         accepted=state == _ACCEPTED,
@@ -100,6 +106,7 @@ def read_record(folder: Path) -> Record | None:
         qt_path=values.get(_QT_PATH, ""),
         defines=tuple(defines),
         cache_time=int(time) if time.isdecimal() else 0,
+        folder=Path(place) if place else None,
     )
 
 
@@ -108,13 +115,18 @@ def write_record(folder: Path, record: Record) -> None:
 
     Args:
         folder: The build folder, which has to be there.
-        record: What to write; the folder of its Qt is written with links resolved.
+        record: What to write besides this folder; the folder of its Qt is written with
+            links resolved.
 
     Raises:
         ToolError: The record cannot be written; the old one stays.
     """
     state = _ACCEPTED if record.accepted else _TRIED
-    lines = [(_PROJECT, str(record.project)), (_STATE, state)]
+    lines = [
+        (_PROJECT, str(record.project)),
+        (_FOLDER, str(folder)),
+        (_STATE, state),
+    ]
     if record.accepted:
         lines += _qt_lines(record.qt)
     if record.qt_path:

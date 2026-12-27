@@ -277,4 +277,4 @@ A build of the tool gets a notice when its build type is another one. `asan` als
 - In a project without any target CMake warns that this variable was not used, although the user never set it.
 - A project that looks for Qt 6 only if it is there, with a module that is missing, goes on without Qt 6. CMake has read `Qt6Config.cmake` all the same, and neither its files nor its log show the difference (tried), so the last line names this Qt.
 - When a wrong Qt was refused after CMake had generated the build, its rules stay until the next configuring. Plain `cmake --build` configures first, because the cache is newer; a project with `CMAKE_SUPPRESS_REGENERATION` switches that off.
-- A retry needs `--fresh`, which CMake has since 3.24. With an older one that a project names, a run after a failed one ends with 1 before CMake is started, with the command that removes the folder.
+- A retry needs `--fresh`, which CMake has since 3.24. With an older one that a project names, a run after a failed one ends with 2 before CMake is started, with the command that removes the folder.

@@ -87,10 +87,30 @@ def a_cache_without_a_project(folder: str) -> Step:
     return step
 
 
-def a_record(folder: str, project: str) -> Step:
+def a_record(folder: str, project: str, made: str = "") -> Step:
+    """Return the step that writes the record of a project into `folder`.
+
+    `made` is the build folder that the record names, else `folder`.
+    """
+
     def step(root: Path) -> None:
-        (root / folder).mkdir(parents=True, exist_ok=True)
-        write_record(root / folder, Record(root / project, accepted=False))
+        for name in (folder, made or folder):
+            (root / name).mkdir(parents=True, exist_ok=True)
+        place = root / (made or folder)
+        write_record(place, Record(root / project, accepted=False))
+        if made:
+            (place / RECORD).rename(root / folder / RECORD)
+
+    return step
+
+
+def a_known_file(name: str, repository: str = "project") -> Step:
+    """Return the step that writes a file and tells git about it, but commits nothing."""
+
+    def step(root: Path) -> None:
+        a_file(name)(root)
+        for command in (("init", "--quiet"), ("add", "--force", root / name)):
+            subprocess.run(["git", "-C", root / repository, *command], check=True)
 
     return step
 
@@ -164,7 +184,9 @@ PROJECT = Path("/home/user/a project")
 )
 def test_a_record_is_read_as_it_was_written(record: Record, tmp_path: Path) -> None:
     write_record(tmp_path, record)
-    assert read_record(tmp_path) == record
+    found = read_record(tmp_path)
+    assert found == record
+    assert found.folder == tmp_path
     assert names(tmp_path) == [RECORD]
 
 
@@ -172,6 +194,7 @@ def test_the_lines_of_a_record(tmp_path: Path) -> None:
     write_record(tmp_path, Record(PROJECT, accepted=True, qt=QT, qt_path="qt"))
     assert (tmp_path / RECORD).read_text(encoding="utf-8") == (
         "project: /home/user/a project\n"
+        f"folder: {tmp_path}\n"
         "state: accepted\n"
         "qt: /opt/qt/lib/cmake/Qt6\n"
         "qt-version: 6.8.3\n"
@@ -185,11 +208,31 @@ def test_a_record_of_a_failed_run_names_no_qt(tmp_path: Path) -> None:
     )
     assert (tmp_path / RECORD).read_text(encoding="utf-8") == (
         "project: /home/user/a project\n"
+        f"folder: {tmp_path}\n"
         "state: tried\n"
         "define: A=1\n"
         "define: B=2\n"
         "cache-time: 7\n"
     )
+
+
+def test_the_folder_in_a_record_is_as_the_run_has_named_it(tmp_path: Path) -> None:
+    folder = tmp_path / "a\nb"
+    folder.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(folder)
+    for name in (folder, link):
+        write_record(name, Record(PROJECT, accepted=False))
+        record = read_record(folder)
+        assert record is not None
+        assert record.folder == name
+
+
+def test_a_record_without_its_folder(tmp_path: Path) -> None:
+    (tmp_path / RECORD).write_text("project: /p\nstate: tried\n", encoding="utf-8")
+    record = read_record(tmp_path)
+    assert record is not None
+    assert record.folder is None
 
 
 def test_a_record_has_the_qt_with_links_resolved(tmp_path: Path) -> None:
@@ -538,13 +581,98 @@ OTHER_HOME = a_cache("build/dev", "other")
             "project/build/dev",
             [a_cache("project/build/dev", "old", "old/build/dev")],
             Owner.MOVED,
-            id="cache of another place",
+            id="moved with its project",
+        ),
+        pytest.param(
+            "new/out",
+            [a_cache("new/out", "old/demo", "old/out")],
+            Owner.OTHER_PROJECT,
+            id="a cache beside another project",
+        ),
+        pytest.param(
+            "out",
+            [a_cache("out", "old/project", "old/out")],
+            Owner.MOVED,
+            id="moved with its project, beside which it is",
+        ),
+        pytest.param(
+            "project/docs",
+            [a_cache("project/docs", "other", "other/out")],
+            Owner.OTHER_PROJECT,
+            id="copy of a cache of another project",
+        ),
+        pytest.param(
+            "project/docs",
+            [a_cache("project/docs", "other", "docs")],
+            Owner.OTHER_PROJECT,
+            id="copy of a cache from beside another project",
         ),
         pytest.param(
             "project/build/copy",
             [a_cache("project/build/copy", "project", "project/build/dev")],
             Owner.MOVED,
             id="copy of a build of this project",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [a_record("project/build/dev", "old", "old/build/dev")],
+            Owner.MOVED,
+            id="only its record, moved with its project",
+        ),
+        pytest.param(
+            "project/build/copy",
+            [a_record("project/build/copy", "project", "project/build/dev")],
+            Owner.MOVED,
+            id="only our record, copied",
+        ),
+        pytest.param(
+            "project/out",
+            [a_record("project/out", "old", "old/build/dev")],
+            Owner.OTHER_PROJECT,
+            id="only the record of another place in another project",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_folder("project/build/dev"),
+                a_link("way", "project/build/dev"),
+                a_record("project/build/dev", "project"),
+                lambda root: write_record(
+                    root / "way", Record(root / "project", accepted=False)
+                ),
+            ],
+            Owner.OURS,
+            id="only our record, which names the folder through a link",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_record("project/build/dev", "old", "old/build/dev"),
+                a_cache("project/build/dev", "project"),
+            ],
+            Owner.OURS,
+            id="moved, and configured anew by plain CMake",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_record("project/build/dev", "old", "old/build/dev"),
+                lambda root: (root / "project/build/dev" / CACHE).write_text(
+                    f"CMAKE_HOME_DIRECTORY:INTERNAL={root / 'project'}\n",
+                    encoding="utf-8",
+                ),
+            ],
+            Owner.OURS,
+            id="a cache that does not name its place, and a record of another one",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_record("project/build/dev", "old", "old/build/dev"),
+                a_cache("project/build/dev", "other"),
+            ],
+            Owner.OTHER_PROJECT,
+            id="a cache of this place answers before the record of another one",
         ),
         pytest.param(
             "project/build/dev",
@@ -569,6 +697,17 @@ OTHER_HOME = a_cache("build/dev", "other")
             [a_record("outside", "other")],
             Owner.OTHER_PROJECT,
             id="record of another project",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_folder("project/build/dev"),
+                lambda root: (root / "project/build/dev" / RECORD).write_text(
+                    "project: /old\nstate: tried\n", encoding="utf-8"
+                ),
+            ],
+            Owner.OTHER_PROJECT,
+            id="record of another project that does not say where it was made",
         ),
         pytest.param(
             "project/build/dev",
@@ -1106,29 +1245,59 @@ def test_a_message_stays_one_line(tmp_path: Path) -> None:
 SUB_BUILD = "_deps/a-subbuild"
 
 
+def a_build(folder: str, project: str = "project") -> Step:
+    """Return the step that makes what CMake leaves in a build folder."""
+
+    def step(root: Path) -> None:
+        a_cache(folder, project)(root)
+        a_file(f"{folder}/{GENERATED}")(root)
+
+    return step
+
+
 @pytest.mark.parametrize(
     ("folder", "steps", "disposable"),
     [
         pytest.param(
             "project/build/dev",
-            [a_folder("project/build/dev")],
-            True,
-            id="an empty folder",
-        ),
-        pytest.param(
-            "project/build/dev",
-            [
-                a_cache("project/build/dev", "project"),
-                a_record("project/build/dev", "project"),
-                a_file("project/build/dev/CMakeFiles/a.txt"),
-            ],
+            [a_build("project/build/dev"), a_record("project/build/dev", "project")],
             True,
             id="a build",
         ),
         pytest.param(
             "project/build/dev",
+            [a_build("project/build/dev")],
+            True,
+            id="a build of plain CMake",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [a_record("project/build/dev", "project")],
+            True,
+            id="only a record",
+        ),
+        pytest.param(
+            "project/docs",
+            [a_cache("project/docs", "project", "project/build/dev")],
+            False,
+            id="no build, but a copied cache",
+        ),
+        pytest.param(
+            "project/docs",
+            [a_file("project/docs/CMakeFiles"), a_folder(f"project/docs/{RECORD}")],
+            False,
+            id="no build, but names that look like one",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [a_folder("project/build/dev")],
+            False,
+            id="an empty folder",
+        ),
+        pytest.param(
+            "project/build/dev",
             [
-                a_cache("project/build/dev", "project"),
+                a_build("project/build/dev"),
                 a_cache(
                     f"project/build/dev/{SUB_BUILD}",
                     f"project/build/dev/{SUB_BUILD}",
@@ -1141,6 +1310,7 @@ SUB_BUILD = "_deps/a-subbuild"
             "project/build/dev",
             [
                 a_cache("project/build/dev", "old", "old/build/dev"),
+                a_record("project/build/dev", "old", "old/build/dev"),
                 a_cache(
                     f"project/build/dev/{SUB_BUILD}",
                     f"old/build/dev/{SUB_BUILD}",
@@ -1152,35 +1322,32 @@ SUB_BUILD = "_deps/a-subbuild"
         ),
         pytest.param(
             "project/build",
-            [
-                a_cache("project/build", "project"),
-                a_cache("project/build/dev", "project"),
-            ],
+            [a_build("project/build"), a_build("project/build/dev")],
             False,
             id="build/ with another build",
         ),
         pytest.param(
             "project/build",
-            [a_record("project/build/check", "project")],
+            [a_build("project/build"), a_record("project/build/x", "project")],
             False,
             id="another build with only a record",
         ),
         pytest.param(
             "project/build",
-            [a_cache("project/build/linux/debug", "project")],
+            [a_build("project/build"), a_cache("project/build/linux/x", "project")],
             False,
             id="another build further down",
         ),
         pytest.param(
             "project/build",
-            [a_file(f"project/build/dev/{CACHE}")],
+            [a_build("project/build"), a_file(f"project/build/dev/{CACHE}")],
             False,
             id="another cache that names no project",
         ),
         pytest.param(
             "project/build",
             [
-                a_cache("project/build", "project"),
+                a_build("project/build"),
                 a_cache("project/build/manual/out", "project/build/manual"),
             ],
             False,
@@ -1188,14 +1355,17 @@ SUB_BUILD = "_deps/a-subbuild"
         ),
         pytest.param(
             "project/build",
-            [a_cache("project/build/x/_deps/y", "project/build/x/_deps/y")],
+            [
+                a_build("project/build"),
+                a_cache("project/build/x/_deps/y", "project/build/x/_deps/y"),
+            ],
             False,
             id="what another folder has in its _deps/",
         ),
         pytest.param(
             "project/build/dev",
             [
-                a_cache("project/build/dev", "project"),
+                a_build("project/build/dev"),
                 a_cache(
                     "project/build/dev/CMakeFiles/CMakeScratch/a",
                     "project/build/dev/CMakeFiles/CMakeScratch/a",
@@ -1206,16 +1376,124 @@ SUB_BUILD = "_deps/a-subbuild"
         ),
         pytest.param(
             "project/build/dev",
-            [a_record("project/build/dev/_deps/a", "project")],
+            [
+                a_build("project/build/dev"),
+                a_record("project/build/dev/_deps/a", "project"),
+            ],
             False,
             id="another record in _deps/",
         ),
-        pytest.param("outside", [a_cache("outside", "project")], False, id="outside"),
-        pytest.param("project", [], False, id="the project"),
-        pytest.param(".", [], False, id="above the project"),
+        *(
+            pytest.param(
+                "project/build",
+                [a_build("project/build"), a_folder(f"project/build/{name}")],
+                False,
+                id=f"build/ with build/{name}",
+            )
+            for name in ("check", "install", "pre-push")
+        ),
         pytest.param(
             "project/build",
-            [a_folder("outside"), a_link("project/build", "outside")],
+            [
+                a_folder("project/build"),
+                a_build("project/build"),
+                a_link("project/build/install", "nowhere"),
+            ],
+            False,
+            id="build/ with a link in a reserved place",
+        ),
+        pytest.param(
+            "project/out",
+            [
+                a_folder("project/out/install"),
+                a_link("project/build", "project/out"),
+                a_build("project/out"),
+            ],
+            False,
+            id="a reserved folder through a link",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_folder("project/build/install"),
+                a_folder("project/build/dev/install"),
+                a_build("project/build/dev"),
+            ],
+            True,
+            id="a reserved folder beside it, and one with such a name in it",
+        ),
+        pytest.param(
+            "project/build",
+            [a_build("project/build"), a_known_file("project/build/package.sh")],
+            False,
+            id="a file that git knows",
+        ),
+        pytest.param(
+            "project/build",
+            [
+                a_build("project/build"),
+                a_known_file("project/build/sub/package.sh", "."),
+            ],
+            False,
+            id="a file that a repository above the project knows",
+        ),
+        pytest.param(
+            "project/build",
+            [a_build("project/build"), a_known_file("project/CMakeLists.txt")],
+            True,
+            id="a file that git knows beside it",
+        ),
+        pytest.param(
+            "project/build",
+            [
+                a_build("project/build"),
+                a_known_file("project/build/tool/x", "project/build/tool"),
+            ],
+            False,
+            id="a repository in it",
+        ),
+        pytest.param(
+            "project/build",
+            [
+                a_build("project/build"),
+                a_known_file("project/build/notes", "project/build"),
+            ],
+            False,
+            id="the folder is a repository",
+        ),
+        pytest.param(
+            "project/build",
+            [a_build("project/build"), a_file("project/build/tree/.git")],
+            False,
+            id="a worktree in it",
+        ),
+        pytest.param(
+            "project/build/dev",
+            [
+                a_build("project/build/dev"),
+                a_known_file(
+                    "project/build/dev/_deps/a-src/x", "project/build/dev/_deps/a-src"
+                ),
+            ],
+            True,
+            id="with sources that FetchContent has taken with git",
+        ),
+        pytest.param(
+            "project/build",
+            [a_build("project/build"), a_file("project/.git")],
+            False,
+            id="git gives no answer",
+        ),
+        pytest.param("outside", [a_build("outside")], False, id="outside"),
+        pytest.param("project", [a_build("project")], False, id="the project"),
+        pytest.param(".", [a_build(".")], False, id="above the project"),
+        pytest.param(
+            "project/build",
+            [
+                a_folder("outside"),
+                a_link("project/build", "outside"),
+                a_build("outside"),
+            ],
             False,
             id="a link that leads outside",
         ),
@@ -1228,6 +1506,44 @@ def test_disposable(
     assert is_disposable(tmp_path / folder, project) is disposable
 
 
+@pytest.mark.parametrize("known", [False, True])
+def test_disposable_in_a_hook_of_git(
+    known: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git tells its hooks another index and repository than those of the folder."""
+    project = made(
+        tmp_path,
+        a_build("project/build"),
+        a_known_file(f"project/{'build/' if known else ''}package.sh"),
+        a_known_file("other/x", "other"),
+    )
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "other/.git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "other"))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "none"))
+    assert is_disposable(project / "build", project) is not known
+
+
+def test_disposable_without_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = made(
+        tmp_path, a_build("project/build"), a_known_file("project/build/package.sh")
+    )
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert is_disposable(project / "build", project)
+
+
+def test_disposable_with_a_git_that_does_not_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = made(
+        tmp_path, a_build("project/build"), a_known_file("project/a"), a_file("git")
+    )
+    (tmp_path / "git").chmod(0o755)  # it is empty, so no program
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert not is_disposable(project / "build", project)
+
+
 @not_as_root
 @pytest.mark.parametrize(
     ("below", "disposable"), [("manual", False), ("_deps/a", True)]
@@ -1235,7 +1551,11 @@ def test_disposable(
 def test_disposable_reads_no_cache_below(
     below: str, disposable: bool, tmp_path: Path
 ) -> None:
-    project = made(tmp_path, a_file(f"project/build/dev/{below}/{CACHE}"))
+    project = made(
+        tmp_path,
+        a_build("project/build/dev"),
+        a_file(f"project/build/dev/{below}/{CACHE}"),
+    )
     folder = project / "build/dev"
     with without_permission(folder / below / CACHE, 0o000):
         assert is_disposable(folder, project) is disposable
@@ -1243,6 +1563,8 @@ def test_disposable_reads_no_cache_below(
 
 @not_as_root
 def test_a_folder_that_cannot_be_looked_through_is_kept(tmp_path: Path) -> None:
-    project = made(tmp_path, a_folder("project/build/dev/closed"))
+    project = made(
+        tmp_path, a_build("project/build/dev"), a_folder("project/build/dev/closed")
+    )
     with without_permission(project / "build/dev/closed", 0o000):
         assert not is_disposable(project / "build/dev", project)

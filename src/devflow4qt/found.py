@@ -1,18 +1,20 @@
 """What a run finds in its build folder, and what it leaves there."""
 
-import argparse
+import re
 from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from enum import Enum, auto
 from functools import cached_property
 from pathlib import Path
+from typing import Final
 
 from devflow4qt.build_choice import Build
 from devflow4qt.cmake import CACHE, HOME_VARIABLE, is_generated, read_cache
 from devflow4qt.defines import last_ones, values_of
-from devflow4qt.folder import PLACE_VARIABLE, Owner, find_owner, home_of
+from devflow4qt.folder import Owner, find_owner, home_of, place_of
 from devflow4qt.output import Status, ToolError, shown
+from devflow4qt.programs import Program
 from devflow4qt.qt import Qt, qts_of_cache, real_path
 from devflow4qt.qt_choice import (
     Choice,
@@ -21,7 +23,9 @@ from devflow4qt.qt_choice import (
     defines_without_qt,
 )
 from devflow4qt.record import RECORD, Record, kept_cache, read_record, write_record
-from devflow4qt.suggest import remove_and, suggest, way_to_another_folder
+from devflow4qt.suggest import Arguments, remove_and, way_to_another_folder
+
+_FRESH: Final = (3, 24)  # the first version of CMake that has --fresh
 
 
 class Content(Enum):
@@ -128,14 +132,14 @@ class Found:
         return last_ones([*earlier, *defines])
 
 
-def look_into(arguments: argparse.Namespace, chosen: Build) -> Found:
+def look_into(arguments: Arguments, chosen: Build) -> Found:
     """Return what is in the build folder of a run, which has to be one of its project.
 
     It is called behind the lock. That changes nothing in a folder that is there, and a
     folder that is not there is never refused.
 
     Args:
-        arguments: The options of the run, for the command that a refusal offers.
+        arguments: What the command that a refusal offers repeats of the run.
         chosen: What is built.
 
     Raises:
@@ -152,7 +156,7 @@ def look_into(arguments: argparse.Namespace, chosen: Build) -> Found:
 
 
 def _check_owner(
-    arguments: argparse.Namespace,
+    arguments: Arguments,
     chosen: Build,
     cache: Mapping[str, str],
     record: Record | None,
@@ -163,12 +167,13 @@ def _check_owner(
         case Owner.OURS | Owner.UNUSED:
             return
         case Owner.MOVED:
-            command = remove_and(chosen, suggest(arguments))
-            helps = f"remove it and build again: {command}" if command else another
+            helps = _way_to_begin_anew(arguments, chosen)
+            place = shown(str(place_of(cache, record)))
+            was = f"{shown(folder)} was configured as {place}"
+            if cache:  # only there CMake finds the other place
+                was = f"CMake refuses {shown(folder)}, which was configured as {place}"
             message = (
-                "the project or its build folder was moved or copied: CMake refuses "
-                f"{shown(folder)}, which was configured as "
-                f"{shown(cache[PLACE_VARIABLE])}; {helps}"
+                f"the project or its build folder was moved or copied: {was}; {helps}"
             )
         case Owner.OTHER_PROJECT:
             home = shown(str(home_of(cache, record)))
@@ -182,6 +187,44 @@ def _check_owner(
                 f"which project it belongs to; {another}"
             )
     raise ToolError(message, Status.WRONG)
+
+
+def check_retry(
+    arguments: Arguments, chosen: Build, found: Found, cmake: Program
+) -> None:
+    """Refuse to begin anew after a failed run with a CMake that has no `--fresh`.
+
+    Args:
+        arguments: What the command that a refusal offers repeats of the run.
+        chosen: What is built.
+        found: What is in its folder, with the options of the failed runs that count.
+        cmake: The program CMake; its version can be unknown.
+
+    Raises:
+        ToolError: Such a CMake would only say that it does not know this option.
+    """
+    version = tuple(map(int, re.findall(r"\d+", cmake.version)[:2]))
+    if not found.is_retry or not version or version >= _FRESH:
+        return
+    again = replace(
+        arguments,
+        qt_path=arguments.qt_path or found.qt_path,
+        defines=found.defines_with(arguments.defines),
+    )
+    raise ToolError(
+        f"CMake {cmake.version}, the version of {cmake.origin}, cannot configure "
+        f"{shown(chosen.place)} anew after a run that did not finish, because only CMake "
+        f"{'.'.join(map(str, _FRESH))} or newer has the option --fresh; "
+        f"{_way_to_begin_anew(again, chosen)}",
+        Status.WRONG,
+    )
+
+
+def _way_to_begin_anew(arguments: Arguments, chosen: Build) -> str:
+    """Return what helps when a folder cannot be used as it is."""
+    if command := remove_and(chosen, arguments):
+        return f"remove it and build again: {command}"
+    return way_to_another_folder(chosen)
 
 
 def count_failed_runs(
