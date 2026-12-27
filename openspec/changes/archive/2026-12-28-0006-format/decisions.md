@@ -1,6 +1,6 @@
 # Decisions
 
-What the decisions of the owner left open, decided with [docs/goal.md](../../../docs/goal.md). Models of two families have reviewed them: Opus 5.6 and GPT 6.3 Astra. "Tried" means with clang-format 23.1.8, gersemi 0.30.0, qmlformat of Qt 6.4.2, 6.8.3 and 6.10.1, and git 2.43.0 on Linux. The status of all is `proposed` until the owner has read them.
+What the decisions of the owner left open, decided with [docs/goal.md](../../../../docs/goal.md). Models of two families have reviewed them: Opus 5.6 and GPT 6.3 Astra. "Tried" means with clang-format 23.1.8, gersemi 0.30.0, qmlformat of Qt 6.4.2, 6.8.3 and 6.10.1, and git 2.43.0 on Linux. The status of all is `proposed` until the owner has read them.
 
 | ID | Decision | Reason | Who | Undo |
 |---|---|---|---|---|
