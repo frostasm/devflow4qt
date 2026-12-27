@@ -21,40 +21,28 @@ program that it starts, also when this one is not part of the default target. Wh
 - **THEN** no program is started, and the exit status is 1
 
 ### Requirement: Chosen program
-The programs of a project SHALL be the executable targets that CMake has made rules for in this build folder. `devflow4qt run NAME` SHALL start the target with exactly this name. Without a name the tool SHALL start the
-only program that the project installs or, when it installs none, its only program. Programs whose sources CMake has downloaded into the build folder SHALL count only when they are named.
+The programs of a project SHALL be the executable targets that CMake has made rules for in this build folder, those of the tests too. `devflow4qt run NAME` SHALL start the target with exactly this name, and without a name the only program that there is.
 
-#### Scenario: Program with tests
-- **WHEN** a project has the program `app` with a rule for the installation and the program `tst_app` without one, and `devflow4qt run` runs
-- **THEN** `app` is started, and `devflow4qt run tst_app` starts `tst_app`
-
-#### Scenario: Example of a library
-- **WHEN** a project has a library with a rule for the installation and one program `example` without one, and `devflow4qt run` runs
+#### Scenario: Only program
+- **WHEN** a project has a library and one program `example`, and `devflow4qt run` runs
 - **THEN** `example` is started
-
-#### Scenario: Program of a downloaded library
-- **WHEN** a project has the program `app` without a rule for the installation, gets a library with `FetchContent` that installs the program `helper`, and `devflow4qt run` runs
-- **THEN** `app` is started, and `devflow4qt run helper` starts `helper`
 
 #### Scenario: Another name of the file
 - **WHEN** the target `gui` has the `OUTPUT_NAME` `My Player` and a `RUNTIME_OUTPUT_DIRECTORY` of its own, and `devflow4qt run gui` runs
 - **THEN** this file is started
 
 ### Requirement: No such program
-When the project has no program with the given name, no program at all, or without a name more than one that could be meant, the tool SHALL end with 2 after configuring and before building. The last line SHALL say what helps: names that can be given, or
-that an option of the project can switch programs on.
+When no program has the given name, or without a name there is none or more than one, the tool SHALL end with 2 after configuring and before building. The last line SHALL name at most ten programs, similar ones to a wrong name, otherwise first those that the project installs, and have the command for the first one.
+It SHALL say that arguments of the program stand after `--` when a name is wrong, and that an option of the project can switch programs on when there is none.
 
 #### Scenario: Several programs
-- **WHEN** a project installs `gui` and `cli`, has a test program besides, and `devflow4qt run` runs
-- **THEN** nothing is built or started, the exit status is 2, and the last line names `gui` and `cli` and not the test program
-
-#### Scenario: Several programs without an installation
-- **WHEN** a project has the programs `app` and `tst_app`, installs neither, and `devflow4qt run` runs
-- **THEN** nothing is built or started, the exit status is 2, and the last line names both
+- **WHEN** a project has the programs `app`, which it installs, and `a_test`, and `devflow4qt run -- notes.txt` runs
+- **THEN** nothing is built or started, the exit status is 2, and the last line names `app` before `a_test`
+- **AND** its command starts `app` with `notes.txt`
 
 #### Scenario: Misspelled name
-- **WHEN** `devflow4qt run guj` runs in a project with `gui` and `cli`
-- **THEN** nothing is built, the exit status is 2, and the last line names `guj` and `gui`
+- **WHEN** `devflow4qt run guj` runs in a project with `gui`, `cli` and 100 programs of tests
+- **THEN** nothing is built, the exit status is 2, and the last line names `guj`, `gui` and `--`, and at most ten programs
 
 #### Scenario: Only a library
 - **WHEN** a project builds only a library, and `devflow4qt run` runs
@@ -77,12 +65,16 @@ say that arguments of the program stand after `--`.
 - **THEN** nothing is built, the exit status is 2, and the last line names `--`
 
 ### Requirement: Start of the program
-The program SHALL start as if the user had typed its path in the shell: in the current folder of the caller, with the variables that the tool has got, and with the terminal, the standard input, output and error and no other open
-file. The process that the caller has started SHALL become the program, with the signals as the caller has set them. After a request to stop that has come before, the tool SHALL NOT start the program.
+The program SHALL start as if the user had typed its path in the shell: in the current folder of the caller, with the variables that the tool has got, and with the terminal, the standard streams and the other
+open files of the caller, but none of the tool. The process of the tool SHALL become the program, with the signals as the caller has set them; those that Python ignores itself, such as `SIGPIPE`, SHALL get their default. After a request to stop, the tool SHALL NOT start the program.
 
 #### Scenario: Folder and variables
-- **WHEN** a user stands beside the project `demo`, `CHANNEL=stable` is set, there is no display, the preset `nightly` sets `CHANNEL=nightly`, and `devflow4qt run --project demo --preset nightly -- notes.txt` runs
-- **THEN** the build gets `nightly`, and the program gets `stable`, no `QT_QPA_PLATFORM`, and finds `notes.txt` beside `demo`
+- **WHEN** a user stands beside the project `demo`, `CHANNEL=stable` is set, no variable names a display or a locale, the preset `nightly` sets `CHANNEL=nightly`, and `devflow4qt run --project demo --preset nightly -- notes.txt` runs
+- **THEN** the build gets `nightly`, and the program gets `stable`, neither `QT_QPA_PLATFORM` nor `LC_CTYPE`, and finds `notes.txt` beside `demo`
+
+#### Scenario: File of the shell
+- **WHEN** `devflow4qt run app -- <(echo text)` runs in bash
+- **THEN** the program reads `text` from the file that it gets as its argument
 
 #### Scenario: Questions of the program
 - **WHEN** a program reads its standard input and asks whether it is a terminal, and `devflow4qt run` runs in a terminal and with a pipe
@@ -97,7 +89,7 @@ file. The process that the caller has started SHALL become the program, with the
 - **THEN** the program gets this signal, and when it has ended, no process of the tool is left
 
 #### Scenario: Reader that has gone
-- **WHEN** a program writes lines without an end, and `devflow4qt run | head -n 1` runs
+- **WHEN** a program that changes no signal writes lines without an end, and `devflow4qt run | head -n 1` runs
 - **THEN** the program ends by `SIGPIPE`, as it does without the tool
 
 #### Scenario: Stopped before the start
@@ -106,7 +98,7 @@ file. The process that the caller has started SHALL become the program, with the
 
 #### Scenario: Build beside the program
 - **WHEN** the program of `devflow4qt run` is running, a developer changes its source, and `devflow4qt build` runs for the same folder
-- **THEN** the project is built, and the program goes on
+- **THEN** the second command is not refused, and the program goes on
 
 ### Requirement: Exit status of the program
 When the system has started the program, its end SHALL be that of the command, a status as well as a signal, and the tool SHALL print nothing after it. When the system refuses to start the file, the tool SHALL end with 1, and the last line SHALL name the
@@ -117,7 +109,7 @@ file and the reason.
 - **THEN** the exit status is 3, and the printed command of the program is the last line of the output
 
 #### Scenario: Crash
-- **WHEN** a program crashes with a segmentation fault, and `devflow4qt run` runs in a shell
+- **WHEN** a program crashes with a segmentation fault, and a shell has started `devflow4qt run` itself
 - **THEN** the shell reports the fault as if the program had been started alone
 
 #### Scenario: File that the system refuses
@@ -137,19 +129,28 @@ The last line of `build` SHALL stand before the printed command of the program.
 - **THEN** `build.log` has no line for each file
 
 ### Requirement: Dry run of the program
-A dry run SHALL print the command of the program after those of `build` when the last configuring of the folder tells which program it is and the run has no `-D`. Otherwise it SHALL say that only a real run can find out the program.
+A dry run SHALL print the commands that build the default target and the program, and then the command of the program, when the last configuring of the folder tells which program it is and the run has no `-D`. Otherwise it SHALL say
+that only a real run can find out the program.
 
 #### Scenario: Known program
-- **WHEN** the project was built, and `devflow4qt run --dry-run app -- 'a b'` runs in `docs/` of the project
-- **THEN** the last line on standard output, pasted into a shell in the folder of the project, starts the program in `docs/` with this argument
+- **WHEN** `devflow4qt build` has run, the program `app` is not part of the default target, and `devflow4qt run --dry-run app -- 'a b'` runs in `docs/` of the project
+- **THEN** the lines on standard output, pasted into a shell in the folder of the project, build `app` and start it in `docs/` with this argument
 
 #### Scenario: New clone
 - **WHEN** `devflow4qt run --dry-run` runs in a new clone, or with `-DWITH_GUI=OFF` in a build folder
-- **THEN** only the commands of `build` are printed, a notice says that only a real run can find out the program, and the exit status is 0
+- **THEN** no command of a program is printed, a notice says that only a real run can find out the program, and the exit status is 0
 
 ### Requirement: Folder that has to be removed
-Where `build` shows a command that removes the build folder and builds again, `run` SHALL show the same one, which starts no program: the program could need a file that is removed.
+Where `build` shows a command that removes the build folder and builds again, `run` SHALL show the same one, which starts no program: the program could need a file that is removed. Every other command that `run` shows SHALL keep the name and the arguments of the program.
 
 #### Scenario: Another Qt
 - **WHEN** `build/dev` was built with another Qt, and `devflow4qt run --qt-path FOLDER app -- build/dev/notes.txt` runs
 - **THEN** the exit status is 2, and the shown command ends with `devflow4qt build` and its options
+
+### Requirement: Help of the command
+The help SHALL say what a user cannot see before the start: which program starts without a name, that options before `--` belong to the tool, that `run` ends only when the program ends and then with its status, that the program gets neither the variables of a preset nor a platform for a computer without a display,
+and that `UBSAN_OPTIONS=halt_on_error=1` ends a program in `asan` at its first finding of undefined behavior.
+
+#### Scenario: Help
+- **WHEN** a user reads `devflow4qt run --help`
+- **THEN** it names `--`, `QT_QPA_PLATFORM=offscreen` and `UBSAN_OPTIONS=halt_on_error=1`, and has an example with arguments of the program

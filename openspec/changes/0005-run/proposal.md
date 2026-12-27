@@ -8,7 +8,7 @@ starts the old program, and nobody notices. An agent has to search the build fol
 ## What Changes
 
 - New: `devflow4qt run` builds the project like `devflow4qt build` and then starts its program. CMake says where it is.
-- New: with several programs the user names one: `devflow4qt run NAME`. The only one that the project installs needs no name, so the programs of the tests do not stand in the way.
+- New: with several programs the user names one: `devflow4qt run NAME`. Without a name the command says which ones there are.
 - New: what stands after `--` goes to the program unchanged.
 - The program gets the terminal, the current folder, the variables and the signals as if the user had started it alone, and its exit status is that of the command.
 
@@ -24,7 +24,7 @@ starts the old program, and nobody notices. An agent has to search the build fol
 
 ## Impact
 
-- `docs/project-interface.md`: which programs `run` knows, and which one it takes without a name.
+- `docs/project-interface.md`: which programs `run` knows.
 - The CI starts the program of a sample project.
 - `decisions.md` lists what an agent has decided with `docs/goal.md`.
 

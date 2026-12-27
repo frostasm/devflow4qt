@@ -1,0 +1,25 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the requirements of run after a second review"
+note: >-
+  The models disagree about the program without a name. The simpler rule was taken, as `docs/goal.md` says for this case: only the one program of a project needs no name. With it the exception for downloaded sources has gone, and the findings about its border with it.
+findings: 16
+taken_over: all others
+same:
+  - [claude-opus-5-6 I1, gpt-6.3-astra C1 and I1]
+  - [claude-opus-5-6 M1 in part, gpt-6.3-astra I2]
+  - [claude-opus-5-6 M2, gpt-6.3-astra I4]
+  - [claude-opus-5-6 M3 in part, gpt-6.3-astra M2]
+rejected:
+  - finding: claude-opus-5-6 I1, in part
+    reason: >-
+      It wants to keep the choice by the rule of the installation, with `.git` as the border of the project. A library that was copied into the project would still be started, and nobody would know the rule without reading it. The installed programs only stand first in the message.
+  - finding: claude-opus-5-6 I2 and M4
+    reason: >-
+      Both are about the exception and the rule that have gone.
+  - finding: gpt-6.3-astra I1, in part
+    reason: >-
+      No rule for a project whose only program comes from a library: it is the only one, and its command is printed.
+  - finding: gpt-6.3-astra, "What can go", D10
+    reason: >-
+      One model had asked for these notices, so the decision against them stands on its own.

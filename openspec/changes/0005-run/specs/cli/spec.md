@@ -3,7 +3,7 @@
 ### Requirement: Details of a run
 Every command SHALL accept `--verbose`. It SHALL add to standard error, as far as the command uses and knows them, the project, the preset,
 the Qt, and the path and version of each program, and say where each choice comes from. When a program ends whose command was
-printed, its status and duration SHALL follow, but not for a program that `run` starts. The details SHALL NOT show variables of the environment, which can be secrets; the printed
+printed, its status and duration SHALL follow, except for the program of the project in `run`. The details SHALL NOT show variables of the environment, which can be secrets; the printed
 commands name those that the tool changes.
 
 #### Scenario: Origin of a choice
