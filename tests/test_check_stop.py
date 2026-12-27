@@ -73,6 +73,8 @@ import os, signal, subprocess, sys, time
 go, kind, mark = sys.argv[1:]
 if os.path.exists(go):
     raise SystemExit
+if kind == "fails":
+    raise SystemExit(1)
 stubborn = kind == "stubborn"
 requests = (signal.SIGINT, signal.SIGTERM)
 for number in requests:
@@ -90,10 +92,11 @@ program.wait()
 
 
 class Kind(Enum):
-    """How the step takes a request to stop."""
+    """What the step does."""
 
     PLAIN = "plain"
     STUBBORN = "stubborn"
+    FAILS = "fails"
 
 
 @dataclass
@@ -521,3 +524,11 @@ def test_a_stopped_check_leaves_the_record(checkout: Checkout) -> None:
         assert_stopped(checkout, running, signal.SIGTERM)
     assert checkout.record.read_bytes() == before
     assert running.err == ""
+
+
+def test_a_failed_step_is_seen_when_sigchld_is_ignored(checkout: Checkout) -> None:
+    """Python gets no status of a child then, and takes 0 for one that has failed."""
+    with checkout.check(Kind.FAILS, before=("env", "--ignore-signal=CHLD")) as running:
+        assert running.end() == 1, running.out + running.err
+    assert running.out.endswith("Failed steps: sync\n")
+    assert not checkout.record.exists()

@@ -424,6 +424,23 @@ def test_the_handlers_of_the_caller_are_put_back(
 
 
 @pytest.mark.parametrize(
+    "own", [signal.SIG_IGN, lambda number, frame: None], ids=["ignored", "handled"]
+)
+def test_the_sigchld_of_the_caller_is_put_back(
+    check: Check, own: signal.Handlers
+) -> None:
+    during: list[object] = []
+    check.steps.during = lambda: during.append(signal.getsignal(signal.SIGCHLD))
+    before = signal.signal(signal.SIGCHLD, own)
+    try:
+        check.passes()
+        assert signal.getsignal(signal.SIGCHLD) == own
+    finally:
+        signal.signal(signal.SIGCHLD, before)
+    assert set(during) == {signal.SIG_DFL}
+
+
+@pytest.mark.parametrize(
     ("age", "skipped"),
     [
         (timedelta(hours=11, minutes=59), True),

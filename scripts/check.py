@@ -166,6 +166,18 @@ def run_checks(root: Path) -> int:
     return 0
 
 
+@contextlib.contextmanager
+def _exit_statuses_kept() -> Generator[None]:
+    """Let Python get the exit status of every step."""
+    # While SIGCHLD is ignored, as a caller can leave it, the status of a child is lost
+    # and Python takes 0 for it: a failed step would pass.
+    before = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGCHLD, before)
+
+
 def _git(root: Path, *arguments: str) -> bytes:
     """Ask Git about the checkout in `root`.
 
@@ -395,7 +407,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
     try:
-        with _requests_heard():
+        with _exit_statuses_kept(), _requests_heard():
             status = run_checks(root)
     except KeyboardInterrupt as stop:
         match stop.args:
