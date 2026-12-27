@@ -198,7 +198,7 @@ def _read_json(path: Path) -> object:
         return None
     except OSError as error:
         raise unreadable(error) from error
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:  # the latter: nested too deep
         raise ToolError(
             f"{shown(path)} is no valid JSON: {error}; correct it", Status.WRONG
         ) from error

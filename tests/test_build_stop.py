@@ -20,7 +20,13 @@ from typing import Final, NamedTuple
 import pytest
 
 from tests.processes import marked, started, unique_mark, wait_until
-from tests.support import BUILT, write_project
+from tests.support import (
+    BUILT,
+    CTRL_C,
+    ON_TERMINAL,
+    read_to_end,
+    write_project,
+)
 
 MINUTE_S: Final = 60.0  # the scenarios give the tool this long
 SOON_S: Final = 15.0  # enough for a second of patience, also on a busy computer
@@ -36,15 +42,7 @@ IMPATIENT_TOOL: Final = (
     "sys.exit(cli.main(sys.argv[1:]))",
     "build",
 )
-# Makes its standard input the controlling terminal, as a terminal window does for what
-# it starts, and runs a program in it.
-ON_TERMINAL: Final = (
-    sys.executable,
-    "-c",
-    "import os, sys\nos.login_tty(0)\nos.execvp(sys.argv[1], sys.argv[1:])",
-)
 SHELL: Final = ("bash", "--norc", "--noprofile", "--noediting", "-i")
-CTRL_C: Final = b"\x03"
 
 # Says that it is waiting, and ends when there is a file `go`. $1 is the mark of the
 # test, $2 tells the waiting programs apart.
@@ -169,18 +167,6 @@ def on_terminal(
     ):
         given.close()  # only the program has it, so reading ends with the program
         yield process, below, terminal
-
-
-def read_to_end(terminal: FileIO) -> str:
-    """Return what a terminal shows until no program has it open any more."""
-    shown = b""
-    deadline = time.monotonic() + MINUTE_S
-    while select.select([terminal], [], [], max(0, deadline - time.monotonic()))[0]:
-        try:
-            shown += os.read(terminal.fileno(), 65536)
-        except OSError:  # EIO: the last program has closed it
-            return shown.decode(errors="replace")
-    raise AssertionError("a program still has the terminal open")
 
 
 @pytest.fixture

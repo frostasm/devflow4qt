@@ -1,0 +1,22 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the design of run after a review"
+note: >-
+  The findings were checked against the code. The main choices stay: one command that builds, standard error for all that comes before the program, and `execve()` behind the lock. New are the way back after each failure of `become()`, a dry run that takes no unknown name into a command, and tests that run the tool as a process of its own.
+findings: 22
+taken_over: all others
+same:
+  - [claude-opus-5-6 I1, gpt-6.3-astra I7]
+  - [claude-opus-5-6 I2, gpt-6.3-astra I1 and I2]
+  - [claude-opus-5-6 I4, gpt-6.3-astra I4]
+  - [claude-opus-5-6 M1, gpt-6.3-astra I6]
+  - [claude-opus-5-6 M3 and M4, gpt-6.3-astra M1 and M2]
+  - [claude-opus-5-6 I3, gpt-6.3-astra M3]
+  - [claude-opus-5-6 M6, gpt-6.3-astra M4]
+rejected:
+  - finding: claude-opus-5-6 I2, in part
+    reason: >-
+      It wants `main()` to give standard output back after the last line. The other model has shown that a text which could not be written before would then reach the data of the user. The tool keeps it until its end, and the tests put it back themselves.
+  - finding: claude-opus-5-6 I4 and M2, in part
+    reason: >-
+      A name that no reply of CMake confirms is not taken into the command of a dry run, so there is no call without a model. The other model has the example: `install` is a target too.

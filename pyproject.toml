@@ -170,12 +170,15 @@ extend-ignore-re = ['\b[0-9a-f]*[0-9][0-9a-f]*\b']
 # Correct words the checker flags, one per line as `word = "word"`, each with a comment saying
 # what it means.
 [tool.typos.default.extend-words]
+# The beginning of `café` before an escaped letter, in the report of a review.
+caf = "caf"
 
 [tool.coverage.run]
 branch = true
 source_pkgs = ["devflow4qt"]
-# Tests of signals and terminals start the tool as a process of its own.
-patch = ["subprocess"]
+# Tests of signals and terminals start the tool as a process of its own, and in some of them
+# this process becomes a program. That gets a variable of coverage, COVERAGE_PROCESS_CONFIG.
+patch = ["subprocess", "execv"]
 
 [tool.coverage.report]
 fail_under = 95

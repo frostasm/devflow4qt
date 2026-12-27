@@ -189,9 +189,9 @@ def test_a_value_that_cannot_be_shown(tool: Tool, tmp_path: Path) -> None:
     )
     assert result.status == 0
     assert notices(result.err) == [
-        "the printed commands that follow the one for configuring leave out KIND, OTHER "
-        "of the preset 'mine', because it is not certain which variables of the caller "
-        "are in the values; set them yourself when you paste one"
+        "the printed commands of CMake and CTest that follow the one for configuring "
+        "leave out KIND, OTHER of the preset 'mine', because it is not certain which "
+        "variables of the caller are in the values; set them yourself when you paste one"
     ]
     assert cmake_lines(result.err)[1].startswith("env EMPTY= /")
     assert (project / "build/mine/kind").read_text(encoding="utf-8") == "true!\n"
@@ -308,7 +308,8 @@ def test_presets_without_dev(
     )
     assert cmake_lines(result.err)[0] == of_the_tool(programs)
     assert notices(result.err) == [
-        "no preset of the project is named dev, so this is the Debug build of the tool; "
+        "no preset of the project is named dev, so this is the build dev that the tool "
+        "defines, a Debug build; "
         """choose a preset with --preset: "one" - The first, '"number two" - \\x1b[31mred'"""
     ]
     release = tool("build", "--preset", "release", cwd=project)

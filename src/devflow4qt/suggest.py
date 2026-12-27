@@ -27,7 +27,8 @@ _TEMPORARY: Final = re.compile(r"/builds-v\d+/\.tmp")
 class Arguments:
     """What an offered command repeats of the run; one for every command of the tool.
 
-    `--dry-run` is left out: whoever pastes a line wants the build.
+    `--dry-run` is not among them: whoever pastes a line wants the build, unless the line
+    only corrects what was typed.
 
     Attributes:
         command: The command, such as `build`.
@@ -39,6 +40,8 @@ class Arguments:
         verbose: Whether there is `--verbose`.
         names: What the command works on, such as the names of tests.
         labels: Each `--label`.
+        behind: The arguments of the program that the command starts, which stand
+            behind `--`.
     """
 
     command: str
@@ -50,6 +53,7 @@ class Arguments:
     verbose: bool = False
     names: Sequence[str] = ()
     labels: Sequence[str] = ()
+    behind: Sequence[str] = ()
 
     @classmethod
     def of(cls, options: argparse.Namespace) -> Self:
@@ -59,11 +63,15 @@ class Arguments:
         return cls(**{name: there[name] for name in names if name in there})
 
 
-def suggest(arguments: Arguments) -> str:
+def suggest(arguments: Arguments, *, dry_run: bool = False) -> str:
     """Return the command line of a run for a message.
 
     Paths stay as the user has written them, so the line fits the folder where the user
     is.
+
+    Args:
+        arguments: Those of the run.
+        dry_run: Whether it has `--dry-run`.
     """
     # When nothing starts the tool again, its name still tells what to run.
     words = [*(_start() or [COMMAND]), arguments.command]
@@ -78,11 +86,16 @@ def suggest(arguments: Arguments) -> str:
         words += ["--jobs", str(arguments.jobs)]
     if arguments.verbose:
         words.append("--verbose")
+    if dry_run:
+        words.append("--dry-run")
     for label in arguments.labels:
         words += _option("--label", label)
     if any(name.startswith("-") for name in arguments.names):
         words.append("--")
-    return shlex.join([*words, *arguments.names])
+    words += arguments.names
+    if arguments.behind:
+        words += ["--", *arguments.behind]
+    return shlex.join(words)
 
 
 def offered(line: str) -> str:
@@ -101,16 +114,20 @@ def offered(line: str) -> str:
 def remove_and(chosen: Build, arguments: Arguments) -> str | None:
     """Return the line that removes a build folder and then runs the tool.
 
-    When the user is in this folder, the line first changes into that of the project.
+    When the user is in this folder, the line first changes into that of the project. In
+    the place of `run` it only builds: the program could need a file that is removed.
 
     Args:
         chosen: What is built, and in which folder.
         arguments: Those of the run that follows, for the folder where the user is.
 
     Returns:
-        The line; None when the tool may not show one that removes this folder, or when
-        the run that follows needs what is in it or cannot start.
+        The line; None when the tool may not show one that removes this folder, when the
+        run that follows needs what is in it or cannot start, or when a sign of it cannot
+        stand in the line of a message.
     """
+    if arguments.command == "run":
+        arguments = replace(arguments, command="build", names=(), behind=())
     here, folder, project = Path.cwd(), chosen.folder, chosen.project
     change, name = "", folder
     if here.is_relative_to(real_path(folder)):
@@ -123,7 +140,8 @@ def remove_and(chosen: Build, arguments: Arguments) -> str | None:
     if not is_disposable(folder, project):
         return None
     # Without -f, `rm` asks for what nobody may write, as the objects of git.
-    return f"{change}rm -rf {shlex.quote(str(name))} && {suggest(arguments)}"
+    line = f"{change}rm -rf {shlex.quote(str(name))} && {suggest(arguments)}"
+    return line if line.isprintable() else None
 
 
 def what_goes(chosen: Build) -> str:

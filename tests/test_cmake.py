@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import subprocess
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -11,6 +12,7 @@ import pytest
 
 from devflow4qt.cmake import (
     ConfigureLog,
+    Executable,
     Model,
     is_generated,
     is_not_found,
@@ -415,7 +417,34 @@ def test_model(tmp_path: Path) -> None:
             Path("/cmake/share/cmake-4.4/Modules/CMakeSystemSpecificInitialize.cmake"),
             Path("/project/build/dev/CMakeFiles/4.4.5/CMakeSystem.cmake"),
         ),
+        # From the folder that is read, and only of the kind of a program.
+        programs=(Executable("app", tmp_path / "bin/demo app", is_installed=True),),
     )
+
+
+@pytest.mark.parametrize(
+    ("artifacts", "path"),
+    [
+        pytest.param(None, None, id="no artifacts"),
+        pytest.param([], None, id="an empty list"),
+        pytest.param(["app", "app.map"], "app", id="the first of several"),
+        pytest.param(["/elsewhere/app"], "/elsewhere/app", id="outside of the folder"),
+    ],
+)
+def test_the_file_of_a_program(
+    artifacts: list[str] | None, path: str | None, tmp_path: Path
+) -> None:
+    reply = sample_reply(tmp_path)
+    target: dict[str, object] = {"name": "app", "type": "EXECUTABLE"}
+    if artifacts is not None:
+        target["artifacts"] = [{"path": artifact} for artifact in artifacts]
+    next(reply.glob("target-app-*.json")).write_text(
+        json.dumps(target), encoding="utf-8"
+    )
+    expected = []
+    if path is not None:
+        expected.append(Executable("app", tmp_path / path, is_installed=False))
+    assert read_model(tmp_path).programs == tuple(expected)
 
 
 def test_the_flags_of_each_compile_group(tmp_path: Path) -> None:
@@ -444,7 +473,15 @@ def test_the_newest_reply_counts(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "damage",
-    ["no folder", "no index", "no answer", "no file", "no JSON", "an error"],
+    [
+        "no folder",
+        "no index",
+        "no answer",
+        "no file",
+        "no JSON",
+        "too deep",
+        "an error",
+    ],
 )
 def test_no_reply(damage: str, tmp_path: Path) -> None:
     if damage != "no folder":
@@ -458,6 +495,8 @@ def test_no_reply(damage: str, tmp_path: Path) -> None:
             next(reply.glob("codemodel-*.json")).unlink()
         elif damage == "no JSON":
             index.write_text("{", encoding="utf-8")
+        elif damage == "too deep":
+            index.write_text("[" * 200_000, encoding="utf-8")
         else:
             text = index.read_text(encoding="utf-8")
             data = json.loads(text)
@@ -499,6 +538,48 @@ def test_model_of_cmake(
     assert qt / "lib/cmake/Qt6/Qt6Config.cmake" in model.files
     assert qt / "lib/cmake/Qt6Core/Qt6CoreConfig.cmake" in model.files
     assert is_generated(build)
+
+
+def test_programs_of_cmake(programs: dict[str, Program], tmp_path: Path) -> None:
+    body = """\
+add_library(core STATIC main.c)
+add_executable(rare EXCLUDE_FROM_ALL main.c)
+add_executable(gui main.c)
+set_target_properties(gui PROPERTIES
+    OUTPUT_NAME "My Player" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/own")
+add_executable(app main.c)
+add_executable(outside main.c)
+set_target_properties(outside PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
+add_executable(demo::alias ALIAS app)
+add_executable(imported IMPORTED GLOBAL)
+set_target_properties(imported PROPERTIES IMPORTED_LOCATION "${CMAKE_COMMAND}")
+add_custom_target(docs)
+install(TARGETS app)
+"""
+    project = write_project(
+        tmp_path / "demo",
+        ISOLATED + body,
+        languages="C",
+        files={"main.c": "int main(void) { return 0; }\n"},
+    )
+    build = project / "build"
+    request_model(build)
+    run = configure(programs, project, "-G", "Ninja")
+    assert run.returncode == 0, run.stderr
+    found = read_model(build).programs
+    assert found == (
+        Executable("app", build / "app", is_installed=True),
+        Executable("gui", build / "own/My Player", is_installed=False),
+        Executable("outside", project / "bin/outside", is_installed=False),
+        Executable("rare", build / "rare", is_installed=False),
+    )
+    making: list[str | Path] = [programs["cmake"].path, "--build", build]
+    making += ["--target", "all", "rare"]
+    ninja = programs["ninja"].path.parent
+    env = {**os.environ, "PATH": f"{ninja}{os.pathsep}{os.environ['PATH']}"}
+    subprocess.run(making, env=env, capture_output=True, check=True)
+    assert all(program.path.is_file() for program in found)
 
 
 @not_as_root

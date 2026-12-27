@@ -210,6 +210,49 @@ int main(int argc, char *argv[])
 }
 """
 
+# Programs that `devflow4qt run` starts: one without a window, and one with.
+ARGUMENTS: Final = """\
+find_package(Qt6 REQUIRED COMPONENTS Core)
+add_executable(app app.cpp)
+target_link_libraries(app PRIVATE Qt6::Core)
+"""
+ARGUMENTS_SOURCE: Final = """\
+#include <QCoreApplication>
+#include <QStringList>
+#include <cstdio>
+
+int main(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+    const QString words = app.arguments().mid(1).join(u'|');
+    std::printf("Qt %s: %s\\n", qVersion(), qPrintable(words));
+}
+"""
+SHOWS: Final = """\
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+add_executable(app app.cpp)
+target_link_libraries(app PRIVATE Qt6::Widgets)
+"""
+SHOWS_SOURCE: Final = """\
+#include <QApplication>
+#include <QTimer>
+#include <QWidget>
+#include <cstdio>
+
+int main(int argc, char *argv[])
+{
+    QApplication app(argc, argv);
+    QWidget window;
+    window.show();
+    QTimer::singleShot(0, &app, [&] {
+        const int visible = window.isVisible();
+        std::printf("%s %d\\n", qPrintable(app.platformName()), visible);
+        app.quit();
+    });
+    return app.exec();
+}
+"""
+
 
 class RealQt(NamedTuple):
     """A Qt of this computer, as its own files tell it.
@@ -546,3 +589,29 @@ def test_an_overflow_in_a_program_with_qt(
     )
     finding = r"/count\.cpp:8:\d+: runtime error: signed integer overflow"
     assert re.search(finding, result.out)
+
+
+# Programs of the project, started by `devflow4qt run`.
+
+
+def test_a_program_with_qt_is_started(alone: Tool, qts: Pair, tmp_path: Path) -> None:
+    files = {"app.cpp": ARGUMENTS_SOURCE}
+    project = write_project(tmp_path / "demo", ARGUMENTS, languages="CXX", files=files)
+    qt = str(qts.new.folder)
+    result = alone("run", "--qt-path", qt, "--", "one", "two words", cwd=project)
+    assert end(result) == (0, "build/dev/app one 'two words'"), result.err
+    assert result.out == f"Qt {qts.new.version}: one|two words\n"
+    assert built(qts.new.folder, qts.new.version)[1] in result.err.splitlines()
+
+
+def test_a_program_with_a_window_is_started(
+    alone: Tool, qts: Pair, tmp_path: Path
+) -> None:
+    """The platform for a computer without a display is that of the caller."""
+    files = {"app.cpp": SHOWS_SOURCE}
+    project = write_project(tmp_path / "demo", SHOWS, languages="CXX", files=files)
+    env = {"DISPLAY": "", "WAYLAND_DISPLAY": "", "QT_QPA_PLATFORM": "offscreen"}
+    qt = str(qts.new.folder)
+    result = alone("run", "--qt-path", qt, cwd=project, env=env)
+    assert end(result) == (0, "build/dev/app"), result.err
+    assert result.out == "offscreen 1\n"

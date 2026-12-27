@@ -1,0 +1,19 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the requirements and the design of run after a review of its code"
+  - "fix: say it whenever another build can have written the program"
+note: >-
+  Tried first: two builds that write the same program with CMake 4.4.5 and Ninja, with the linker gold and with `CMAKE_LINK_DEPENDS_USE_LINKER=OFF`. The reason for which a part of this finding was rejected in the first round was wrong: the notice comes always now.
+  Each correction of the behavior began with a test that failed.
+findings: 14
+taken_over: all others
+same:
+  - [claude-sonnet-5-6 4, gpt-6.3-astra I1]
+  - [claude-sonnet-5-6 6, gpt-6.3-astra M3]
+rejected:
+  - finding: gpt-6.3-astra I1 and I2, in part
+    reason: >-
+      No second mechanism beside the timer of the caller: when there is one, the tool sets none of its own, and the deadline ends the write as without the tool. A handler of the caller cannot come through the start of a program, so one that raises does not exist here.
+  - finding: gpt-6.3-astra I3
+    reason: >-
+      `argparse` takes `build` in `--project build run` for the command, as the usage says it. The message goes where every message of `build` goes.

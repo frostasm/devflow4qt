@@ -26,8 +26,15 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - A finding of the sanitizer for undefined behavior makes a test fail, unless `UBSAN_OPTIONS` says otherwise.
   - Without a display, the build and the tests get `QT_QPA_PLATFORM=offscreen`.
   - It needs a CMake of 3.21 or later, which matters only for a project that names its own version.
+- `devflow4qt run` builds a project as `build` does, with the same options, and starts a program of it, on Linux:
+  - `NAME` is the name of a target of CMake; without it the only program of the project starts. Everything after `--` goes to the program.
+  - The program starts as if its path had been typed: in the current folder, with the variables and the terminal of the caller. The
+    process of the tool becomes the program, so its exit status and its signals are those of the command.
+  - What is printed before the program starts goes to standard error, so standard output has only what the program prints.
+  - `--dry-run` prints the command of the program when the last configuring of the build folder tells which program it is, and the
+    run has no `-D`.
 - The tool installs CMake 4.4.5 and Ninja 1.13.0 for itself with uv. A project can choose other versions in the group `dev` of its
   `pyproject.toml`.
 - Of [what the tool uses of a project](docs/project-interface.md), `build` uses the folder of the project, the presets, the versions
   of CMake and Ninja, and the build folders with their `devflow4qt-info.txt`. `test` uses the same, and the tests that are registered
-  for CTest with their labels.
+  for CTest with their labels. `run` uses the same as `build`, and the programs with their rule for the installation.

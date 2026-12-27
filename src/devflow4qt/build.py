@@ -217,6 +217,17 @@ class Steps:
         """
         return {}
 
+    def targets(self, chosen: Build, model: Model | None) -> Sequence[str]:
+        """Return the targets to build; none is the default target.
+
+        A dry run calls it too, unless it does not know the folder. It can have no model.
+
+        Args:
+            chosen: What is built.
+            model: What CMake has generated.
+        """
+        return ()
+
     def before_building(self, ready: Ready) -> None:
         """Look at the configured folder; a dry run leaves this out."""
 
@@ -353,8 +364,9 @@ def make(
             last = f"built {described}"
             build_type = model.build_type
             program = configured_program(chosen.folder, model)
+        targets = steps.targets(chosen, model)
         more = steps.variables(chosen.preset)
-        building = _building(plan, program, ninja, more, output)
+        building = _building(plan, program, ninja, more, output, targets=targets)
         ready = Ready(
             given=given,
             chosen=chosen,
@@ -588,6 +600,8 @@ def _building(
     ninja: Program,
     more: Mapping[str, Value],
     output: Output,
+    *,
+    targets: Sequence[str],
 ) -> Command:
     """Return the command that builds the folder of a run.
 
@@ -597,6 +611,7 @@ def _building(
         ninja: The Ninja of the tool.
         more: The variables that the command adds.
         output: Where the details go, and what a dry run cannot know.
+        targets: The targets to build; none is the default target.
     """
     chosen, cmake = plan.chosen, Path(plan.command.args[0])
     if program.path not in ("", str(ninja.path)):
@@ -605,7 +620,8 @@ def _building(
             f"({program.generator})"
         )
     quiet = quiet_options(program, ninja, chosen.project, output)
-    return build_command(cmake, chosen, plan.arguments.jobs, *quiet, variables=more)
+    jobs = plan.arguments.jobs
+    return build_command(cmake, chosen, jobs, *quiet, targets=targets, variables=more)
 
 
 def _failure(step: str) -> ToolError:

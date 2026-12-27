@@ -10,21 +10,24 @@ import textwrap
 from collections.abc import Callable, Mapping, Sequence
 from importlib.metadata import metadata, version
 from pathlib import Path
-from typing import Any, Final, NamedTuple, NoReturn, override
+from typing import Any, Final, NamedTuple, NoReturn, Self, cast, override
 
-from devflow4qt import build, testing
+from devflow4qt import build, running, testing
 from devflow4qt.output import (
     COMMAND,
     Output,
     Status,
     Stopped,
     ToolError,
+    allow_fallback,
+    keep_output,
     open_streams,
     shown,
     write,
 )
 from devflow4qt.process import stop_by_signals, stop_if_asked
 from devflow4qt.project import find_project, folder_argument
+from devflow4qt.suggest import Arguments, suggest
 
 DISTRIBUTION: Final = "devflow4qt"
 # The system that the tool was tested on, as `platform` names it.
@@ -39,6 +42,10 @@ exit status:
   3  something is missing, such as uv, a compiler or a Qt that fits; the
      output says how to get it
 """
+# Said below them by a command that starts a program of the project.
+_STATUS_OF_PROGRAM: Final = """\
+  after the start of the program, the status is that of the program
+"""
 _ABOUT: Final = """\
 It starts CMake and Ninja, which it installs with uv into
 ~/.local/share/devflow4qt, or below XDG_DATA_HOME, and prints each command that
@@ -50,13 +57,25 @@ examples, in the folder of a project or below it:
       configure the project and build it, as a Debug build in build/dev
   {COMMAND} test
       build the project there and run all its tests
+  {COMMAND} run
+      build the project there and start its program
   {COMMAND} build --help
       every option of build
 """
 
+# The short option of argparse for the help.
+_HELP: Final = "-h"
+_DRY_RUN: Final = "--dry-run"
+# A word that looks like an option and is none.
+_NO_OPTION: Final = "--?"
+
 # A command gets its arguments, its project and the output; it returns the last line.
 type Handler = Callable[[argparse.Namespace, Path, Output], str]
-COMMANDS: Mapping[str, Handler] = {"build": build.build, "test": testing.test}
+COMMANDS: Mapping[str, Handler] = {
+    "build": build.build,
+    "test": testing.test,
+    "run": running.run,
+}
 
 
 class Own(NamedTuple):
@@ -67,6 +86,8 @@ class Own(NamedTuple):
     description: str
     examples: str
     has_names: bool = False  # whether it takes any words, such as names of tests
+    # Whether it takes one NAME, and gives what stands behind `--` to a program.
+    starts_program: bool = False
 
 
 OWN: Mapping[str, Own] = {
@@ -78,7 +99,30 @@ OWN: Mapping[str, Own] = {
         testing.EXAMPLES,
         has_names=True,
     ),
+    "run": Own(
+        running.SUMMARY,
+        running.add_arguments,
+        running.DESCRIPTION,
+        running.EXAMPLES,
+        starts_program=True,
+    ),
 }
+
+
+class _Word(str):
+    """A word of the command line that knows its place.
+
+    argparse hands on the words that belong to no option as they are, but it does not say
+    where they stood, and the same word can stand in several places.
+    """
+
+    __slots__ = ("place",)
+    place: int
+
+    def __new__(cls, text: str, place: int) -> Self:
+        word = super().__new__(cls, text)
+        word.place = place
+        return word
 
 
 class Parser(argparse.ArgumentParser):
@@ -93,6 +137,7 @@ class Parser(argparse.ArgumentParser):
         )
         self.commands: dict[str, Parser] = {}
         self.has_names = False
+        self.starts_program = False
 
     @override
     def error(self, message: str) -> NoReturn:
@@ -106,29 +151,49 @@ class Parser(argparse.ArgumentParser):
         """Write the help, the version or the usage; argparse hides a failure of it."""
         write(file or sys.stderr, message)
 
+    @override
+    def _parse_optional(self, arg_string: str) -> Any:
+        """Know `-h` only alone: argparse prints the help also for `-host`."""
+        is_longer = arg_string.startswith(_HELP) and arg_string != _HELP
+        return super()._parse_optional(_NO_OPTION if is_longer else arg_string)
+
     def refuse_early_option(self, arguments: Sequence[str]) -> None:
-        """End when an option of a command stands before the command."""
+        """End when something stands before the command that is no option of the tool."""
         early = list(itertools.takewhile(lambda text: text.startswith("-"), arguments))
-        named = (self.commands[text] for text in arguments if text in self.commands)
-        command = next(named, None)
+        name = next((text for text in arguments if text in self.commands), None)
         # The help and the version win over whatever follows them.
-        if command is None or any(self._knows(argument) for argument in early):
+        if name is None or any(self._knows(argument) for argument in early):
             return
+        command = self.commands[name]
         for argument in early:
             if option := command._similar_option(argument):
                 value = command._option_string_actions[option].metavar or ""
                 example = f"{command.prog} {option} {value}".rstrip()
                 command.error(f"{argument} belongs after the command, as in {example}")
+        if early:
+            self.error(
+                f"{shown(early[0])} in front of {name} is no option of {COMMAND}"
+            )
 
-    def refuse(self, unknown: Sequence[str]) -> NoReturn:
-        """End because of arguments that the parser does not know."""
-        similar = next(filter(None, map(self._similar_option, unknown)), None)
-        hint = ""
-        if similar:
-            hint = f" (did you mean {similar}?)"
-        elif self.has_names:
-            hint = " (a NAME that begins with a dash stands behind --)"
-        self.error(f"unrecognized arguments: {' '.join(unknown)}{hint}")
+    def refuse(self, unknown: Sequence[str], given: argparse.Namespace) -> NoReturn:
+        """End because of arguments that the parser does not know.
+
+        Args:
+            unknown: These arguments.
+            given: The run as it is meant when they are for the program that it starts.
+        """
+        similar = list(filter(None, map(self._similar_option, unknown)))
+        hints = [f"did you mean {similar[0]}?"] if similar else []
+        if self.starts_program:
+            # The run is corrected, so whoever wanted to change nothing still does.
+            dry_run = given.dry_run or _DRY_RUN in similar
+            line = suggest(Arguments.of(given), dry_run=dry_run)
+            example = f", as in {line}" if line.isprintable() else ""
+            hints.append(f"arguments of the program stand after --{example}")
+        elif self.has_names and not similar:
+            hints.append("a NAME that begins with a dash stands behind --")
+        hint = f" ({' '.join(hints)})" if hints else ""
+        self.error(f"unrecognized arguments: {shown(' '.join(unknown))}{hint}")
 
     def _knows(self, option: str) -> bool:
         return option in self._option_string_actions
@@ -174,7 +239,7 @@ def add_common(parser: argparse.ArgumentParser) -> None:
         "(default: as CMake and CTest decide)",
     )
     parser.add_argument(
-        "--dry-run",
+        _DRY_RUN,
         action="store_true",
         help="print the commands of a real run to standard output, and change nothing "
         "(default: off)",
@@ -210,15 +275,19 @@ def build_parser() -> Parser:
     )
     for name in COMMANDS:
         own = OWN.get(name)
+        statuses = _STATUSES
+        if own and own.starts_program:
+            statuses += _STATUS_OF_PROGRAM
         chosen = commands.add_parser(
             name,
             help=own.summary if own else None,
             description=own.description if own else None,
-            epilog=f"{_STATUSES}\n{own.examples}" if own else None,
+            epilog=f"{statuses}\n{own.examples}" if own else None,
         )
         if own:
             own.add_arguments(chosen)
             chosen.has_names = own.has_names
+            chosen.starts_program = own.starts_program
         add_common(chosen)
         chosen.set_defaults(parser=chosen)
         parser.commands[name] = chosen
@@ -249,21 +318,37 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _run(argv: Sequence[str]) -> Status:
     parser = build_parser()
+    # Before the first line: a mistake in the arguments is one of them.
+    named = next(
+        (parser.commands[word] for word in argv if word in parser.commands), None
+    )
+    allow_fallback(allowed=named is None or not named.starts_program)
     parser.refuse_early_option(argv)
     argv, behind = _divided(argv, parser)
-    arguments, unknown = parser.parse_known_args(argv)
+    arguments, unknown = parser.parse_known_args(
+        [_Word(text, place) for place, text in enumerate(argv)]
+    )
     if arguments.parser.has_names:
         # argparse knows only the first group of names, and calls the others unknown.
         words = [*arguments.names, *unknown]
         unknown = [word for word in words if word.startswith("-")]
         arguments.names = [*words, *behind]
+    elif arguments.parser.starts_program:
+        arguments.names, unknown = _name_and_rest(arguments, unknown)
+        arguments.behind = [*unknown, *behind]
     if unknown:
-        arguments.parser.refuse(unknown)
+        arguments.parser.refuse(unknown, arguments)
     if arguments.command is None:
         parser.print_help()
         return Status.DONE
-    output = Output(verbose=arguments.verbose, dry_run=arguments.dry_run)
+    output = Output(
+        verbose=arguments.verbose,
+        dry_run=arguments.dry_run,
+        starts_program=arguments.parser.starts_program,
+    )
     try:
+        if output.starts_program and not output.dry_run:
+            keep_output()
         last = _start(COMMANDS[arguments.command], arguments, output)
         status = Status.DONE
     except ToolError as error:
@@ -276,7 +361,7 @@ def _run(argv: Sequence[str]) -> Status:
 def _divided(
     argv: Sequence[str], parser: Parser
 ) -> tuple[Sequence[str], Sequence[str]]:
-    """Take the names behind the first `--` away from argparse.
+    """Take what stands behind the first `--` away from argparse.
 
     It treats `--` differently in different places and versions of Python.
 
@@ -285,14 +370,39 @@ def _divided(
         parser: The parser of the tool.
 
     Returns:
-        What argparse gets, and the names; all arguments and none for a command that
-        has no names.
+        What argparse gets, and the names or the arguments of a program; all arguments
+        and none for a command that has neither.
     """
     command = parser.commands.get(argv[0]) if argv else None
-    if command is None or not command.has_names or "--" not in argv:
+    is_divided = command and (command.has_names or command.starts_program)
+    if not is_divided or "--" not in argv:
         return argv, ()
     place = argv.index("--")
     return argv[:place], argv[place + 1 :]
+
+
+def _name_and_rest(
+    arguments: argparse.Namespace, unknown: Sequence[str]
+) -> tuple[list[str], list[str]]:
+    """Tell the name of a program from what may not stand before `--`.
+
+    argparse takes the first word that belongs to no option for the name. Behind an option
+    that it does not know, as in `run --file notes.txt`, it can be the value of this one.
+
+    Args:
+        arguments: What argparse has understood of a line of `_Word`.
+        unknown: What it does not know.
+
+    Returns:
+        The name, or nothing without one, and all other words in the order of the user.
+    """
+    names = [] if arguments.names == () else [arguments.names]
+    words = sorted(
+        [*names, *arguments.behind, *unknown],
+        key=lambda word: cast("_Word", word).place,
+    )
+    count = 0 if not words or words[0].startswith("-") else 1
+    return words[:count], words[count:]
 
 
 def _start(command: Handler, arguments: argparse.Namespace, output: Output) -> str:

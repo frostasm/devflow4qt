@@ -75,6 +75,8 @@ def home(home: Path) -> Path:
             " -DB:BOOL=ON --jobs 2 --verbose",
         ),
         (["--project=-a", "--qt-path=-b"], " --project=-a --qt-path=-b"),
+        # As the value of an option, a word can begin as the one for the help.
+        (["--preset=-host"], " --preset=-host"),
     ],
 )
 def test_a_suggested_command(given: list[str], text: str) -> None:
@@ -83,7 +85,8 @@ def test_a_suggested_command(given: list[str], text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("command", "samples"), [("build", SAMPLES), ("test", SAMPLES_OF_TEST)]
+    ("command", "samples"),
+    [("build", SAMPLES), ("test", SAMPLES_OF_TEST), ("run", SAMPLES)],
 )
 def test_every_option_is_repeated(
     command: str, samples: Mapping[str, str | None]
@@ -128,6 +131,33 @@ def test_every_option_is_repeated(
 )
 def test_names_and_labels_are_repeated(arguments: Arguments, text: str) -> None:
     assert suggest(arguments) == f"devflow4qt test{text}"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "text"),
+    [
+        (Arguments("run", names=["app"]), " app"),
+        (Arguments("run", behind=["notes.txt"]), " -- notes.txt"),
+        (
+            Arguments("run", names=["app"], behind=["--", "a b", ""]),
+            " app -- -- 'a b' ''",
+        ),
+        (
+            Arguments(
+                *("run", None, "release"),
+                jobs=2,
+                verbose=True,
+                names=["app"],
+                behind=["--verbose", "app"],
+            ),
+            " --preset release --jobs 2 --verbose app -- --verbose app",
+        ),
+    ],
+)
+def test_the_arguments_of_a_program_are_repeated(
+    arguments: Arguments, text: str
+) -> None:
+    assert suggest(arguments) == f"devflow4qt run{text}"
 
 
 def test_a_command_without_the_options_of_build() -> None:
@@ -377,6 +407,24 @@ def test_a_qt_path_of_a_user_in_the_build_folder(
     )
 
 
+@pytest.mark.parametrize("below", ["", "build/dev"])
+def test_a_line_that_removes_a_folder_starts_no_program(
+    below: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The program could need a file that is removed."""
+    project = write_project(tmp_path / "demo")
+    folder = project / "build/dev"
+    folder.mkdir(parents=True)
+    write_record(folder, Record(project, accepted=False))
+    monkeypatch.chdir(project / below)
+    arguments = Arguments(
+        "run", preset="release", jobs=2, names=["app"], behind=["build/dev/notes.txt"]
+    )
+    line = remove_and(Build(project, Path("build/dev")), arguments)
+    assert line is not None
+    assert line.endswith("build/dev && devflow4qt build --preset release --jobs 2")
+
+
 def test_a_user_in_the_folder_to_which_a_link_leads(
     tool: Tool, programs_home: Path, tmp_path: Path
 ) -> None:
@@ -594,6 +642,16 @@ def test_a_toolchain_file_that_the_cache_names_in_another_way(
         encoding="utf-8",
     )
     assert remove_and(chosen, arguments) is None
+
+
+def test_a_line_that_does_not_fit_in_a_message(tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", files={"build/dev/file": ""})
+    write_record(project / "build/dev", Record(project, accepted=False))
+    chosen = Build(project, Path("build/dev"))
+    assert remove_and(chosen, Arguments("test", names=["a b"]))
+    assert remove_and(chosen, Arguments("test", names=["a\nb"])) is None
+    # In the place of `run` the line only builds, without the arguments of the program.
+    assert remove_and(chosen, Arguments("run", behind=["a\nb"]))
 
 
 def test_the_python_of_the_tool_is_not_removed(

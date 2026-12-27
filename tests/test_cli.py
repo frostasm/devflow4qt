@@ -51,6 +51,23 @@ cli.find_project = lambda start, named: start
 raise SystemExit(cli.main(sys.argv[1:]))
 """
 
+# The tool with commands that write to standard output as a program does that they start.
+LET_WRITE = """
+import os
+import sys
+
+from devflow4qt import cli
+
+
+def let_write(arguments, project, output):
+    os.write(1, b"from a program\\n")
+    return "done"
+
+
+cli.COMMANDS = {"build": let_write, "run": let_write}
+raise SystemExit(cli.main(sys.argv[1:]))
+"""
+
 
 def put_command(
     monkeypatch: pytest.MonkeyPatch, command: Handler, project: Path | None = None
@@ -143,6 +160,48 @@ def test_a_notice_about_the_project_is_one_line(
     assert main(["build"]) == 0
     line = f"devflow4qt: notice: project: {str(folder)!r}"
     assert capsys.readouterr().err.splitlines()[0] == line
+
+
+@pytest.mark.parametrize("command", ["build", "run"])
+def test_a_command_knows_whether_it_starts_a_program(
+    command: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    seen = []
+
+    def look(arguments: argparse.Namespace, project: Path, output: Output) -> str:
+        seen.append(output)
+        return "done"
+
+    monkeypatch.setattr(cli, "COMMANDS", {command: look})
+    monkeypatch.setattr(cli, "find_project", lambda start, named: start)
+    monkeypatch.chdir(tmp_path)
+    assert main([command, "--dry-run"]) == 0
+    assert seen == [Output(dry_run=True, starts_program=command == "run")]
+
+
+@pytest.mark.parametrize(
+    ("argv", "is_kept"),
+    [(["run"], True), (["run", "--dry-run"], False), (["build"], False)],
+    ids=["run", "dry run", "build"],
+)
+def test_standard_output_is_kept_for_a_program(
+    argv: list[str], is_kept: bool, tmp_path: Path
+) -> None:
+    """Only a real run of a command that starts one keeps it, from its first line on."""
+    (tmp_path / "CMakeLists.txt").write_text("project(demo)\n", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-c", LET_WRITE, *argv, "--project", str(tmp_path)],
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    notice = f"devflow4qt: notice: project: {tmp_path}\n".encode()
+    written = b"from a program\n"
+    assert (result.returncode, result.stdout, result.stderr) == (
+        0,
+        b"" if is_kept else written,
+        notice + (written if is_kept else b"") + b"devflow4qt: done\n",
+    )
 
 
 @pytest.mark.parametrize(
@@ -286,14 +345,19 @@ def test_an_unexpected_error_keeps_its_traceback(
         (["build", "--proj=x"], "--proj=x (did you mean --project?)", "build"),
         (["build", "--jbos", "2"], "--jbos 2 (did you mean --jobs?)", "build"),
         (["build", "--xyz"], "--xyz", "build"),
-        (["--xyz", "build"], "--xyz", "build"),
         (["build", "--ab"], "--ab", "build"),
         (["build", "dry"], "dry", "build"),
         (["build", "-"], "-", "build"),
         (["--vers"], "--vers (did you mean --version?)", ""),
+        # argparse takes each word that begins so for `-h`, and the run ends with 0.
+        (["build", "-help"], "-help (did you mean -h?)", "build"),
+        (["build", "-hj2"], "-hj2 (did you mean -h?)", "build"),
+        (["build", "-h=2"], "-h=2 (did you mean -h?)", "build"),
+        (["build", "-h 2"], "-h 2 (did you mean -h?)", "build"),
+        (["-host"], "-host (did you mean -h?)", ""),
     ],
 )
-def test_a_shortened_option_is_refused(
+def test_what_only_resembles_an_option_is_refused(
     argv: list[str],
     problem: str,
     help_of: str,
@@ -346,9 +410,22 @@ def test_an_option_before_the_command_is_refused(
     )
 
 
+@pytest.mark.parametrize("option", ["-h", "--help"])
+def test_the_help_of_a_command(
+    option: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    put_command(monkeypatch, never)
+    with pytest.raises(SystemExit) as exit_info:
+        main(["build", "--unknown", option])
+    assert exit_info.value.code == 0
+    out, err = capsys.readouterr()
+    assert (out.partition(" [-h]")[0], err) == ("usage: devflow4qt build", "")
+
+
 @pytest.mark.parametrize(
     ("argv", "start"),
     [
+        (["-h", "build"], "usage: "),
         (["--help", "build"], "usage: "),
         (["--version", "--dry", "build"], "devflow4qt "),
     ],

@@ -4,9 +4,12 @@ import json
 import os
 import platform
 import re
+import select
 import subprocess
 import sys
+import time
 from collections.abc import Generator, Mapping, Sequence
+from io import FileIO
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -14,6 +17,7 @@ import pytest
 
 from devflow4qt.cmake import is_not_found, read_cache
 from devflow4qt.programs import Program
+from tests.processes import LIMIT_S
 
 # For a test that takes a permission away: root has it all the same.
 not_as_root: Final = pytest.mark.skipif(
@@ -22,6 +26,14 @@ not_as_root: Final = pytest.mark.skipif(
 
 # A build step that leaves the file `built` in the build folder.
 STEP: Final = "add_custom_target(step ALL COMMAND ${CMAKE_COMMAND} -E touch built)\n"
+# Makes its standard input the controlling terminal, as a terminal window does for what
+# it starts, and runs a program in it.
+ON_TERMINAL: Final = (
+    sys.executable,
+    "-c",
+    "import os, sys\nos.login_tty(0)\nos.execvp(sys.argv[1], sys.argv[1:])",
+)
+CTRL_C: Final = b"\x03"
 # A line at which configuring fails.
 BROKEN: Final = "no_such_command()\n"
 # The options that configure `build/dev` when it is new; {ninja} is that of the tool.
@@ -105,6 +117,14 @@ function(noted_test name)
 endfunction()
 """
 
+# The source of a program for a project that tells how it was started, for `told_start()`.
+TELLS: Final = (
+    Path(__file__)
+    .with_name("data")
+    .joinpath("tell_start.c")
+    .read_text(encoding="utf-8")
+)
+
 
 class Result(NamedTuple):
     """How a run of the tool has ended and what it has printed."""
@@ -117,6 +137,48 @@ class Result(NamedTuple):
     def last(self) -> str:
         """The last line on standard error."""
         return self.err.splitlines()[-1]
+
+
+class Start(NamedTuple):
+    """How `tests/data/tell_start.c` was started. Bytes that are no text are escaped."""
+
+    process: int
+    arguments: list[str]  # with the program itself
+    variables: dict[str, str]
+    folder: str
+    files: dict[int, str]  # what each open file leads to, by its number
+    terminals: list[int]  # the numbers of the standard streams that are one
+    ignored: set[int]  # signals, as the other two
+    blocked: set[int]
+    caught: set[int]
+
+
+def told_start(text: str) -> Start:
+    """Read what `tests/data/tell_start.c` has printed."""
+
+    def read(letters: str) -> str:
+        return os.fsdecode(letters.encode("latin-1"))
+
+    told = json.loads(text)
+    state = dict(line.split(":\t", 1) for line in told["state"].splitlines())
+
+    def signals(name: str) -> set[int]:
+        mask = int(state[name], 16)
+        return {number for number in range(1, 65) if mask >> (number - 1) & 1}
+
+    return Start(
+        process=told["process"],
+        arguments=read(told["arguments"]).split("\0")[:-1],
+        variables=dict(
+            entry.split("=", 1) for entry in read(told["variables"]).split("\0")[:-1]
+        ),
+        folder=read(told["folder"]),
+        files={int(number): read(path) for number, path in told["files"].items()},
+        terminals=told["terminals"],
+        ignored=signals("SigIgn"),
+        blocked=signals("SigBlk"),
+        caught=signals("SigCgt"),
+    )
 
 
 def end(result: Result) -> tuple[int, str]:
@@ -164,6 +226,18 @@ def read_terminal(reader: int) -> Generator[bytes]:
         except OSError:  # the other end is closed
             return
         yield data
+
+
+def read_to_end(terminal: FileIO) -> str:
+    """Return what a terminal shows until no program has it open any more."""
+    shown = b""
+    deadline = time.monotonic() + LIMIT_S
+    while select.select([terminal], [], [], max(0, deadline - time.monotonic()))[0]:
+        try:
+            shown += os.read(terminal.fileno(), 65536)
+        except OSError:  # EIO: the last program has closed it
+            return shown.decode(errors="replace")
+    raise AssertionError("a program still has the terminal open")
 
 
 def notices(text: str) -> list[str]:

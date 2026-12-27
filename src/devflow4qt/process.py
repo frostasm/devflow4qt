@@ -15,15 +15,16 @@ from io import BytesIO, FileIO, TextIOWrapper
 from pathlib import Path
 from signal import Signals
 from types import FrameType
-from typing import Final
+from typing import Final, NoReturn
 
-from devflow4qt.keeper import REQUESTS, end_session, shell_status
+from devflow4qt.keeper import PROC, REQUESTS, end_session, shell_status
 from devflow4qt.output import (
     Output,
     Stopped,
     ToolError,
     flush,
     limit_writing,
+    output_of_caller,
     shown,
     write,
 )
@@ -33,6 +34,8 @@ QUESTION_LIMIT: Final = 60.0  # seconds
 _NEXT_LOOK: Final = 0.1  # seconds
 _WHOLE_PIPE: Final = 1 << 20  # bytes; only root can make a pipe that holds more
 _KEEPER: Final = Path(__file__).with_name("keeper.py")
+# Python ignores them, and does not tell what the caller had set.
+_IGNORED_BY_PYTHON: Final = (signal.SIGPIPE, signal.SIGXFSZ)
 
 
 @dataclass(frozen=True)
@@ -140,6 +143,12 @@ class _Request:
 _request: Final = _Request()
 
 
+class _Caller:
+    """What the caller has set, and `stop_by_signals()` changes for the whole run."""
+
+    ignores_ended_programs = False
+
+
 @contextmanager
 def stop_by_signals() -> Generator[None]:
     """Let Ctrl-C, SIGTERM and SIGHUP stop what runs inside, and then raise `Stopped`.
@@ -150,7 +159,8 @@ def stop_by_signals() -> Generator[None]:
     text = ""
     limit_writing(limited=False)
     # Ignored by the caller, it would turn every status of a program into 0.
-    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    before = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    _Caller.ignores_ended_programs = before is signal.SIG_IGN
     handlers = {
         number: signal.signal(number, _request.note)
         for number in REQUESTS
@@ -226,6 +236,87 @@ def run(
     what = what or shown(Path(command.args[0]).name)
     output.detail(f"{what} ended with status {status} after {seconds:.1f} seconds")
     return status
+
+
+def become(args: Sequence[str], line: str, output: Output) -> NoReturn:
+    """Print a line, and let the process of the tool become a program.
+
+    The program starts in the current folder as if the user had typed its path in the
+    shell: with the variables, the signals and the open files of the caller, and with the
+    standard output that `keep_output()` has kept.
+
+    Args:
+        args: The path of the program, with a `/`, and its arguments.
+        line: The command of the program, as it is printed.
+        output: Where the line is printed.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop. One that comes just before the start
+            ends the process itself.
+        ToolError: The system refuses the file. All is then as before the call.
+    """
+    # All that can fail in Python comes before anything changes.
+    arguments = [os.fsencode(argument) for argument in args]
+    variables = _variables_of_caller()
+    _request.check()
+    flush()  # what the streams still hold would be lost
+    output.command(line)
+    with output_of_caller(), _signals_of_caller():
+        try:
+            os.execve(arguments[0], arguments, variables)  # noqa: S606 - no shell needed
+        except OSError as error:
+            raise _cannot_start(Command(tuple(args), Path()), error) from error
+
+
+def _variables_of_caller() -> dict[bytes, bytes]:
+    """Return the variables that the tool has got.
+
+    Python sets `LC_CTYPE` where there is no locale, so they are not those of
+    `os.environ`, unless the system does not tell them. `os.execve()` takes no entry
+    without a name or without `=`. Of two with the same name the first counts, as in
+    Python.
+    """
+    try:
+        entries = (PROC / "self" / "environ").read_bytes().split(b"\0")
+    except OSError:
+        entries = [b"=".join(entry) for entry in os.environb.items()]
+    variables: dict[bytes, bytes] = {}
+    for entry in entries:
+        name, equals, value = entry.partition(b"=")
+        if name and equals:
+            variables.setdefault(name, value)
+    return variables
+
+
+@contextmanager
+def _signals_of_caller() -> Generator[None]:
+    """Let the signals do what the caller has set, for a program; then as before.
+
+    A signal that asks the tool to stop either raises `Stopped` or ends the process, before
+    the block begins as well as in it.
+    """
+    handlers = {
+        number: signal.SIG_DFL
+        for number in REQUESTS
+        if signal.getsignal(number) is not signal.SIG_IGN
+    }
+    handlers |= dict.fromkeys(_IGNORED_BY_PYTHON, signal.SIG_DFL)
+    if _Caller.ignores_ended_programs:
+        handlers[Signals.SIGCHLD] = signal.SIG_IGN
+    before = {number: signal.getsignal(number) for number in handlers}
+    # A signal that has come before is noted now, and one that comes later has to wait.
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, REQUESTS)
+    try:
+        for number, handler in handlers.items():
+            signal.signal(number, handler)
+        _request.check()
+        # One that waits ends the process here, and not the program.
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        yield
+    finally:
+        for number, own in before.items():
+            signal.signal(number, own)
+        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
 def _start_keeper(

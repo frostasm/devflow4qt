@@ -872,7 +872,8 @@ def test_a_build_of_the_tool_beside_presets_without_cmake(place: Place) -> None:
     without_cmake(place)
     dry = place.run(DRY)
     choose = (
-        "no preset of the project is named dev, so this is the Debug build of the tool; "
+        "no preset of the project is named dev, so this is the build dev that the tool "
+        "defines, a Debug build; "
         'choose a preset with --preset: "one", "two"'
     )
     assert (end(dry), notices(dry.err)) == (would_build(), [choose, which_qt()])
@@ -882,8 +883,8 @@ def test_a_build_of_the_tool_beside_presets_without_cmake(place: Place) -> None:
         assert end(dry) == would_build(f"build/{name}")
         assert notices(dry.err) == [
             f"{ONLY}whether an included file has a preset {name!r} for this computer, "
-            "which would count instead of the build of the tool, because CMake is not "
-            "installed yet",
+            "which would count instead of the build that the tool defines, because CMake "
+            "is not installed yet",
             which_qt(f"build/{name}"),
         ]
         assert f" -B build/{name} -G Ninja " in dry.out

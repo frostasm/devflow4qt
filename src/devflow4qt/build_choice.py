@@ -95,7 +95,8 @@ def choose_build(
     if preset:
         if preset.untold:
             output.notice(
-                "the printed commands that follow the one for configuring leave out "
+                "the printed commands of CMake and CTest that follow the one for "
+                "configuring leave out "
                 f"{', '.join(preset.untold)} of the preset {name!r}, because it is not "
                 "certain which variables of the caller are in the values; set them "
                 "yourself when you paste one"
@@ -121,12 +122,14 @@ def choose_build(
         raise ToolError(f"there is no build {name!r}; {choice}", Status.WRONG)
     if presets and name == DEFAULT_BUILD:
         output.notice(
-            f"no preset of the project is named {name}, so this is the "
-            f"{_BUILD_TYPES[name]} build of the tool; choose a preset with --preset: "
-            f"{presets}"
+            f"no preset of the project is named {name}, so this is the build {name} "
+            f"that the tool defines, a {_BUILD_TYPES[name]} build; choose a preset with "
+            f"--preset: {presets}"
         )
     place = Path(BUILDS, name)
-    output.detail(f"no preset; the build {name} of the tool in {place} ({origin})")
+    output.detail(
+        f"no preset; the build {name} that the tool defines, in {place} ({origin})"
+    )
     return Build(project, place, _BUILD_TYPES[name], tool_build=name)
 
 

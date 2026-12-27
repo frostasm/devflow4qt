@@ -41,12 +41,14 @@ _ENDED: Final = re.compile(
     r" ended with status (\d+) after \d+\.\d seconds$", re.MULTILINE
 )
 _ONLY: Final = "only a real run can find out"
+_NO_PROGRAM: Final = f"{_ONLY} which program starts"
 # What a dry run cannot know for certain: the notice that says so, and what the line of a
 # real run can have more than that of the dry run.
 _OPEN: Final = {
     f"{_ONLY} whether the command that builds ends with -- --quiet": re.compile(
         r" -- --quiet$"
     ),
+    _NO_PROGRAM: re.compile(r" --target all \S+(?= |$)"),
     f"{_ONLY} the build type, which CTest gets with -C": re.compile(
         r"-C \w+ (?=--output-on-failure |-V )"
     ),
@@ -85,6 +87,15 @@ class Case:
         wrong: Whether an option has a wrong value.
         refused: Whether a real run finds something that a dry run cannot know, such as a
             name that no test has. It can end with 2 then, although it has configured.
+        starts: Whether a real run becomes a program of the project. Its status and its
+            last line are then those of the program, and the last command that
+            `commands` returns for it is the line with the program.
+        stale: Whether the project has changed since the folder was configured, so that
+            a dry run names another program than the real run starts. Only the command
+            that configures is the same then.
+        compares_verbose: Whether a second dry run has `--verbose` added or left out.
+        pastes: Whether the printed lines are pasted after a success, and the command
+            runs once more.
     """
 
     run: Callable[[Sequence[str]], Result]
@@ -97,6 +108,10 @@ class Case:
     paste: Callable[[list[str]], None]
     wrong: bool
     refused: bool = False
+    starts: bool = False
+    stale: bool = False
+    compares_verbose: bool = True
+    pastes: bool = True
 
 
 def check_rules(case: Case) -> None:
@@ -104,7 +119,7 @@ def check_rules(case: Case) -> None:
 
     A dry run, a real run and the same real run again follow each other, all with the same
     options. After a success the printed lines are pasted into a shell, and the command
-    runs once more.
+    runs once more. A case can leave this out, and the second dry run.
     """
     own = _of_the_developer(case.build)
     options = _options_of(case.options)
@@ -116,61 +131,75 @@ def check_rules(case: Case) -> None:
 
     before = snapshot(case.root)
     dry = case.run([DRY, *case.options])
-    other_dry = case.run([DRY, *other, *names])
+    other_dry = case.run([DRY, *other, *names]) if case.compares_verbose else None
     check_unchanged(before, snapshot(case.root))
     first = case.run(case.options)
     after_first = snapshot(case.root)
     again = case.run(case.options)
     after_again = snapshot(case.root)
 
-    for result in (dry, first, again):
-        check_output(result, verbose=is_verbose)
-    check_output(other_dry, verbose=not is_verbose)
+    check_output(dry, verbose=is_verbose)
+    for result in (first, again):
+        check_output(result, verbose=is_verbose, starts=case.starts)
+    if other_dry:
+        check_output(other_dry, verbose=not is_verbose)
     if case.wrong:
         check_wrong(dry, first, again)
         check_unchanged(before, after_first)
         check_unchanged(before, after_again)
         return
     for result in (dry, first, again):
-        if result is dry or not case.refused:
+        if result is dry or not (case.refused or case.starts):
             check_not_wrong(result)
         check_project_named(result, case.project, is_here=case.cwd == case.project)
-    lines = check_dry_run(dry, first, case.commands, refused=case.refused)
-    check_verbose_changes_no_command(dry, other_dry)
-    check_no_times(other_dry if not is_verbose else dry)
+    lines = check_dry_run(
+        dry,
+        first,
+        case.commands,
+        refused=case.refused,
+        starts=case.starts,
+        stale=case.stale,
+    )
+    if other_dry:
+        check_verbose_changes_no_command(dry, other_dry)
+    check_no_times(other_dry if other_dry and not is_verbose else dry)
     check_same_end(first, again)
     check_only_build_changed(before, after_first, case.root, case.build)
     check_only_build_changed(before, after_again, case.root, case.build)
-    for result in (first, again):
-        check_jobs(options, result, case.commands)
-        if is_verbose:
-            check_statuses(result, case.commands)
+    _check_programs(case, options, (first, again), verbose=is_verbose)
     check_nothing_lost(own, _of_the_developer(case.build))
-    if first.status != 0:
+    if first.status != 0 and not case.starts:
         return
     check_defines_kept(options, read_cache(case.build))
     check_named_qt(options, case.cwd, read_cache(case.build))
+    if not case.pastes:
+        return
     case.paste(lines)
     check_only_build_changed(before, snapshot(case.root), case.root, case.build)
     after_paste = case.run(case.options)
-    check_output(after_paste, verbose=is_verbose)
+    check_output(after_paste, verbose=is_verbose, starts=case.starts)
     assert end(after_paste) == end(again), f"after the pasted lines: {after_paste.err}"
     check_nothing_lost(own, _of_the_developer(case.build))
 
 
-def check_output(result: Result, *, verbose: bool) -> None:
+def check_output(result: Result, *, verbose: bool, starts: bool = False) -> None:
     """Check what holds for the output of every run.
 
     Requirements of `cli`: "Exit status", "Errors name the next step", "Standard output"
     and "Details of a run".
+
+    After the start of a program (`starts`) the status, the last line and standard output
+    are those of the program, which can show a variable of the caller itself.
     """
-    assert result.status in STATUSES, result
     assert "Traceback" not in result.out + result.err, result.err
-    assert SECRET not in result.out + result.err, "a variable of the caller is shown"
+    shown_by_tool = result.err if starts else result.out + result.err
+    assert SECRET not in shown_by_tool, "a variable of the caller is shown"
     lines = result.err.splitlines()
     assert lines, result
-    assert lines[-1].startswith(_MARK), result.err
-    assert not lines[-1].startswith((_NOTICE, _DETAIL)), result.err
+    if not starts:
+        assert result.status in STATUSES, result
+        assert lines[-1].startswith(_MARK), result.err
+        assert not lines[-1].startswith((_NOTICE, _DETAIL)), result.err
     own = [line for line in result.out.splitlines() if line.startswith(_MARK)]
     assert not own, f"a line of the tool on standard output: {own}"
     if not verbose:
@@ -198,7 +227,13 @@ def check_not_wrong(result: Result) -> None:
 
 
 def check_dry_run(
-    dry: Result, real: Result, commands: Commands, *, refused: bool = False
+    dry: Result,
+    real: Result,
+    commands: Commands,
+    *,
+    refused: bool = False,
+    starts: bool = False,
+    stale: bool = False,
 ) -> list[str]:
     """Check that a dry run has printed the commands of the real run after it.
 
@@ -211,11 +246,13 @@ def check_dry_run(
         real: The real run after it.
         commands: Returns the lines of an output with which the command starts programs.
         refused: Whether the real run can end with 2 for what the dry run cannot know.
+        starts: As in `Case`: the real run has done all commands, whatever its status.
+        stale: As in `Case`.
 
     Returns:
         The commands of the real run; none when both runs end with 2.
     """
-    if real.status == WRONG and not refused:
+    if real.status == WRONG and not (refused or starts):
         assert dry == real, f"dry run:\n{dry.err}\nreal run:\n{real.err}"
         return []
     assert dry.status == 0, dry.err
@@ -224,10 +261,14 @@ def check_dry_run(
     assert not commands(real.out), f"a command on standard output: {real.out}"
     started = commands(real.err)
     assert started, real.err
-    assert len(started) <= len(foretold), f"{dry.out}\n{real.err}"
-    if real.status == 0:
-        assert len(started) == len(foretold), f"{dry.out}\n{real.err}"
-    for line, real_line in zip(foretold, started, strict=False):
+    compared = foretold[:1] if stale else foretold
+    if not stale:
+        # A dry run that cannot know the program has not printed its line.
+        unknown = 1 if starts and _NO_PROGRAM in dry.err else 0
+        assert len(started) - unknown <= len(foretold), f"{dry.out}\n{real.err}"
+        if real.status == 0 or starts:
+            assert len(started) - unknown == len(foretold), f"{dry.out}\n{real.err}"
+    for line, real_line in zip(compared, started, strict=False):
         assert line in _without_open(real_line, dry.err), f"{dry.out}\n{real.err}"
     return started
 
@@ -381,6 +422,22 @@ def _of_the_developer(build: Path) -> dict[str, str]:
     if value := read_cache(build).get(OWN_VARIABLE):
         found[OWN_VARIABLE] = value
     return found
+
+
+def _check_programs(
+    case: Case, options: Sequence[str], results: Sequence[Result], *, verbose: bool
+) -> None:
+    """Check the jobs and the statuses of what the tool has started and waited for."""
+
+    def commands(text: str) -> list[str]:
+        # The last line of a run that starts is that of the program of the project.
+        lines = case.commands(text)
+        return lines[:-1] if case.starts else lines
+
+    for result in results:
+        check_jobs(options, result, commands)
+        if verbose:
+            check_statuses(result, commands)
 
 
 def _options_of(words: Sequence[str]) -> list[str]:

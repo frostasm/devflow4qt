@@ -96,8 +96,8 @@ def presets_in_files(
     if has_includes:
         output.unknown(
             f"whether an included file has a preset {name!r} for this computer, which "
-            "would count instead of the build of the tool, because CMake is not "
-            "installed yet"
+            "would count instead of the build that the tool defines, because CMake is "
+            "not installed yet"
         )
         return []
     return [f'"{known}"' for known in names]
