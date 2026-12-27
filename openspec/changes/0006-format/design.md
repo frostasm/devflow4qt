@@ -4,7 +4,7 @@ How `devflow4qt format` works. The requirements are in `specs/`, what a user can
 
 ## Context
 
-`programs.find_programs()` installs a program of the tool and gives its path, `process.ask()` starts a program that changes nothing, and `Output` prints commands, notices and the last line. `format` needs three things that are not there yet: which files count, a result of the formatters that the tool can compare, and a safe way to replace a file.
+`programs.find_programs()` installs a program of the tool and gives its path, `process.ask()` starts a program that changes nothing, `output.keep_output()` (from `run`) keeps standard output for something else than the lines of the tool. `format` needs three things that are not there yet: which files count, a result of the formatters that the tool can compare, and a safe way to replace a file.
 
 ## Modules
 
@@ -12,96 +12,114 @@ How `devflow4qt format` works. The requirements are in `specs/`, what a user can
 |---|---|
 | `formatting.py` | new, the command `format`: its options, the order of the steps, the messages |
 | `sources.py` | new: which files a run is about, what is left out and why, which settings file each file has |
-| `formatters.py` | new: a mirror of files and settings, clang-format and gersemi in it, the files that they refuse |
-| `replacing.py` | new: read a file with what identifies it, and replace it as a whole |
-| `programs.py`, `data/programs.json` | clang-format and gersemi, whose version needs that of its parser for YAML beside it |
-| `data/qt_commands.json` | new: flags and keywords of CMake commands of Qt (adr-0004) |
+| `formatters.py` | new: the types that both formatters share, and the pool that runs several at the same time |
+| `clang_format.py`, `gersemi.py` | new: check settings, format, tell what is refused or left out |
+| `replacing.py` | new: read a file, say why it cannot be replaced, replace it as a whole |
+| `cli.py` | the new command, which hears whether `--` was given, and has no `--jobs` |
+| `programs.py`, `data/programs.json` | clang-format and gersemi, with the version of its parser for YAML |
+| `data/qt_commands.json`, `scripts/qt_commands.py` | new: flags and keywords of CMake commands of Qt, and the script that writes them (adr-0004) |
 | `data/gersemi_settings.py` | new: a script that the Python of gersemi runs, and that prints a `.gersemirc` as JSON |
 | `process.py` | `ask()` can return bytes |
-| `output.py` | a command with a result of its own on standard output |
 
 ## Decisions
 
 ### 1. The order of a run
 
-1. Arguments and the folder of the project.
-2. Which files (2 below), then the settings file of each one. Everything that ends with 2 or 3 because of a path or of git comes here, before anything is installed.
+1. Arguments and the folder of the project. `--` with nothing behind it and no `PATH` before it ends here with 0.
+2. Which files (2 below), then the settings file of each one. Everything that ends with 1, 2 or 3 because of a path or of git comes here, before anything is installed.
 3. The formatters that are needed.
 4. The settings files of this run, each once.
-5. Format in a mirror, compare.
-6. Replace the changed files in the order of their names; print each path as soon as its file is replaced.
+5. Format; nothing in the project is written yet. A result that is equal to the file is forgotten at once.
+6. For each changed file in the order of their names: why it cannot be replaced, or replace it and print its path.
 7. Notices about what was left out, the numbers for each formatter, and the last line when something could not be formatted.
 
-A dry run does the same without 6, and prints the paths only. It leaves out 4 and 5 for a formatter that is not installed.
+A dry run does the same, but in 6 it only asks why a file cannot be replaced: such a file is named on standard error and not on standard output. It leaves out 4 and 5 for a formatter that is not installed. What it cannot foresee, such as a full disk, it does not mention.
+
+Between two files, everywhere, `stop_if_asked()` looks for a signal.
 
 ### 2. Which files
 
-- A named path is resolved with all links in its folder, but not in its last part. Then it is in the project, or in its repository, or outside. The root of the repository is the nearest folder above the project with `.git`; no git is asked for it, so the answer does not depend on git. A `.git` between the project and the file means another repository.
-- git is asked only for folders, and for a path that is not there. `git ls-files -z --cached --deduplicate` and `git ls-files -z --others --exclude-standard`, both with `--literal-pathspecs`, start in the folder of the project without the variables of a hook, which `folder.py` knows already. Two questions, because only files that git does not track are left out below a
-  folder with a `CMakeCache.txt`. For a path that is not there: `git ls-files -z` and `git ls-tree -z HEAD`.
-- Names are bytes: `ask()` gets a variant without decoding, and `os.fsdecode()` makes the paths. Only regular files count: the lists also name links, submodules and removed files (tried).
+- The project and the root of its repository are resolved once. The root is the nearest folder with `.git`, the project itself included, so a submodule can be a project. No git is asked for it.
+- A named path: all links in its folder are followed, `.` and `..` too, and the result is compared with the project and the root. Its last part is not followed: a link is left out.
+- What git names: a file below a folder that is a link now does not count. For this the real path of each folder is compared with its name, once for each folder. Only regular files count: the lists also name links, submodules and removed files (tried).
+- A `.git` in a folder between the project and the file means another repository.
+- Two questions to git, because only files that it does not track are left out below a folder with a `CMakeCache.txt`:
+
+  ```text
+  git --literal-pathspecs ls-files -z --cached -- FOLDER...
+  git --literal-pathspecs ls-files -z --others --exclude-standard -- FOLDER...
+  ```
+
+  They start in the folder of the project, without the variables of a hook, which `folder.py` knows already. A third one only for a path that is not there: `git --literal-pathspecs ls-tree -z --name-only HEAD -- PATH`, when the index does not have exactly this name. In a repository without a commit it ends with 128 (tried): then the last commit has no files.
+- `shutil.which("git")` comes first: without git, a run that needs a folder ends with 3, and a named path that is not there with 2, because nothing shows that it was removed.
+- Names are bytes: `ask()` gets a variant without decoding, and `os.fsdecode()` makes the paths. A set holds them, so each file counts once.
 - When git fails, `Output.failure()` shows the command with its message, and the run ends with 1.
 
 ### 3. Settings
 
-`sources.py` looks for the settings files in the folder of a file and above it up to the root, and keeps the answer for each folder. The files of a run fall into groups: formatter and settings file. A file without one is left out.
+`sources.py` looks for the settings files in the folder of a file and above it up to the root, and keeps the answer for each folder. A file without one is left out. The others fall into groups: the settings file and the language, which is C for `.c`, C++ for the other names, and CMake.
 
-- clang-format: `clang-format --dump-config --assume-filename=FOLDER/x.cpp` ends with 1 for a key that it does not know (tried). When the settings are only for C, this name fails and `x.c` does not, so a second question follows a first one that failed. `DisableFormat: true` in the answer means that the whole group is left out.
-- gersemi: `gersemi_settings.py` reads the file with the YAML of gersemi and prints JSON. So the tool knows `definitions`, `extensions` and `disable_formatting` before gersemi starts, and gersemi never sees `extensions`. Then gersemi gets an empty input with these settings: it names keys that it does not know, wrong values and double definitions, all without a file of the project (tried).
+- clang-format: `clang-format --dump-config FILE` with a file of the group. It ends with 1 for a key that it does not know, and tells `DisableFormat: true`, for which the group is left out. The languages are asked apart, because one settings file can have a section for each (tried by a model).
+- gersemi, in this order:
+  1. `gersemi_settings.py` reads the file with the YAML of gersemi and prints JSON. When `extensions` is not empty, the group is left out, and gersemi never sees this file.
+  2. `gersemi --config FILE -` with an empty input: it refuses wrong values and definitions that are not there, and names keys that it does not know, still with status 0 (tried). So every line of its errors that begins with the path of the settings file means status 2.
+  3. With `disable_formatting: true` the group is left out.
 
-Rejected: a search for words in `.gersemirc`. YAML has too many ways to write the same.
+Rejected: a search for words in `.gersemirc`. YAML has too many ways to write the same. Rejected: `--warnings-as-errors`, which also counts the warnings that the requirements allow.
 
-### 4. The mirror
+### 4. clang-format
 
-The formatters work on copies: a temporary folder in which every file of the run and every settings file on its way up to `/` stands at its own absolute path. The formatters write there with `-i`. Then the tool compares each copy with what it has read.
+`clang-format -- FILE` for each file at its own place, without `-i`. Its standard output is the result, as bytes. So its search for settings, its ignore file with absolute paths and what a settings file inherits are exactly those of the project, and it keeps line ends and foreign bytes (tried).
 
-- One process for many files: 500 CMake files take 0.3 s, 2000 C++ files 3.5 s on slow processors (tried). With standard output each file needs a process of its own, 0.1 s and more for gersemi.
-- Line ends stay: gersemi keeps those of Windows in a file, but not on standard output (tried).
-- A file for which formatting is switched off is simply unchanged, where standard output would be empty (tried).
-- clang-format finds `.clang-format`, `_clang-format` and `.clang-format-ignore` as it would in the project, also what it inherits. An empty `.clang-format-ignore` at the top of the mirror keeps one of `/tmp` out.
-- gersemi gets its settings with `--config`: the JSON of 3 without `definitions` and `extensions`, because it checks these paths even when others are given (tried). `--definitions` has those of the project, with their paths resolved from the folder of `.gersemirc`, and those of the tool.
-- When clang-format or gersemi fails, the group is divided into halves until the refused files are known: both can be asked again for files that are formatted already. For one file among 500 these are about 18 short runs. The messages name the mirror, so they are not shown: clang-format or gersemi is started again with the refused files at their own place, with `--dry-run` or `--check`, and this
-  command is printed.
-- What `.clang-format-ignore` leaves out tells `clang-format --list-ignored`. 18.1.3 does not have it: the notice then says that this version cannot tell it.
-- An empty copy of a file that was not empty is not taken over; the file counts as left out.
+- Nothing for a file that is not empty: `.clang-format-ignore` names it, and it is left out. This works in 18 too, which has no `--list-ignored`.
+- A status other than 0, or no answer in 60 seconds: the file is refused. The message is there already, and `Output.failure()` shows it below the command, which changes nothing and can be pasted.
+- As many at the same time as the tool has processors, at most eight, in threads that each `ask()`. 400 files of 3.6 kB take 8.4 s one after the other and 3.1 s with four (tried on a busy computer).
 
-Rejected: writing in the project with a copy to go back to. After `kill -9` nobody would go back. Rejected: standard output, for the first three points.
+Rejected: a copy of the sources and their settings, formatted with `-i` in one process. It was faster, but absolute patterns and inherited settings do not work in a copy, and a run that fails can leave a damaged one.
 
-The command lines of clang-format can be longer than the system allows: the files go in parts of at most 100,000 bytes of names. Nothing runs at the same time but the workers of gersemi: a project with 5000 files needs some seconds, and this only for all of them.
+### 5. gersemi
 
-### 5. Definitions of Qt
+It starts in 0.1 to 0.2 s, and its standard output turns line ends of Windows into those of Linux, but not `-i` (tried). So it formats copies with `-i`, all files of a group in one process.
 
-`data/qt_commands.json` has for each command its flags, its keywords with one value and those with several. The first list: `qt_add_executable`, `qt_add_library`, `qt_add_plugin`, `qt_add_qml_module`, `qt_add_resources`, `qt_add_translations`, `qt_add_dbus_interfaces`, `qt_add_ui`, `qt_generate_deploy_app_script`, `qt_generate_deploy_qml_app_script`,
-`qt_standard_project_setup`, `qt_policy`, and the same with `qt6_`. A test compares it with the documentation in the source: the keywords come from `cmake_parse_arguments()` in the CMake files of an installed Qt, for those tests that have one.
+- The copies stand in a private temporary folder, flat, with the names `0001`, `0002` and so on. The result does not depend on the name (tried). Nothing takes such a file for a source, not even when `TMPDIR` is in the project, and unusual names never reach gersemi.
+- `--config` gets the JSON of 3.1 with two changes: `definitions` has absolute paths, counted from the folder in which the name `.gersemirc` stands, and one more file, that of 6. So there is one place for all settings, and keys of another version pass through.
+- A result counts only from a run that ended with 0. When a run of several files fails, all copies are written anew, and each file gets a process of its own, as many at the same time as in 4: gersemi writes into the file, and a failed write can leave a shorter file that is still valid. A file whose own run fails is refused. When a copy cannot be written, the run ends with 1 before anything in
+  the project changes, and the message names the temporary folder.
+- An empty result of a file that was not empty is not taken over: the file is left out.
+- For a refused file the message is that of its own run, with the path of the file in place of the copy. The command above it is `gersemi --check` for the file itself, without `--config`: it finds `.gersemirc` and gives the same message, also after the temporary folder is gone. A test pastes it.
+- Commands that gersemi does not know: `unknown command 'NAME'` in its warnings. When another version says it in other words, the notice is missing, and nothing else.
+- `XDG_CACHE_HOME` leads to the temporary folder, because gersemi makes its folder there also with `--no-cache` (seen).
 
-The tool writes one file with a function for each command into the temporary folder. gersemi picks one of two definitions by the path of the file, not by the order of the arguments (tried). So the question of 3 is asked with both; for each command that gersemi names as defined twice, the tool leaves its own out.
+### 6. Definitions of Qt
 
-### 6. Replacing a file
+`data/qt_commands.json` has for each command its flags, its keywords with one value and those with several. `scripts/qt_commands.py` writes it from an installed Qt, as adr-0004 wants it: it lets CMake include the files of Qt with a `cmake_parse_arguments()` of its own that prints what it gets, and calls each command. What a command hands on to another one is added by hand in the script, with the reason. The file says from which
+versions of Qt it comes, and a test with a real Qt runs the script again.
 
-`replacing.py` reads a file once, before the mirror is made: its content, and device, inode, mode, owner, group and number of names from the open file. To replace it:
+The first commands: `qt_add_executable`, `qt_add_library`, `qt_add_plugin`, `qt_add_qml_module`, `qt_add_resources`, `qt_add_translations`, `qt_add_dbus_interfaces`, `qt_generate_deploy_app_script`, `qt_generate_deploy_qml_app_script`, `qt_standard_project_setup`. The names with `qt6_` are added by the code.
 
-1. Open it again without following a link, and compare content and the rest. Something else: "it has changed meanwhile".
-2. Refuse when the user may not write it, or when it has a second name.
-3. Write a new file in the same folder, `.devflow4qt-XXXXXXXX`, with owner, group, extended attributes (which hold the access lists) and mode of the old one. When the system refuses one of them, the reason is named and the new file removed.
-4. `os.replace()`.
+For each group the tool writes one file of functions into the temporary folder. gersemi picks one of two definitions by the path of the file (tried). So when the project has `definitions`, gersemi is asked once more with an empty input and both: for each command that it calls "conflicting" with a file of ours, ours is left out of this group.
 
-A signal is only noted, as everywhere, and looked at between two files, so 1 to 4 always end. Between 1 and 4 an editor can still save: this gap stays (D06). There is no `fsync()`: a file is safe when the tool is killed, but not when the power fails, as with an editor that does the same.
+### 7. Replacing a file
 
-### 7. Output
+`replacing.py` reads a file once: its content and what `fstat()` says. Two functions use this:
 
-`Output` learns that a command has a result of its own: then `command()` prints to standard error in a dry run too, and `result()` prints a path to standard output. `Output.failure()` stays. The paths are counted from the current folder with `os.path.relpath()`, so they can begin with `../`. A name with a control character is quoted by `shlex.quote()` after an escape of this character,
-as `shown()` does it in messages.
+- **why not**, for both kinds of run: no write bit or no right to write, also as `root`; a second name; a folder in which the user may not write; an owner or a group that the user cannot give to a new file.
+- **replace**: write a new file completely in the same folder, `.devflow4qt-XXXXXXXX`, first readable only for the user. Give it the owner and the group, then the extended attributes of the old one, which hold the access lists: what is equal is not set, what only the new one has is removed, and a file system without them has none. The mode comes last. Then open the old file again without following a link,
+  compare content, mode, owner, group and number of names, and call `os.replace()`. If the old file has the new content meanwhile, there is nothing to do. If something else has changed, the file stays, and the message says so. On every way out but the last one the new file is removed.
 
-`tests/rules.py` says that a dry run has only commands on standard output: this rule gets its counterpart for a command with a result.
+A signal is only noted, as everywhere, so this always ends. After the last look an editor can still save: this gap stays (D06), but it is as short as it can be. There is no `fsync()`: the promise is about a tool that is killed, not about a power failure.
 
-### 8. Programs
+Rejected: descriptors of the folder for each step, a lock for the project and a copy to go back to. Nobody but the user changes the folders of the project meanwhile.
 
-- `programs.json` gets `clang-format`, `gersemi` and `pyyaml`. The requirements of gersemi are both packages; from `uv.lock` the lines of both count.
-- gersemi has a part that is compiled for one minor version of Python, so its folder is `gersemi-0.30.0-py3.12`. It starts with the Python of the tool: `python -P -m gersemi` with `PYTHONPATH` only for this process. Without `-P` a `yaml.py` in the current folder would run (tried). The current folder is the mirror anyway.
-- gersemi gets `--no-cache`: its cache says "clean" for a file with an old time (tried).
+### 8. Output
+
+`format` calls `keep_output()` before its first line, in a dry run too. Then the lines of the tool and the output of an installation lead to standard error, and `Output.result()` writes the paths to the kept standard output. The paths are counted from the current folder with `os.path.relpath()`. A name with a control character is quoted as `shown()` does it.
+
+`tests/rules.py` is about builds. `format` gets a sequence of its own, `tests/format_rules.py`, which shares the checks of output, secrets and an unchanged project: the preview changes nothing and names what the real run then changes, only files that count change, the second run writes nothing, a printed command changes nothing.
+
+### 9. Programs
+
+- `programs.json` names the versions of clang-format, gersemi and PyYAML. The folder of gersemi is named by a digest of all requirements, as for a lock with markers: it holds the version of Python too, for which gersemi is compiled, and that of the parser. From `uv.lock` the lines of gersemi and of PyYAML count.
+- gersemi starts with the Python of the tool: `python -P -m gersemi --no-cache` with `PYTHONPATH` only for this process. Without `-P` a `yaml.py` in the current folder would run (tried).
 - `_installed_version()` compares names as Python packages do: the folder of clang-format is spelled `clang_format-23.1.8.dist-info`.
-
-## Risks
-
-- A version of the project that is much older than ours can lack an option. The options used are `-i`, `--dry-run`, `--dump-config` and `--assume-filename` of clang-format, which are old (`--dry-run` is the newest; not tried below 18), and `-i`, `--check`, `--config`, `--definitions` and `--no-cache` of gersemi. A test runs with the oldest version that has a wheel for Python 3.12.
-- `/tmp` in memory: the mirror needs as much as the source files of the project, and is removed at the end, also after a signal.
+- Of clang-format only `--dump-config` and a file are used, so an old version that a project has fixed works too, without an ignore file before 18. gersemi needs `--config`, and packages other than PyYAML are not known: a version of the project before the first one that fits ends with 2 and names this one (D20). A test runs with the oldest version of both that has a wheel for Python 3.12.
