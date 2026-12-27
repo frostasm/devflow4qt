@@ -2,6 +2,7 @@
 
 import os
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from enum import Enum
 from typing import Final, cast
@@ -137,7 +138,9 @@ def tell_who_goes_on(
         options: The value of `UBSAN_OPTIONS` in the run.
         output: Where the notice goes.
     """
-    passed = {entry.name for entry in entries if entry.outcome is ctest.Outcome.PASSED}
+    passed = Counter(
+        entry.name for entry in entries if entry.outcome is ctest.Outcome.PASSED
+    )
     # The report does not tell two tests of one name apart, so a name counts only when
     # each of them takes halt_on_error away.
     keeping = {
@@ -145,13 +148,15 @@ def tell_who_goes_on(
         for test in tests
         if not switched_off_by([test], options)
     }
-    counting = passed - keeping
+    counting = passed.keys() - keeping
     names = switched_off_by(
         [test for test in tests if ctest.same_name(test.name) in counting], options
     )
     if not names:
         return
-    more = f" and {len(names) - 1} more" if len(names) > 1 else ""
+    # Of two tests of one name, only one may have run.
+    number = sum(passed[name] for name in set(map(ctest.same_name, names)))
+    more = f" and {number - 1} more" if number > 1 else ""
     output.notice(
         f"{UBSAN_OPTIONS} is changed by the test {names[0]!r}{more}, so undefined "
         "behavior there is only a message in LastTest.log and no failure; "

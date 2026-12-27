@@ -49,14 +49,14 @@ Rejected: `test` calls `build()` and then CTest. The lock would be free in betwe
 - It runs below the keeper as every other program, and only the keeper has the lock. So nothing goes on when the tool is killed, and no other run can begin meanwhile.
 
 **Only what CMake writes** means: each test file can be read as commands and comments of CMake, and the commands are `add_test()`, `set_tests_properties()`, `set_directory_properties()`, `subdirs()` with names that hold no variable, `else()`, `endif()`, and `if(CTEST_CONFIGURATION_TYPE MATCHES "^(…)$")` with its `elseif()`.
-Everything else, such as an `include()` or a file that is there and cannot be read, leads to a build first. No folder of a text that cannot be read is followed: CTest runs nothing of a text with an error (tried). A folder of `subdirs()` without a test file has no tests: CTest goes on without a word (tried), and every
+Everything else, such as an `include()` or a file that is there and cannot be read, leads to a build first. Below policy `CMP0110` CMake writes the name of a test without quotes, so there are backslashes and parentheses in the arguments too (tried). No folder of a text that cannot be read is followed: CTest runs nothing of a text with an error (tried). A folder of `subdirs()` without a test file has no tests: CTest goes on without a word (tried), and every
 project has such a folder that calls `add_subdirectory()` before `enable_testing()`.
 
 A `CTestCustom.cmake` or `CTestCustom.ctest` in the build folder leads to a build first too: CTest runs it as a script also for the question (tried), so it can start anything.
 
 **What an earlier run has left.** CMake writes the test file of a folder where testing is switched on, and leaves the old one where it is not. There CTest goes on running the old tests (tried, for the project and for a folder below it). The time of the file does not tell which case it is: CMake below 4.0 does not touch a file that
 would stay the same (tried with 3.21, 3.28, 3.31 and 4.0 to 4.4). So before configuring the tool adds a line to every test file of CMake in the build folder and in those that its files name, a comment that marks it. CMake writes the file anew when testing is on (tried with 3.28 and 4.4), and what still has the mark afterwards is old. One that no other names now can be named
-again after configuring, so all are marked, but none in a folder with a `CMakeCache.txt` or a `.git` of its own that nothing names: another run can be at work there. A file that was not known then, such as one outside of the build folder that was left out for a run, is old when it was changed last before the marking, by the clock of the file system.
+again after configuring, so all are marked, but none in a folder with a `CMakeCache.txt` or a `.git` of its own that nothing names: another run can be at work there. A list that another run of CMake writes, because its folder has a `CMakeCache.txt` or because it is a link, is never marked and never old, also when a file of this build names it, as for an `ExternalProject`: this configuring says nothing about it. A file that was not known then, such as one outside of the build folder that was left out for a run, is old when it was changed last before the marking, by the clock of the file system.
 Below 4.0 that can also be a list that would only stay the same; the run then ends once without need, and the next one passes. When configuring fails, the comment does no harm. A file without the first line of CMake is not marked.
 
 - in the build folder itself: the project has no tests;
@@ -120,7 +120,7 @@ Only when standard output is no terminal and there is no `--verbose`, `run()` re
 - After a request to stop, an output whose reader has gone leads to nothing, and the other one stays: Ctrl-C in `devflow4qt test | tee log` ends `tee` too, and the last line still comes.
 - When writing fails, because the reader has gone or the disk is full, `run()` closes the pipe of the keeper too, reads on without printing, waits for the keeper, and raises only then. Nothing is running any more when it returns.
 
-`progress.py` gets the number and name of every test of the list, because CTest adds fixtures to the chosen ones by itself. It leaves out two forms of lines:
+`progress.py` gets the number and name of each chosen test and of each test that sets a fixture up or cleans it up, because CTest adds those by itself. It leaves out two forms of lines:
 
 | Line | Left out when |
 |---|---|
@@ -171,4 +171,5 @@ When CMake is not installed yet and a preset is named, its folder and its variab
 - **The order of the two streams.** The output of CTest goes through the tool, its errors do not. In one file with `2>&1`, an error can stand a few lines too early.
 - **Other tests in the run than in the list**, because an included file says something else each time. Only a chosen test without a result is noticed.
 - **An answer that was asked before the build** counts afterwards as long as no test file has changed since. A build step that changes how tests are found, and no test file, is not noticed. The same holds for one that configures the project again, switches off tests of the first configuring and leaves their list.
+- **A list written by hand that names a folder only under a condition.** The tool follows each `subdirs()`, also below an `if()` that does not hold. CMake writes none like that.
 - **A dry run after a change of the project.** It takes the last configuring for true, so it can be wrong about `UBSAN_OPTIONS` when the flags of a target have changed since.

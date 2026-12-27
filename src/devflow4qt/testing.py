@@ -46,9 +46,9 @@ SUMMARY: Final = "build the project and run its tests"
 DESCRIPTION: Final = """\
 Build a Qt 6 project as "build" does, and run its tests with CTest.
 
-It configures the project and builds its default target first, in every run, in
-the folder build/NAME of the project, or in the binaryDir of its preset NAME.
-When this fails, no test runs. A test of a program outside of this target
+It configures the project and builds its default target first, in the folder
+build/NAME of the project, or in the binaryDir of its preset NAME. When this
+fails, no test runs. A test of a program outside of this target
 (EXCLUDE_FROM_ALL), or of an installation, runs what is there, which can be
 old. The options for the build are those of "build", whose help says more
 about build folders and the choice of a Qt.
@@ -220,12 +220,13 @@ class _Steps(Steps):
             run(running, self._output)
             return ready.last
         tests = self._tests_after_building(ready)
-        status = _run_ctest(running, ready, tests, self._output)
+        chosen = ctest.chosen(tests, self._given.names, self._given.labels)
+        fixtures = [test for test in tests if test.is_fixture]
+        status = _run_ctest(running, ready, [*chosen, *fixtures], self._output)
         entries = read_results(ready, status, ready.chosen.folder / _REPORT)
         if is_checked:
             options = running.environment(os.environ)[UBSAN_OPTIONS]
             tell_who_goes_on(tests, entries, options, self._output)
-        chosen = ctest.chosen(tests, self._given.names, self._given.labels)
         return last_line(ready, status, entries, tests, chosen)
 
     @override
@@ -339,7 +340,8 @@ def _run_ctest(
     Args:
         running: The command of CTest.
         ready: The build folder.
-        tests: All tests, since CTest adds fixtures to the chosen ones.
+        tests: Every test that can run: the chosen ones, and the fixtures, of which
+            CTest adds those that they need.
         output: Where the command goes; when it is short, CTest's lines about the start
             and the success of a test are left out.
 
@@ -426,8 +428,8 @@ def _old_tests(files: Sequence[Path], status: Status) -> ToolError:
     line = shlex.join(["rm", *(str(_typed(file)) for file in files)])
     return ToolError(
         f"CMake has left the tests of an earlier run registered in {folders}, as it "
-        "does where testing is switched off, and CTest would run them; remove the old "
-        f"lists and run the command again{offered(line)}",
+        "does where testing is switched off, and CTest would run them; run the command "
+        f"again after removing the old lists{offered(line)}",
         status,
     )
 
@@ -461,11 +463,10 @@ def _what_does_not_fit(
         problems.append(_unknown_names(names, tests))
     if labels:
         problems.append(_unknown_labels(labels, tests))
-    if problems and build_type:
-        problems[0] = f"{_for_the(build_type)}, {problems[0]}"
-    elif not problems and not ctest.chosen(tests, given.names, given.labels):
+    if not problems and not ctest.chosen(tests, given.names, given.labels):
         problems.append(_names_without_labels(given))
-    return "; ".join(problems)
+    text = "; ".join(problems)
+    return f"{_for_the(build_type)}, {text}" if text and build_type else text
 
 
 def _unknown_names(names: Sequence[str], tests: Sequence[ctest.Test]) -> str:

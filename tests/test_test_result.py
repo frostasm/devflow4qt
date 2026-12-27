@@ -372,7 +372,7 @@ add_test(NAME answer COMMAND check)
     assert end(tool("test", cwd=project)) == (0, f"{MARK}1 test passed {IN_DEV}")
     said = " ".join(tool("test", "--help", cwd=project).out.split())
     assert (
-        "It configures the project and builds its default target first, in every run"
+        "It configures the project and builds its default target first, in the folder"
     ) in said
     assert (
         "A test of a program outside of this target (EXCLUDE_FROM_ALL), or of an "

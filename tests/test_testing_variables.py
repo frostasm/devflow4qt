@@ -354,9 +354,7 @@ def test_a_caller_that_goes_on_after_a_finding_gets_no_notice(
     ("second", "named"),
     [
         pytest.param({}, None, id="one of them keeps it"),
-        pytest.param(
-            {"ENVIRONMENT": sets("")}, "'io' and 1 more", id="both take it away"
-        ),
+        pytest.param({"ENVIRONMENT": sets("")}, "'io'", id="both take it away"),
     ],
 )
 def test_a_name_of_two_tests_counts_only_when_both_switch_it_off(

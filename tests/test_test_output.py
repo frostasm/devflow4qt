@@ -165,6 +165,27 @@ def test_output_that_looks_like_ctest(tool: Tool, tmp_path: Path) -> None:
     assert "    Start 1: outer" not in lines
 
 
+def test_the_line_of_a_test_that_does_not_run(tool: Tool, tmp_path: Path) -> None:
+    """A test that is neither chosen nor a fixture cannot start in this run."""
+    body = """
+enable_testing()
+add_test(NAME outer COMMAND sh -c "echo '    Start 2: inner'; exit 1")
+add_test(NAME inner COMMAND true)
+add_test(NAME start COMMAND true)
+add_test(NAME stop COMMAND true)
+add_test(NAME net COMMAND true)
+set_tests_properties(start PROPERTIES FIXTURES_SETUP server)
+set_tests_properties(stop PROPERTIES FIXTURES_CLEANUP server)
+set_tests_properties(net PROPERTIES FIXTURES_REQUIRED server)
+"""
+    project = write_project(tmp_path / "demo", body)
+    result = tool("test", "outer", "net", cwd=project)
+    assert result.status == 1
+    assert re.findall(r"^ +Start.*$", result.out, re.MULTILINE) == [
+        "    Start 2: inner"
+    ]
+
+
 @pytest.mark.scenario("test", "Everything")
 def test_everything(tool: Tool, tmp_path: Path) -> None:
     project = write_project(tmp_path / "demo", PASSING)

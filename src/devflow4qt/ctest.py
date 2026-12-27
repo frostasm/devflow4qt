@@ -19,6 +19,9 @@ from devflow4qt.process import Command, ask
 
 # CTest reads the test files of a whole project before it answers.
 LIST_LIMIT: Final = 600.0  # seconds
+_WAITS: Final = (
+    "the command above shows where it waits, such as in a file of TEST_INCLUDE_FILES"
+)
 # CTest compiles an expression into at most 65535 bytes. A larger one it calls too big,
 # and then it runs nothing and ends with 0.
 EXPRESSION_LIMIT: Final = 60_000
@@ -37,6 +40,9 @@ _LAST_LOG: Final = Path("Testing/Temporary/LastTest.log")
 _ASIDE: Final = ".devflow4qt"
 # How the part of a test begins in the log of a run; a question names no test there.
 _OF_A_TEST: Final = re.compile(rb" *\d+/\d+ Testing: ")
+
+# The properties of a test that belongs to a fixture.
+_FIXTURE: Final = frozenset(("FIXTURES_SETUP", "FIXTURES_CLEANUP"))
 
 # What CTest writes into its report, of a test that it has not run.
 _NOT_RUN: Final = "notrun"
@@ -60,16 +66,19 @@ _SPACE: Final = r"[ \t\r\n]"
 # groups below keep a text from reaching past its end.
 _BRACKET: Final = r"\[(?P<level>=*)\[(?P<bracketed>.*?)\](?P=level)\]"
 _QUOTED: Final = r'"(?:[^"\\]++|\\.)*+"'
-_WORD: Final = r'(?!\[=*\[)[^ \t\r\n()#"\\]++'
+_WORD: Final = r'(?!\[=*\[)(?:[^ \t\r\n()#"\\]|\\.)++'
 _COMMENT: Final = r"#(?!\[=*\[)[^\n]*"  # one to the end of its line
 # What can stand between two commands: space, or a comment.
 _GAP: Final = re.compile(rf"{_SPACE}++|{_COMMENT}|#{_BRACKET}", re.DOTALL)
-# CTest wants every command in lines of its own.
-_COMMAND: Final = re.compile(
-    rf"(?P<name>\w++)[ \t]*\((?P<arguments>(?>{_SPACE}++|{_QUOTED}|{_BRACKET}|{_WORD})*)"
-    rf"\)(?=[ \t\r]*(?:{_COMMENT})?(?:\n|\Z))",
+_NAME: Final = re.compile(r"(?P<name>\w++)[ \t]*\(")
+# The arguments up to a parenthesis: below policy CMP0110, CMake writes the name of a test
+# as it is, so there can be parentheses in the arguments.
+_UP_TO_PARENTHESIS: Final = re.compile(
+    rf"(?>{_SPACE}++|{_QUOTED}|#?{_BRACKET}|{_COMMENT}|{_WORD})*+(?P<sign>[()])",
     re.DOTALL,
 )
+# CTest wants every command in lines of its own.
+_END_OF_LINE: Final = re.compile(rf"[ \t\r]*(?:{_COMMENT})?(?:\n|\Z)")
 _SUBDIRS: Final = "subdirs"
 # The arguments of a whole `subdirs()`, and one of them. `$` stands for a variable, whose
 # value nobody knows here.
@@ -123,6 +132,11 @@ class Test:
     name: str
     labels: tuple[str, ...]
     properties: Mapping[str, object]
+
+    @property
+    def is_fixture(self) -> bool:
+        """Whether it sets a fixture up or cleans it up."""
+        return not _FIXTURE.isdisjoint(self.properties)
 
 
 class Outcome(Enum):
@@ -202,8 +216,8 @@ def mark_test_files(folder: Path) -> Marking:
 
     Marked are all that stand below it, also in a folder that is left out just now, but
     not in one with a build or a repository of its own, where another run can be at work.
-    Those that they name are marked too, wherever they stand. Only files that CMake has
-    written get the mark.
+    Those that they name are marked too, wherever they stand, but for those of another
+    build. Only files that CMake has written get the mark.
 
     Args:
         folder: The build folder.
@@ -222,7 +236,8 @@ def mark_test_files(folder: Path) -> Marking:
         raise _cannot_mark(folder, error) from error
     files = _reached([folder, *_folders_with_tests(folder)])
     for file in files:
-        _mark(file)
+        if not _is_of_another_build(file, folder):
+            _mark(file)
     return Marking(frozenset(files), begun)
 
 
@@ -233,6 +248,18 @@ def _folders_with_tests(build: Path) -> Iterator[Path]:
             folders.clear()  # so `walk()` leaves out what is below too
         elif _TEST_FILE in files:
             yield current
+
+
+def _is_of_another_build(file: Path, build: Path) -> bool:
+    """Whether another run of CMake writes a test file, as for an `ExternalProject`.
+
+    Such a file says nothing about this configuring, also when a file of it names it. A
+    link leads to such a file, since CMake makes none here.
+    """
+    folder = file.parent
+    # Unlike `Path.exists()`, this does not raise for a folder that nobody can search.
+    has_cache = os.path.exists(folder / CACHE)  # noqa: PTH110
+    return file.is_symlink() or (folder != build and has_cache)
 
 
 def _mark(file: Path) -> None:
@@ -262,7 +289,7 @@ def old_files(files: TestFiles, marking: Marking) -> list[Path]:
 
     A file of CMake that nobody knew then is old when it was changed last before. One
     below the build folder that only names folders registers no test and is left out;
-    that of the build folder itself always counts.
+    that of the build folder itself always counts. The file of another build never does.
 
     Args:
         files: What `test_files()` returns now.
@@ -272,7 +299,7 @@ def old_files(files: TestFiles, marking: Marking) -> list[Path]:
     old = []
     for file, (_, changed) in files.items():
         text = _text(file)
-        if text is None:
+        if text is None or (root and _is_of_another_build(file, root.parent)):
             continue
         is_unknown = file not in marking.files and text.startswith(_GENERATED)
         if _is_marked(text) or (is_unknown and changed < marking.begun):
@@ -340,20 +367,38 @@ def _commands(text: str) -> Commands | None:
     """Return the commands in a text of CMake.
 
     Returns:
-        None when a part of it is none, or one that CMake does not write into a test
-        file, such as brackets in the arguments. CMake runs nothing of a text with an
-        error.
+        None when a part of it is none. CMake runs nothing of a text with an error.
     """
     commands = []
     place = 0
     while place < len(text):
-        part = _GAP.match(text, place) or _COMMAND.match(text, place)
+        if gap := _GAP.match(text, place):
+            place = gap.end()
+            continue
+        name = _NAME.match(text, place)
+        end = _end_of_arguments(text, name.end()) if name else None
+        if name is None or end is None or not _END_OF_LINE.match(text, end):
+            return None
+        commands.append((name["name"], text[name.end() : end - 1]))
+        place = end
+    return commands
+
+
+def _end_of_arguments(text: str, place: int) -> int | None:
+    """Return the place behind the parenthesis that ends the arguments of a command.
+
+    Args:
+        text: The text of CMake.
+        place: Where the arguments begin.
+    """
+    depth = 1
+    while depth:
+        part = _UP_TO_PARENTHESIS.match(text, place)
         if part is None:
             return None
-        if part.re is _COMMAND:
-            commands.append((part["name"], part["arguments"]))
+        depth += 1 if part["sign"] == "(" else -1
         place = part.end()
-    return commands
+    return place
 
 
 def _subfolders(commands: Commands | None) -> list[str]:
@@ -410,7 +455,7 @@ def list_tests(
     """
     with _log_kept(folder):
         try:
-            answer = ask(asking, limit=LIST_LIMIT, lock=lock)
+            answer = ask(asking, limit=LIST_LIMIT, lock=lock, helps=_WAITS)
         except ToolError:
             output.failure(asking.text(), "")
             raise
@@ -453,13 +498,10 @@ def _log_kept(folder: Path) -> Generator[None]:
             else:
                 log.unlink(missing_ok=True)
         except OSError as error:
-            text = (
-                f"cannot put {shown(log)} back as it was: {error.strerror}; "
-                "allow writing in its folder"
-            )
-            if was_there:
-                text += f", and move {shown(aside)} there, the log of the last run"
-            raise ToolError(text) from error
+            what = f"put {shown(log)} back" if was_there else f"remove {shown(log)}"
+            raise ToolError(
+                f"cannot {what}: {error.strerror}; allow writing in its folder"
+            ) from error
 
 
 def _is_of_a_run(log: Path) -> bool:

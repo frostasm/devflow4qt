@@ -393,7 +393,11 @@ def _split(outputs: Iterable[bytes]) -> Iterator[list[bytes]]:
 
 
 def ask(
-    command: Command, *, limit: float = QUESTION_LIMIT, lock: int | None = None
+    command: Command,
+    *,
+    limit: float = QUESTION_LIMIT,
+    lock: int | None = None,
+    helps: str = "try it again",
 ) -> subprocess.CompletedProcess[str]:
     """Run a short program that changes nothing, and return its answer.
 
@@ -407,13 +411,14 @@ def ask(
             so it also ends when the tool is killed, and gets time to end after a request
             to stop. Then the status is as a shell says it, and 127 when the program cannot
             start.
+        helps: What the message says that helps when it takes too long.
 
     Raises:
         Stopped: A signal has asked the tool to stop.
         ToolError: The program cannot start or takes too long.
     """
     if lock is not None:
-        return _ask_below_keeper(command, limit, lock)
+        return _ask_below_keeper(command, limit, lock, helps)
     _request.check()
     try:
         program = subprocess.Popen(
@@ -431,7 +436,7 @@ def ask(
         raise _cannot_start(command, error) from error
     with program:
         try:
-            answer = _answer_of(program, command, limit)
+            answer = _answer_of(program, command, limit, helps)
         finally:
             if program.returncode is None:
                 os.kill(program.pid, signal.SIGKILL)
@@ -441,7 +446,7 @@ def ask(
 
 
 def _ask_below_keeper(
-    command: Command, limit: float, lock: int
+    command: Command, limit: float, lock: int, helps: str
 ) -> subprocess.CompletedProcess[str]:
     """Do what `ask()` does with a lock."""
     deadline = time.monotonic() + limit
@@ -452,7 +457,7 @@ def _ask_below_keeper(
                 text.extend(part)
             _request.check()
             if time.monotonic() >= deadline:
-                raise _no_answer(command, limit)
+                raise _no_answer(command, limit, helps)
     status = shell_status(keeper.returncode)
     # Read as `subprocess` does it without a lock.
     texts = [
@@ -463,7 +468,7 @@ def _ask_below_keeper(
 
 
 def _answer_of(
-    program: subprocess.Popen[str], command: Command, limit: float
+    program: subprocess.Popen[str], command: Command, limit: float, helps: str
 ) -> tuple[str, str]:
     """Wait for the end of a question, and return its output and its errors."""
     deadline = time.monotonic() + limit
@@ -473,13 +478,13 @@ def _answer_of(
         except subprocess.TimeoutExpired:
             _request.check()
             if time.monotonic() >= deadline:
-                raise _no_answer(command, limit) from None
+                raise _no_answer(command, limit, helps) from None
 
 
-def _no_answer(command: Command, limit: float) -> ToolError:
+def _no_answer(command: Command, limit: float, helps: str) -> ToolError:
     """Return the end of a tool that has waited long enough for a question."""
     name = Path(command.args[0]).name
-    return ToolError(f"{name} gave no answer within {limit:g} seconds; try it again")
+    return ToolError(f"{name} gave no answer within {limit:g} seconds; {helps}")
 
 
 def _cannot_start(command: Command, error: OSError) -> ToolError:

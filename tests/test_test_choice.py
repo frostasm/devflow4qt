@@ -87,10 +87,12 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[Command]:
     """The questions to CTest, which are asked all the same, each with the lock."""
     questions: list[Command] = []
 
-    def watched(command: Command, *, limit: float, lock: int | None) -> object:
+    def watched(
+        command: Command, *, limit: float, lock: int | None, helps: str
+    ) -> object:
         assert lock is not None
         questions.append(command)
-        return ask(command, limit=limit, lock=lock)
+        return ask(command, limit=limit, lock=lock, helps=helps)
 
     monkeypatch.setattr(ctest, "ask", watched)
     return questions
@@ -386,7 +388,7 @@ def test_a_name_without_this_label(tool: Tool, tmp_path: Path) -> None:
     result = tool("test", "io", "--label", "slow", cwd=project)
     assert end(result) == (
         2,
-        "devflow4qt: 'io' does not have the label 'slow'; "
+        "devflow4qt: for the build type Debug, 'io' does not have the label 'slow'; "
         "leave out the names or --label",
     )
     assert not (project / DEV / "built").exists()
@@ -461,8 +463,7 @@ def test_what_does_not_fit(
 ) -> None:
     body = f"{LABELED}noted_test(parser.numbers)\n"
     project = write_project(tmp_path / "demo", body)
-    start = OF_DEBUG if said.startswith("no test") else "devflow4qt: "
-    assert end(tool("test", *words, cwd=project)) == (2, f"{start}{said}")
+    assert end(tool("test", *words, cwd=project)) == (2, f"{OF_DEBUG}{said}")
 
 
 def test_a_label_in_a_project_without_labels(tool: Tool, tmp_path: Path) -> None:
@@ -713,8 +714,8 @@ endif()
 """
 OLD_LISTS: Final = (
     "devflow4qt: CMake has left the tests of an earlier run registered in {}, as it "
-    "does where testing is switched off, and CTest would run them; remove the old lists "
-    "and run the command again: "
+    "does where testing is switched off, and CTest would run them; run the command again "
+    "after removing the old lists: "
 )
 
 

@@ -198,6 +198,10 @@ def test_the_names_of_folders_are_texts_of_cmake(
         'add_test("a" "true") # more',
         '#[==[\ninclude("x")\n#]==]',
         '#[[a]] add_test("a" "true")',
+        r'add_test(io\ \(fast\)\" "true")',
+        'add_test(f(x (y)) "true")',
+        'add_test(a"b c"d "true")',
+        'add_test("a" # one ) of (\n    "true" #[[ ) ]] word)',
     ],
 )
 def test_text_of_cmake_is_certain(line: str, tmp_path: Path) -> None:
@@ -223,6 +227,8 @@ def test_text_of_cmake_is_certain(line: str, tmp_path: Path) -> None:
         '#[[a]] include("x")',
         '#[==[\ninclude("x")\n#]=]',
         'add_test("a" "true") add_test("b" "true")',
+        'add_test(f(x "true")',
+        'add_test(f)x) "true")',
         'if(CTEST_CONFIGURATION_TYPE OR EXISTS "x")',
         f'if({CONFIGURATION} OR EXISTS "x")',
         'if(CTEST_CONFIGURATION_TYPE MATCHES "Debug")',
@@ -296,6 +302,27 @@ def test_a_folder_that_only_seems_to_be_named(text: str, tmp_path: Path) -> None
     ctest.mark_test_files(build)
     assert file.read_bytes() == other.encode()
     assert list(ctest.test_files(build)) == [build / TEST_FILE]
+
+
+def test_names_that_cmake_writes_as_they_are(
+    programs: dict[str, Program], tmp_path: Path
+) -> None:
+    """Below CMP0110 a name is written without quotes, and the folders stand behind."""
+    body = r"""
+cmake_policy(VERSION 3.18)
+add_subdirectory(child)
+enable_testing()
+add_test(NAME "io\\ fast" COMMAND true)
+add_test(NAME "f(x)" COMMAND true)
+add_test(NAME [[a"b c"d]] COMMAND true)
+"""
+    files = {"child/CMakeLists.txt": CHILD}
+    build = configured(programs, write_project(tmp_path, body, files=files))
+    child = build / "child" / TEST_FILE
+    assert r"add_test(io\ fast " in (build / TEST_FILE).read_text("utf-8")
+    assert list(ctest.test_files(build)) == [build / TEST_FILE, child]
+    assert is_certain(build)
+    assert configured_again(programs, build, "-DCHILD_TESTS=OFF") == [child]
 
 
 def test_a_folder_that_only_an_argument_of_a_test_names(
@@ -472,17 +499,19 @@ def test_which_files_get_the_mark(tmp_path: Path) -> None:
     test = f'{HEADER}add_test("a" "true")\n'
     marked_files = {
         build: f'{HEADER}subdirs("reached")\nsubdirs("{outside}")\n'
-        'subdirs("named repository")\n',
+        'subdirs("named repository")\nsubdirs("named build")\n',
         build / "reached": test,
         build / "named repository": test,
         build / "left out": f'{HEADER}subdirs("{tmp_path / "named by it"}")\n',
         build / "left out/deeper": test,
+        build / "named build/below": test,
         outside: test,
         tmp_path / "named by it": test,
     }
     other_files = {
         build / "by hand": 'add_test("a" "true")\n',
         build / "another build": test,
+        build / "named build": f'{HEADER}subdirs("below")\n',
         build / "another build/below": test,
         build / "deeper/repository": test,
         build / "work tree/below": test,
@@ -492,8 +521,11 @@ def test_which_files_get_the_mark(tmp_path: Path) -> None:
     for folder, text in (marked_files | other_files).items():
         written(folder, text)
     (build / "link").symlink_to(tmp_path / "linked")
+    (build / "link to a file").mkdir()
+    (build / "link to a file" / TEST_FILE).symlink_to(tmp_path / "linked" / TEST_FILE)
     (build / "CMakeCache.txt").touch()
     (build / "another build/CMakeCache.txt").touch()
+    (build / "named build/CMakeCache.txt").touch()
     (build / "work tree/.git").touch()
     for repository in ("named repository", "deeper/repository"):
         (build / repository / ".git").mkdir()
@@ -526,6 +558,19 @@ def test_a_build_folder_that_has_gone(tmp_path: Path) -> None:
         f"cannot mark {folder}: No such file or directory; allow reading and writing it"
     )
     assert error.value.status == Status.WRONG
+
+
+@pytest.mark.parametrize("begun", [0, 2**62], ids=["marked", "unknown"])
+def test_the_list_of_another_build_is_never_old(begun: int, tmp_path: Path) -> None:
+    """Only another run of CMake writes it, such as that of an `ExternalProject`."""
+    written(tmp_path, 'subdirs("inner")\n')
+    text = f'{HEADER}add_test("a" "true")\n{MARK.decode()}'
+    inner = written(tmp_path / "inner", text)
+    files = ctest.test_files(tmp_path)
+    marking = ctest.Marking(frozenset(), begun)
+    assert ctest.old_files(files, marking) == [inner / TEST_FILE]
+    (inner / "CMakeCache.txt").touch()
+    assert ctest.old_files(files, marking) == []
 
 
 def test_which_marked_files_are_old(tmp_path: Path) -> None:
@@ -837,7 +882,8 @@ def test_a_list_that_takes_too_long(
         with pytest.raises(ToolError) as error:
             ctest.list_tests(command, build, Output(), lock)
         assert str(error.value) == (
-            "ctest gave no answer within 0.5 seconds; try it again"
+            "ctest gave no answer within 0.5 seconds; the command above shows where it "
+            "waits, such as in a file of TEST_INCLUDE_FILES"
         )
         assert marked(mark) == []
     assert capfd.readouterr() == ("", f"{command.text()}\n")
@@ -1019,11 +1065,12 @@ def test_a_log_that_cannot_be_put_back(there: bool, tmp_path: Path) -> None:
     finally:
         log.parent.chmod(0o755)
     aside = log.with_name(f"{log.name}.devflow4qt")
-    said = f"cannot put {log} back as it was: Permission denied; allow writing in its folder"
-    more = f", and move {aside} there, the log of the last run" if there else ""
-    assert str(error.value) == said + more
+    what = f"put {log} back" if there else f"remove {log}"
+    assert str(error.value) == (
+        f"cannot {what}: Permission denied; allow writing in its folder"
+    )
     assert error.value.status == Status.FAILED
-    if there:
+    if there:  # the next question puts it back
         assert aside.read_bytes() == b"the last run"
 
 
