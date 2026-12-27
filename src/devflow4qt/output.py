@@ -5,7 +5,7 @@ import errno
 import os
 import signal
 import sys
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
@@ -113,6 +113,12 @@ def shown(path: Path | str) -> str:
     """Return a path for a message, which has to stay one line."""
     text = str(path)
     return text if text.isprintable() else repr(text)
+
+
+def listed(names: Sequence[str]) -> str:
+    """Return one or more names for a message: `A`, `A and B` or `A, B and C`."""
+    *others, last = names
+    return f"{', '.join(others)} and {last}" if others else last
 
 
 def unreadable(error: OSError) -> ToolError:

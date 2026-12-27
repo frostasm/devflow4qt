@@ -72,6 +72,8 @@ def test_the_overview(tool: Tool, tmp_path: Path) -> None:
     assert re.findall(r"^    (\S+) +(.+)$", listed, re.MULTILINE) == [
         (name, OWN[name].summary) for name in COMMANDS
     ]
+    # Who has seen that a build can remove files wants to know who removes a folder.
+    assert "It never removes a build folder" in " ".join(asked.out.split())
     statuses = asked.out.partition("\nexit status:\n")[2].partition("\n\n")[0]
     assert re.findall(r"^  (\d)  \S", statuses, re.MULTILINE) == [
         str(status.value) for status in Status

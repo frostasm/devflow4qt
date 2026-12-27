@@ -36,14 +36,14 @@ exit status:
   0  done
   1  it failed, or it was stopped
   2  wrong arguments or settings
-  3  something is missing, such as uv, a compiler or Qt; the output says how
-     to get it
+  3  something is missing, such as uv, a compiler or a Qt that fits; the
+     output says how to get it
 """
 _ABOUT: Final = """\
 It starts CMake and Ninja, which it installs with uv into
 ~/.local/share/devflow4qt, or below XDG_DATA_HOME, and prints each command that
-it starts. It builds in the folder build/ of a project and removes no build
-folder."""
+it starts. It builds in the folder build/ of a project. It never removes a
+build folder: delete one that you do not need any more."""
 _EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
   {COMMAND} build

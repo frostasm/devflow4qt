@@ -10,6 +10,7 @@ from devflow4qt.build_choice import (
     DEFAULT_BUILD,
     Build,
     choose_build,
+    tell_values_for_one_run,
     variables_for_presets,
 )
 from devflow4qt.cmake import (
@@ -213,6 +214,7 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
         tell_failed_runs(found, defines, output)
         fresh = check_retry(given, chosen, found, programs[_CMAKE])
         kept = kept_qt(given, chosen, found, choice)
+        tell_values_for_one_run(chosen, defines, output)
         command, program = configure_command(
             cmake,
             ninja,

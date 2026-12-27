@@ -1,14 +1,16 @@
 """What a run builds: a preset of the project, or a build of the tool."""
 
 import os
-from collections.abc import Mapping
+import shlex
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
+from devflow4qt.defines import values_of
 from devflow4qt.folder import BUILDS
 from devflow4qt.foretell import presets_in_files
-from devflow4qt.output import Output, Status, ToolError, shown
+from devflow4qt.output import Output, Status, ToolError, listed, shown
 from devflow4qt.presets import Preset, ask_preset, list_presets
 from devflow4qt.process import Value, Variable
 
@@ -118,12 +120,40 @@ def choose_build(
         raise ToolError(f"there is no build {name!r}; {choice}", Status.WRONG)
     if presets and name == DEFAULT_BUILD:
         output.notice(
-            f"the project has presets, but none is {name}, so this is the build of the "
-            f"tool; choose one with --preset: {presets}"
+            f"no preset of the project is named {name}, so this is the "
+            f"{_BUILD_TYPES[name]} build of the tool; choose a preset with --preset: "
+            f"{presets}"
         )
     place = Path(BUILDS, name)
     output.detail(f"no preset; the build {name} of the tool in {place} ({origin})")
     return Build(project, place, _BUILD_TYPES[name], tool_build=name)
+
+
+def tell_values_for_one_run(
+    chosen: Build, defines: Iterable[str], output: Output
+) -> None:
+    """Name the variables of this run that its preset sets to another value.
+
+    Args:
+        chosen: What is built.
+        defines: The `-D` of this run.
+        output: Where the notice goes.
+    """
+    if not chosen.preset:
+        return
+    of_preset = chosen.preset.values
+    options = [
+        shlex.quote(f"-D{name}")
+        for name, value in values_of(defines).items()
+        if of_preset.get(name, value) != value
+    ]
+    if not options:
+        return
+    count, them = ("counts", "it") if len(options) == 1 else ("count", "them")
+    output.notice(
+        f"{listed(options)} {count} for this run only, because the preset "
+        f"{chosen.preset.name!r} sets {them} in every run"
+    )
 
 
 def variables_for_presets(ninja: Path) -> dict[str, Value]:

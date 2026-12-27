@@ -68,8 +68,8 @@ def tell_unknown_preset(
 def tell_unknown_program(output: Output) -> None:
     """Say that nobody knows yet whether the build program can be asked to print less."""
     output.unknown(
-        "whether the build program is a Ninja with the option --quiet; "
-        "then the last command ends with -- --quiet"
+        "whether the last command ends with -- --quiet, which leaves out the progress "
+        "of Ninja"
     )
 
 

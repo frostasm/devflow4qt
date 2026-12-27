@@ -308,8 +308,8 @@ def test_presets_without_dev(
     )
     assert cmake_lines(result.err)[0] == of_the_tool(programs)
     assert notices(result.err) == [
-        "the project has presets, but none is dev, so this is the build of the tool; "
-        """choose one with --preset: "one" - The first, '"number two" - \\x1b[31mred'"""
+        "no preset of the project is named dev, so this is the Debug build of the tool; "
+        """choose a preset with --preset: "one" - The first, '"number two" - \\x1b[31mred'"""
     ]
     release = tool("build", "--preset", "release", cwd=project)
     assert (release.status, notices(release.err)) == (0, [])
@@ -517,9 +517,11 @@ def test_a_retry_with_a_preset(
         )
         assert notices(result.err) == [
             "the run before did not finish configuring, so its -DC=2 and "
-            "'-DD:STRING=2 x' count again"
+            "'-DD:STRING=2 x' count again",
+            "-DB counts for this run only, because the preset 'mine' sets it in every "
+            "run",
         ]
-        assert notices(dry.err)[0] == notices(result.err)[0]
+        assert notices(dry.err)[:2] == notices(result.err)
     cache = read_cache(project / "build/mine")
     assert [cache[name] for name in "ABCDE"] == ["1", "3", "2", "2 x", ""]
     again = tool("build", "--preset", "mine", cwd=project)
@@ -542,6 +544,32 @@ def test_the_options_of_a_failed_run(tool: Tool, tmp_path: Path) -> None:
     assert notices(result.err) == [
         "the run before did not finish configuring, so its -DB=2 counts again"
     ]
+
+
+@pytest.mark.scenario("build", "Variable that a preset sets too")
+def test_variables_that_a_preset_sets_too(tool: Tool, tmp_path: Path) -> None:
+    """Those with the value of the preset and those that it does not set stay as given."""
+    project = write_project(tmp_path / "demo", STEP)
+    variables = {"A": "1", "B": {"type": "STRING", "value": "1"}, "C": "1", "D": None}
+    write_presets(project, {"name": "mine", "cacheVariables": variables})
+    begin = ("build", "--preset", "mine")
+    because = "count for this run only, because the preset 'mine' sets"
+    both = f"-DB and -DA {because} them in every run"
+    one = "-DB counts for this run only, because the preset 'mine' sets it in every run"
+    given = ("-DB:STRING=2", "-DA=3", "-DA=2", "-DC=1", "-DD=2", "-DE=2")
+    for options, said, values in (
+        ((*given, "--dry-run"), [both], None),
+        (given, [both], "22122"),
+        ((), [], "11122"),
+        (("-DB=2",), [one], "12122"),
+    ):
+        result = tool(*begin, *options, cwd=project)
+        assert result.status == 0
+        assert [
+            text for text in notices(result.err) if "only a real" not in text
+        ] == said
+        cache = read_cache(project / "build/mine")
+        assert "".join(cache.get(name, "") for name in "ABCDE") == (values or "")
 
 
 def test_a_ninja_that_is_gone_in_the_folder_of_a_preset(

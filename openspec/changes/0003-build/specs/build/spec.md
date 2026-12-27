@@ -127,12 +127,16 @@ tool are missing, for whatever reason, a notice SHALL say so. A preset of the pr
 
 ### Requirement: Variables of CMake
 `-D NAME=VALUE`, also `-DNAME=VALUE` and with a type, SHALL be handed over to CMake, as often as it is given. As with CMake, the value stays in the build
-folder, except that a preset sets its own values again in the next run. When a folder is configured anew after a run that did not finish, the options
-of that run count again, and a notice SHALL name them.
+folder, except that a preset sets its own values again in the next run, which a notice SHALL say. When a folder is configured anew after a run that did
+not finish, the options of that run count again, and a notice SHALL name them.
 
 #### Scenario: Option of a project
 - **WHEN** a project builds its example only with `-DDEMO_BUILD_EXAMPLES=ON`, `devflow4qt build -DDEMO_BUILD_EXAMPLES=ON` runs, and then `devflow4qt build`
 - **THEN** the example is built in both runs
+
+#### Scenario: Variable that a preset sets too
+- **WHEN** a preset sets `A=1`, `devflow4qt build -DA=2` runs with it, and then `devflow4qt build`
+- **THEN** `A` is 2 after the first run and 1 after the second, and a notice of the first run says that `-DA` counts for this run only
 
 #### Scenario: Options of a failed run
 - **WHEN** a preset sets `A=1`, `devflow4qt build -DA=2 -DB=2` fails with it for an error in `CMakeLists.txt`, a developer corrects it, and `devflow4qt build` runs with

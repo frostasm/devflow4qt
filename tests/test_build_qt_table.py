@@ -247,7 +247,9 @@ def check_dry_run(dry: Result, real: Result) -> None:
         return
     assert dry.status == 0, dry.err
     configure, build = dry.out.splitlines()
-    if "whether the build program is a Ninja" in dry.err:  # a preset in a new folder
+    if (
+        "whether the last command ends with -- --quiet" in dry.err
+    ):  # a preset in a new folder
         build += " -- --quiet"
     # After a failure the real run does not come to the second one.
     expected = [configure] if real.status else [configure, build]

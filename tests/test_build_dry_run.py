@@ -54,8 +54,8 @@ QUIET: Final = " -- --quiet"
 # The notices of a dry run begin like this.
 ONLY: Final = "only a real run can find out "
 WHETHER_QUIET: Final = (
-    f"{ONLY}whether the build program is a Ninja with the option --quiet; "
-    "then the last command ends with -- --quiet"
+    f"{ONLY}whether the last command ends with -- --quiet, which leaves out the "
+    "progress of Ninja"
 )
 UV_ADDRESS: Final = "https://docs.astral.sh/uv/getting-started/installation/"
 # A line that installs a program, as the tool prints it.
@@ -871,8 +871,8 @@ def test_a_build_of_the_tool_beside_presets_without_cmake(place: Place) -> None:
     without_cmake(place)
     dry = place.run(DRY)
     choose = (
-        "the project has presets, but none is dev, so this is the build of the tool; "
-        'choose one with --preset: "one", "two"'
+        "no preset of the project is named dev, so this is the Debug build of the tool; "
+        'choose a preset with --preset: "one", "two"'
     )
     assert (end(dry), notices(dry.err)) == (would_build(), [choose, which_qt()])
     write_presets(place.project, *names, include=["more.json"])

@@ -20,7 +20,7 @@ from devflow4qt.cmake import (
 )
 from devflow4qt.defines import last_ones, name_and_value, values_of
 from devflow4qt.folder import Owner, find_owner, home_of, place_of
-from devflow4qt.output import Output, Status, ToolError, shown
+from devflow4qt.output import Output, Status, ToolError, listed, shown
 from devflow4qt.programs import Program
 from devflow4qt.qt import Qt, qt_below, qts_of_cache, real_path
 from devflow4qt.qt_choice import (
@@ -323,11 +323,10 @@ def tell_failed_runs(found: Found, defines: Iterable[str], output: Output) -> No
         options.insert(0, f"--qt-path {shlex.quote(str(found.qt_path))}")
     if not options:
         return
-    *others, last = options
-    names = f"{', '.join(others)} and {last}" if others else last
-    count = "count" if others else "counts"
+    count = "counts" if len(options) == 1 else "count"
     output.notice(
-        f"the run before did not finish configuring, so its {names} {count} again"
+        "the run before did not finish configuring, "
+        f"so its {listed(options)} {count} again"
     )
 
 
