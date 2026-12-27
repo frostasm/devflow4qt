@@ -128,7 +128,8 @@ It is handed over
 
 In a folder that is not configured with `--fresh`, `-U` removes `Qt6_DIR`, `QT_DIR` and the compilers when the cache calls them `NOTFOUND` and this run gives them no value, with `-D` or by the preset, and nothing else. CMake searches for them in each run anyway, but writes into its log only what differs from the cache: without `-U` the second run of the same failure would end with 1 (tried), also in a folder that was built before the project needed a Qt.
 
-With `cmake_minimum_required` below 3.12 CMake ignores `Qt6_ROOT`. Step 8 notices it, and the message shows the same command with `-DQt6_DIR=…` in the place of `--qt-path`, and `-DQT_DIR=…` too when the cache has this name.
+With `cmake_minimum_required` below 3.12 CMake ignores `Qt6_ROOT`. Step 8 notices it, and the message shows the same command with `--qt-path` and `-DCMAKE_POLICY_DEFAULT_CMP0074=NEW`, which stays in the cache (tried, also with `QT NAMES`). Rejected: `-DQt6_DIR=…` and `-DQT_DIR=…`, with which
+CMake still takes the tools from the Qt of the caller, and the compiler fails (tried with 6.8.3 and 6.10.1). The tool does not set this variable itself, because it changes how the project finds all its other libraries.
 
 ### 5. What names a Qt
 

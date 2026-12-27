@@ -4,7 +4,6 @@
 """
 
 import platform
-import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -56,6 +55,10 @@ CONFIGURING_FAILED: Final = (
     "devflow4qt: configuring build/dev with CMake failed; "
     "correct what is reported above and run the command again"
 )
+
+
+# With it CMake looks at `Qt6_ROOT` and `QT_ROOT` in an old project too.
+POLICY: Final = "-DCMAKE_POLICY_DEFAULT_CMP0074=NEW"
 
 
 def old_policy(command: str) -> str:
@@ -676,7 +679,7 @@ def test_a_module_of_another_qt(
         f"devflow4qt: CMake has taken Qt 6.8.3 in {old} and Qt 6.10.1 in {new} "
         "for one build in build/dev; look for what names another one than --qt-path "
         "does, such as a variable of CMake or a path in CMakeLists.txt"
-        f"{old_policy(f'-DQt6_DIR={old}/lib/cmake/Qt6')}",
+        f"{old_policy(f'--qt-path {old} {POLICY}')}",
     )
 
 
@@ -688,50 +691,73 @@ def test_tools_of_the_host(tool: Tool, old: Path, new: Path, tmp_path: Path) -> 
 
 
 @pytest.mark.parametrize(
-    ("body", "names"),
-    [(CORE, ("Qt6_DIR",)), (EITHER, ("Qt6_DIR", "QT_DIR"))],
-    ids=["Qt6", "QT NAMES"],
+    ("body", "given"),
+    [
+        pytest.param(CORE, "--qt-path {qt}", id="Qt6, --qt-path"),
+        pytest.param(CORE, "-DQt6_ROOT={qt}", id="Qt6, -DQt6_ROOT"),
+        pytest.param(EITHER, "--qt-path {qt}", id="QT NAMES, --qt-path"),
+        # It alone leaves the other search to CMake.
+        pytest.param(EITHER, "-DQt6_DIR={qt}/lib/cmake/Qt6", id="QT NAMES, -DQt6_DIR"),
+    ],
 )
 def test_an_old_policy(
     *,
     body: str,
-    names: tuple[str, ...],
+    given: str,
     tool: Tool,
     programs_home: Path,
     old: Path,
     new: Path,
     tmp_path: Path,
 ) -> None:
-    # Without their tools: in such a project `Qt6_DIR` does not lead CMake to them.
-    for qt in (old, new):
-        shutil.rmtree(qt)
-        fake_qt(qt, qt.name)
     project = write_old_project(tmp_path / "demo", body)
     env = {PREFIXES: str(new)}
-    result = tool("build", "--qt-path", str(old), "-DDEMO=ON", cwd=project, env=env)
+    options = [*given.format(qt=old).split(), "-DDEMO=ON"]
+    result = tool("build", *options, cwd=project, env=env)
     assert result.status == 1
-    variables = [f"-D{name}={old}/lib/cmake/Qt6" for name in names]
-    options = " ".join(["-DDEMO=ON", *variables])
-    assert result.last.endswith(f"; {OR_NONE}{old_policy(options)}")
-    run_as_user(f"devflow4qt build {options}", project, programs_home, env)
+    command = f"--qt-path {old} -DDEMO=ON {POLICY}"
+    assert result.last.endswith(old_policy(command))
+    run_as_user(f"devflow4qt build {command}", project, programs_home, env)
     assert packages(project) == {old / "lib/cmake"}
-    record = read_record(project / "build/dev")
-    assert record
-    assert record.accepted
+    # CMake keeps the variable, so the next run needs no option.
+    assert end(tool("build", cwd=project, env=env)) == built(old)
 
 
-def test_an_old_policy_and_a_variable(
+def test_an_old_policy_and_a_preset(
+    tool: Tool, programs_home: Path, old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_old_project(tmp_path / "demo", CORE)
+    variables = {"Qt6_ROOT": str(old)}
+    write_presets(project, {"name": "dev", "cacheVariables": variables})
+    env = {PREFIXES: str(new)}
+    result = tool("build", cwd=project, env=env)
+    assert result.status == 1
+    assert result.last.endswith(old_policy(POLICY))
+    run_as_user(f"devflow4qt build {POLICY}", project, programs_home, env)
+    assert packages(project) == {old / "lib/cmake"}
+
+
+def test_an_old_policy_after_a_failed_run(
     tool: Tool, old: Path, new: Path, tmp_path: Path
 ) -> None:
-    """`Qt6_DIR` alone leaves the other search to CMake."""
-    project = write_old_project(tmp_path / "demo", EITHER)
-    given = f"-DQt6_DIR={old}/lib/cmake/Qt6"
+    """The name of the failed run does not come back, so the command has it."""
+    project = write_old_project(tmp_path / "demo", BROKEN)
     env = {PREFIXES: str(new)}
-    result = tool("build", given, cwd=project, env=env)
+    assert tool("build", "--qt-path", str(old), cwd=project, env=env).status == 1
+    write_old_project(project, CORE)
+    result = tool("build", cwd=project, env=env)
+    assert result.last.endswith(old_policy(f"--qt-path {old} {POLICY}"))
+
+
+def test_no_hint_when_the_policy_is_not_the_reason(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    """The command would be the one that has just failed."""
+    search = f'find_package(Qt6Gui REQUIRED PATHS "{new}" NO_DEFAULT_PATH)\n'
+    project = write_old_project(tmp_path / "demo", CORE + search)
+    result = tool("build", "--qt-path", str(old), POLICY, cwd=project)
     assert result.status == 1
-    options = f"{given} -DQT_DIR={old}/lib/cmake/Qt6"
-    assert result.last.endswith(old_policy(options))
-    assert end(tool("build", *options.split(), cwd=project, env=env)) == built(old)
+    assert result.last.endswith("a path in CMakeLists.txt")
 
 
 # A folder in which a run has failed before.

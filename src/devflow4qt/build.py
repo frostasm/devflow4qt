@@ -128,6 +128,8 @@ _BUILD_PROGRAM: Final = "CMAKE_MAKE_PROGRAM"
 _BUILD_TYPE: Final = "CMAKE_BUILD_TYPE"
 _RUN_PATH: Final = "CMAKE_INSTALL_RPATH_USE_LINK_PATH"
 _NINJA_GENERATOR: Final = "Ninja"
+# With NEW, `Qt6_ROOT` counts also below `cmake_minimum_required(VERSION 3.12)`.
+_POLICY: Final = "CMAKE_POLICY_DEFAULT_CMP0074"
 # The variable of the environment with more folders where CMake looks for programs.
 _PROGRAM_FOLDERS: Final = "CMAKE_PROGRAM_PATH"
 
@@ -366,6 +368,10 @@ def _configure(
     folder = project / chosen.place
     is_lost = arguments.defines and not found.is_new
     lost = "the -D of this run were not kept" if is_lost else ""
+    is_told = _POLICY in _values([*found.defines, *arguments.defines])
+    for_an_old_project = partial(
+        _for_an_old_project, arguments, chosen, choice, project
+    )
     offer = partial(
         _offer_qts, arguments, chosen, found, project=project, output=output
     )
@@ -390,7 +396,7 @@ def _configure(
                 place=place,
                 left=found.left_qts,
                 lost=lost,
-                again=partial(_with_variables, arguments),
+                again=None if is_told else for_an_old_project,
                 searches=searches,
                 offer=offer,
             )
@@ -886,11 +892,28 @@ def _kept_new(
             write_record(folder, replace(tried, cache_time=_cache_time(folder)))
 
 
-def _with_variables(arguments: argparse.Namespace, variables: Mapping[str, str]) -> str:
-    """Return the command of a run with variables of CMake instead of `--qt-path`."""
-    more = [f"{name}={value}" for name, value in variables.items()]
-    defines = _last_ones([*arguments.defines, *more])
-    return suggest(arguments, qt_path=None, defines=defines)
+def _for_an_old_project(
+    arguments: argparse.Namespace, chosen: _Build, choice: Choice, project: Path
+) -> str:
+    """Return the command of a run by which an old project takes the named Qt too.
+
+    `Qt6_DIR` does not help there: CMake would take the tools, such as `moc`, from
+    another Qt.
+
+    Args:
+        arguments: The options of the run.
+        chosen: What is built.
+        choice: What names a Qt, maybe since a failed run.
+        project: The folder of the project.
+    """
+    defines = _last_ones([*arguments.defines, f"{_POLICY}=NEW"])
+    if choice_with_preset(Choice((), None), chosen.preset, project).is_direct:
+        return suggest(arguments, defines=defines)
+    return suggest(
+        arguments,
+        qt_path=arguments.qt_path or choice.expected[0].qt.folder,
+        defines=_without_names(defines, project),
+    )
 
 
 def _name_other_qts(

@@ -661,7 +661,7 @@ def test_a_named_qt_in_a_project_with_an_old_policy(
     project = write_project(tmp_path / "demo", files={"CMakeLists.txt": head + CORE})
     kit(home, "6.10.1")
     result = tool("build", "--qt-path", str(old), cwd=project)
-    given = f"-DQt6_DIR={old}/lib/cmake/Qt6"
+    given = f"--qt-path {old} -DCMAKE_POLICY_DEFAULT_CMP0074=NEW"
     assert end(result) == (
         1,
         f"{not_accepted(old, '--qt-path')}; {OR_NONE}; if cmake_minimum_required of "

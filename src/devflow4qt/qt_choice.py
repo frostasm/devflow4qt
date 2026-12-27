@@ -266,7 +266,7 @@ def check_taken(
     place: str,
     left: Sequence[Qt] | None,
     lost: str,
-    again: Callable[[Mapping[str, str]], str],
+    again: Callable[[], str] | None,
     searches: QtSearches,
     offer: Callable[[QtRequest], str | None],
 ) -> None:
@@ -280,7 +280,8 @@ def check_taken(
         left: The Qts that a failed run of plain CMake has left in the cache, which CMake
             keeps; None when there was no such run.
         lost: What of this run gets lost with a refusal; empty for nothing.
-        again: Returns the command of this run with variables in the place of `--qt-path`.
+        again: Returns the command by which an old project takes the named Qt too; None
+            when this run was already told so.
         searches: The searches of CMake for Qt 6.
         offer: Prints the commands for the Qts of `~/Qt` that a search accepts.
 
@@ -306,10 +307,9 @@ def check_taken(
         helps = "name one of them with --qt-path"
     else:
         helps = (offer(failed) if failed and too_old else None) or OR_NONE
-    if choice.is_direct and not too_old:
+    if again and choice.is_direct and not too_old:
         helps += (
-            "; if cmake_minimum_required of the project is below 3.12, run: "
-            f"{again(_variables_of_cmake(choice, cache))}"
+            f"; if cmake_minimum_required of the project is below 3.12, run: {again()}"
         )
     if left is not None:
         anew = f"configures {place} anew, so give the variables of plain CMake again with -D"
@@ -376,16 +376,6 @@ def _handing_over(qt: Qt) -> dict[str, Value]:
     found = qt_below(qt.folder)
     folder = qt.folder if found and found.is_same(qt) else qt.cmake_folder
     return dict.fromkeys(ROOT_VARIABLES, (str(folder),))
-
-
-def _variables_of_cmake(choice: Choice, cache: Mapping[str, str]) -> dict[str, str]:
-    """Return the variables that name a Qt also in a project with an old policy.
-
-    CMake looks for `QT`, and so has `QT_DIR` in its cache, only in a project with
-    `find_package(QT NAMES Qt6 Qt5)`; it would warn about this variable in another one.
-    """
-    names = [_OF_QT6, _OF_EITHER] if _OF_EITHER in cache else [_OF_QT6]
-    return dict.fromkeys(names, str(choice.expected[0].qt.cmake_folder))
 
 
 def _no_qt(name: str, folder: Path) -> ToolError:
