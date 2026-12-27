@@ -78,6 +78,19 @@ the first command that needs more, such as a threshold for the coverage or a ste
 
 Such a file stays optional: a project without it works with the tool too.
 
+## More steps of `check`
+
+- `qmllint`, with the settings in `.qmllint.ini`: the only step just for Qt. The same warning ends with 255 in Qt 6.4.2 and with 0 in 6.8.3 and
+  6.10.1, so only `--max-warnings 0` or its JSON is certain. It needs the built QML modules. It should come first.
+- Coverage, with a limit in the settings of gcovr. It needs a third build, `coverage`, and the `gcov` of the same GCC.
+- Spelling with `typos`, switched on by `typos.toml` or its section in another file. It has nothing to do with Qt, and its own hook does the same.
+  A finding ends with 2 and wrong settings with 78 (version 1.53.0).
+
+## A hook for the message of a commit
+
+A project can want a form for its messages, such as Conventional Commits. Other hooks do this in any project. Open: which form, and where a project
+says so.
+
 ## A log beside the screen
 
 For every command. `devflow4qt build --verbose > build.log 2>&1` saves a run, but then the screen stays empty. An option `--log-file FILE` would
