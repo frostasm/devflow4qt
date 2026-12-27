@@ -51,28 +51,29 @@ class Look(NamedTuple):
     stamps: dict[str, tuple[int, ...]]
 
 
-class _StopRequest(KeyboardInterrupt):
-    """One of HEARD_SIGNALS; whatever handles Ctrl-C handles it too."""
-
-    def __init__(self, number: int) -> None:
-        super().__init__()
-        self.number = number
-
-
-def _raise_stop_request(number: int, frame: FrameType | None) -> None:
-    raise _StopRequest(number)
-
-
 @contextlib.contextmanager
 def _requests_heard() -> Generator[None]:
-    """Raise _StopRequest for HEARD_SIGNALS, but for none that is ignored."""
-    before = {number: signal.getsignal(number) for number in HEARD_SIGNALS}
+    """Note each request to stop that is not ignored, and raise for the first only.
+
+    The KeyboardInterrupt has the list of the signal numbers, which grows with each
+    further request, so no later one can break into what the first one has started.
+    """
+    asked: list[int] = []
+
+    def note(number: int, frame: FrameType | None) -> None:
+        asked.append(number)
+        if len(asked) == 1:
+            raise KeyboardInterrupt(asked)
+
+    requests = (signal.SIGINT, *HEARD_SIGNALS)
+    before = {number: signal.getsignal(number) for number in requests}
     heard = [number for number in before if before[number] is not signal.SIG_IGN]
     try:
         for number in heard:
-            signal.signal(number, _raise_stop_request)
+            signal.signal(number, note)
         yield
     finally:
+        asked.append(0)  # from here on nothing raises, so every handler is put back
         for number in heard:
             signal.signal(number, before[number])
 
@@ -86,19 +87,19 @@ def _group_alive(process: subprocess.Popen[bytes]) -> bool:
     return True
 
 
-def _stop(process: subprocess.Popen[bytes]) -> None:
+def _stop(process: subprocess.Popen[bytes], asked: Sequence[int] = ()) -> None:
     for stop_signal in STOP_SIGNALS:
         deadline = time.monotonic() + STOP_WAIT_S
-        # A repeated request to stop, such as Ctrl-C, moves on to the next signal.
-        with contextlib.suppress(KeyboardInterrupt):
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, stop_signal)
-            while _group_alive(process):
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(STOP_POLL_S)
-            else:
-                return
+        # A request to stop during this round, such as Ctrl-C, moves on to the next one.
+        heard = len(asked)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, stop_signal)
+        while _group_alive(process):
+            if len(asked) > heard or time.monotonic() >= deadline:
+                break
+            time.sleep(STOP_POLL_S)
+        else:
+            return
 
 
 def _run_command(args: list[str], root: Path) -> int:
@@ -107,17 +108,19 @@ def _run_command(args: list[str], root: Path) -> int:
     env.pop("PYTEST_ADDOPTS", None)
     # Packages of the shell, such as those of ROS, would add plugins to pytest.
     env.pop("PYTHONPATH", None)
-    with subprocess.Popen(args, cwd=root, env=env, start_new_session=True) as process:
+    # No `with`: it would wait without a limit for a step that survives SIGKILL.
+    process = subprocess.Popen(args, cwd=root, env=env, start_new_session=True)
+    try:
         try:
             return process.wait(timeout=COMMAND_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
-            process.wait(timeout=10)
+            process.wait(timeout=STOP_WAIT_S)
             raise
-        except KeyboardInterrupt:
-            _stop(process)
-            raise
+    except KeyboardInterrupt as stop:
+        _stop(process, *stop.args)
+        raise
 
 
 def run_checks(root: Path) -> int:
@@ -394,8 +397,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         with _requests_heard():
             status = run_checks(root)
-    except _StopRequest as request:
-        return 128 + request.number
+    except KeyboardInterrupt as stop:
+        match stop.args:
+            case [[int(first), *_]] if first in HEARD_SIGNALS:
+                return 128 + first
+        stop.args = ()  # Ctrl-C ends with the traceback that it always had
+        raise
     if status == 0:
         _remember(root, before)
     elif before:

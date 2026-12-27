@@ -106,14 +106,16 @@ Sync failure stops immediately; other independent checks continue and are summar
 Coverage reporting is skipped after failed tests.
 
 Each step prints `==> <label>: <command>` before it runs; the labels are `sync`, `lint`,
-`format`, `typos`, `ty`, `mypy`, `tests` and `coverage`. The last line on standard output is
-`All checks passed.` or `Failed steps: <labels>`, with the failed steps in run order. Exit codes are
+`format`, `typos`, `scenarios`, `ty`, `mypy`, `tests` and `coverage`. The last line on standard output
+is `All checks passed.` or `Failed steps: <labels>`, with the failed steps in run order. Exit codes are
 0 for success, 1 for failed checks and 2 for invalid command-line usage. uv may reject a stale lock
 before the script starts, using its own exit status. `--help` lists the accepted options. Ctrl-C stops
 the running step and every process of its process group before the check exits, within
 about 30 s; an interrupted check prints no summary line. SIGTERM and SIGHUP do so too, with exit
-codes 143 and 129; a signal that was ignored, such as SIGHUP under `nohup`, stays ignored. Keep
-these lines, labels and exit codes stable: CI logs and tools that run `./scripts/check` rely on them.
+codes 143 and 129; a signal that was ignored, such as SIGHUP under `nohup`, stays ignored. A further
+request does not wait for the end of the current signal, and the first one decides how the check
+ends. Keep these lines, labels and exit codes stable: CI logs and tools that run `./scripts/check`
+rely on them.
 
 A check without an option always runs everything. After all steps have passed, it saves a fingerprint
 of what it has checked and the time in `full-check.json` in the common folder of Git, which all

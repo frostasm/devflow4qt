@@ -4,8 +4,8 @@ The check runs as a process of its own, with one program of the test in place of
 step. That program starts one more, and both have the mark of the test in their
 arguments. A test signals the check only.
 
-What no real group of processes can show is tried on the function that stops a step, with
-a stand-in for `os.killpg`, so that no signal is sent.
+What no real group of processes can show, such as a request at one fixed place, is tried
+in this process: a stand-in calls the handler, so that the test gets no signal.
 """
 
 import importlib.util
@@ -25,16 +25,28 @@ from typing import Final
 
 import pytest
 
-from tests.processes import marked, requests_heard, unique_mark, wait_until
+from tests.processes import (
+    LIMIT_S,
+    marked,
+    requests_heard,
+    unique_mark,
+    wait_until,
+)
 from tests.support import git
 
 SCRIPT: Final = Path(__file__).parents[1] / "scripts/check.py"
-# Only a test that fails waits so long.
-SOON_S: Final = 20.0
 # So long that only a repeated request can explain a quick end.
-LONG_STOP_WAIT_S: Final = 60.0
+LONG_STOP_WAIT_S: Final = 3 * LIMIT_S
 # So short that a test can let it pass twice.
-SHORT_STOP_WAIT_S: Final = 0.5
+SHORT_STOP_WAIT_S: Final = 2.0
+REQUESTS: Final = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+# A step of a test that calls `_run_command`; it ends by itself after a few seconds.
+SLEEPER: Final = """\
+import signal, time
+
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+time.sleep(5)
+"""
 SUMMARY: Final = re.compile(r"Failed steps|All checks passed\.")
 
 # The check of `scripts/check.py`, with the step of the test in place of each of its own.
@@ -70,7 +82,7 @@ if stubborn:
     for number in requests:
         signal.signal(number, lambda got, _: os.write(1, f"got {got}\\n".encode()))
 print("ready", flush=True)
-while not os.path.exists(go):
+while not os.path.exists(go) and program.poll() is None:
     time.sleep(0.01)
 program.kill()
 program.wait()
@@ -104,13 +116,13 @@ class Running:
             assert self.process.poll() is None, self.out + self.err
             return f"{line}\n" in self.out
 
-        wait_until(written, limit_s=SOON_S)
+        wait_until(written, limit_s=LIMIT_S)
 
     def send(self, number: signal.Signals) -> None:
         self.process.send_signal(number)
 
     def end(self) -> int:
-        return self.process.wait(timeout=SOON_S)
+        return self.process.wait(timeout=LIMIT_S)
 
 
 @dataclass
@@ -133,7 +145,7 @@ class Checkout:
         self,
         kind: Kind = Kind.PLAIN,
         *,
-        stop_wait: float = SOON_S,
+        stop_wait: float = LIMIT_S,
         before: tuple[str, ...] = (),
     ) -> Generator[Running]:
         """Start the check; `before` is a program that starts it, such as `env`."""
@@ -227,20 +239,74 @@ def test_one_request_is_enough(checkout: Checkout) -> None:
     assert f"got {signal.SIGINT:d}\ngot {signal.SIGTERM:d}\n" in running.out
 
 
+def request() -> None:
+    """Call the handler of SIGTERM as the signal would, but send no signal."""
+    handler = signal.getsignal(signal.SIGTERM)
+    assert callable(handler)
+    handler(signal.SIGTERM, None)
+
+
 @dataclass
 class Group:
-    """Stands in for `os.killpg` and the group of a step, which ends at a signal."""
+    """Stands in for `os.killpg` and the group of a step.
+
+    It ends at the signal `ends_at`, or at any. A request comes as the signal `asks_at`
+    is about to be sent.
+    """
 
     alive: bool
+    ends_at: int | None = None
+    asks_at: int | None = None
     sent: list[int] = field(default_factory=list)
 
     def __call__(self, group: int, number: int) -> None:
+        if number == self.asks_at:
+            request()
         if number:
             self.sent.append(number)
         if not self.alive:
             raise ProcessLookupError
-        if number:
+        if number and self.ends_at in (None, number):
             self.alive = False
+
+
+@dataclass
+class Clock:
+    """Stands in for `time` in the script: each look at it is one second later.
+
+    A request comes with the look number `asks_at`.
+    """
+
+    asks_at: int = 0
+    looks: int = 0
+
+    def monotonic(self) -> float:
+        self.looks += 1
+        if self.looks == self.asks_at:
+            request()
+        return float(self.looks)
+
+    def sleep(self, seconds: float) -> None:
+        pass
+
+
+def stop_after_a_request(
+    script: ModuleType, process: subprocess.Popen[bytes], *, more: int = 0
+) -> None:
+    """Stop a step as the check does after a request, with `more` before it begins."""
+    # A KeyboardInterrupt that gets out of a test would end all of pytest.
+    try:
+        with requests_heard(), script._requests_heard():
+            try:
+                request()
+            except KeyboardInterrupt as stop:
+                for _ in range(more):
+                    request()
+                script._stop(process, *stop.args)
+            else:
+                pytest.fail("the first request has not raised")
+    except KeyboardInterrupt:
+        pytest.fail("a later request has got out of the stop")
 
 
 @pytest.fixture
@@ -286,7 +352,152 @@ def test_stopping_passes_over_no_other_error(
         script._stop(ended)
 
 
-@pytest.mark.parametrize("name", ["INT", "HUP"])
+# Each round of a stop below looks at the clock twice: for its end, and after the signal.
+@pytest.mark.parametrize(
+    ("asks_at_look", "asks_at_signal"),
+    [(1, None), (0, signal.SIGINT), (3, None), (0, signal.SIGKILL)],
+    ids=["before-the-first", "as-the-first-is-sent", "between-two", "as-the-last"],
+)
+def test_a_request_at_any_place_of_the_stop_leaves_out_no_signal(
+    script: ModuleType,
+    ended: subprocess.Popen[bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    asks_at_look: int,
+    asks_at_signal: int | None,
+) -> None:
+    group = Group(alive=True, ends_at=signal.SIGKILL, asks_at=asks_at_signal)
+    monkeypatch.setattr(os, "killpg", group)
+    monkeypatch.setattr(script, "time", Clock(asks_at_look))
+    monkeypatch.setattr(script, "STOP_WAIT_S", 0.5)
+    stop_after_a_request(script, ended)
+    assert group.sent == [signal.SIGINT, signal.SIGTERM, signal.SIGKILL]
+
+
+def test_requests_before_a_round_do_not_shorten_it(
+    script: ModuleType,
+    ended: subprocess.Popen[bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = Clock()
+    monkeypatch.setattr(os, "killpg", Group(alive=True, ends_at=signal.SIGKILL))
+    monkeypatch.setattr(script, "time", clock)
+    monkeypatch.setattr(script, "STOP_WAIT_S", 2.5)
+    stop_after_a_request(script, ended, more=3)
+    # Two rounds of 4 looks each; the step ends at the signal of the third.
+    assert clock.looks == 2 * 4 + 1
+
+
+@pytest.fixture
+def mark() -> Generator[str]:
+    with unique_mark() as number:
+        yield number
+
+
+def test_a_request_while_the_time_limit_is_handled_stops_the_step(
+    script: ModuleType,
+    mark: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    sent: list[int] = []
+    killpg = os.killpg
+
+    def ask_first(group: int, number: int) -> None:
+        sent.append(number)
+        if sent == [signal.SIGKILL]:
+            request()
+        killpg(group, number)
+
+    monkeypatch.setattr(os, "killpg", ask_first)
+    monkeypatch.setattr(script, "COMMAND_TIMEOUT_S", 0.1)
+    with requests_heard(), script._requests_heard(), pytest.raises(KeyboardInterrupt):
+        script._run_command([sys.executable, "-S", "-c", SLEEPER, mark], tmp_path)
+    assert signal.SIGINT in sent, "the step was not stopped"
+    assert marked(mark) == []
+
+
+def test_a_step_that_survives_sigkill_is_not_waited_for(
+    script: ModuleType,
+    mark: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    steps: list[subprocess.Popen[bytes]] = []
+    popen = subprocess.Popen
+
+    def keep(
+        args: list[str], cwd: Path, env: dict[str, str], start_new_session: bool
+    ) -> subprocess.Popen[bytes]:
+        steps.append(popen(args, cwd=cwd, env=env, start_new_session=start_new_session))
+        return steps[-1]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "Popen", keep)
+        patch.setattr(os, "killpg", lambda group, number: None)
+        patch.setattr(script, "COMMAND_TIMEOUT_S", 0.1)
+        patch.setattr(script, "STOP_WAIT_S", 0.1)
+        try:
+            with pytest.raises(subprocess.TimeoutExpired):
+                script._run_command(
+                    [sys.executable, "-S", "-c", SLEEPER, mark], tmp_path
+                )
+            assert marked(mark), "the check has waited for the step to end"
+        finally:
+            for step in steps:
+                step.kill()
+                step.wait()
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["passed", "stopped"])
+def test_a_request_while_the_handlers_are_put_back(
+    script: ModuleType, monkeypatch: pytest.MonkeyPatch, stopped: bool
+) -> None:
+    set_handler = signal.signal
+    with requests_heard():
+        before = [signal.getsignal(number) for number in REQUESTS]
+        try:
+            with script._requests_heard():
+                note = signal.getsignal(signal.SIGTERM)
+                assert callable(note)
+
+                def ask_and_set(number: int, handler: signal.Handlers) -> None:
+                    note(signal.SIGTERM, None)
+                    set_handler(number, handler)
+
+                if stopped:
+                    with pytest.raises(KeyboardInterrupt):
+                        request()
+                monkeypatch.setattr(signal, "signal", ask_and_set)
+            assert [signal.getsignal(number) for number in REQUESTS] == before
+        except KeyboardInterrupt:
+            pytest.fail("a request has got out while the handlers were put back")
+        finally:
+            monkeypatch.undo()
+            for number, handler in zip(REQUESTS, before, strict=True):
+                set_handler(number, handler)
+
+
+# Signals that are pending together are handled in the order of their numbers, so each
+# burst begins with its lowest.
+@pytest.mark.parametrize(
+    "burst",
+    [
+        (signal.SIGHUP, signal.SIGINT, signal.SIGTERM, signal.SIGHUP),
+        (signal.SIGINT, signal.SIGTERM, signal.SIGINT, signal.SIGTERM),
+    ],
+    ids=["hup-first", "ctrl-c-first"],
+)
+def test_several_requests_at_once(
+    checkout: Checkout, burst: tuple[signal.Signals, ...]
+) -> None:
+    with checkout.check(Kind.STUBBORN, stop_wait=SHORT_STOP_WAIT_S) as running:
+        running.wait_for("ready")
+        for number in burst:
+            running.send(number)
+        assert_stopped(checkout, running, burst[0])
+
+
+@pytest.mark.parametrize("name", ["INT", "TERM", "HUP"])
 def test_an_ignored_signal_stays_ignored(checkout: Checkout, name: str) -> None:
     """So it is under `nohup`, and for a job that a script has put in the background."""
     with checkout.check(before=("env", f"--ignore-signal={name}")) as running:
