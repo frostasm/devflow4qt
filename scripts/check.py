@@ -61,8 +61,11 @@ def _requests_heard() -> Generator[None]:
     asked: list[int] = []
 
     def note(number: int, frame: FrameType | None) -> None:
+        # Asked before the number is noted: a further request can come between any two
+        # lines, and then one of both has to raise.
+        is_first = not asked
         asked.append(number)
-        if len(asked) == 1:
+        if is_first:
             raise KeyboardInterrupt(asked)
 
     requests = (signal.SIGINT, *HEARD_SIGNALS)
@@ -168,7 +171,7 @@ def run_checks(root: Path) -> int:
 
 @contextlib.contextmanager
 def _exit_statuses_kept() -> Generator[None]:
-    """Let Python get the exit status of every step."""
+    """Let Python get the exit status of every step and of Git."""
     # While SIGCHLD is ignored, as a caller can leave it, the status of a child is lost
     # and Python takes 0 for it: a failed step would pass.
     before = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
@@ -377,6 +380,7 @@ def _forget(root: Path, checked: str) -> None:
         )
 
 
+@_exit_statuses_kept()
 def main(argv: Sequence[str] | None = None) -> int:
     """Run checks; return 0 on success, 1 on failure, or 2 for invalid usage.
 
@@ -407,13 +411,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
     try:
-        with _exit_statuses_kept(), _requests_heard():
+        with _requests_heard():
             status = run_checks(root)
     except KeyboardInterrupt as stop:
         match stop.args:
             case [[int(first), *_]] if first in HEARD_SIGNALS:
                 return 128 + first
-        stop.args = ()  # Ctrl-C ends with the traceback that it always had
+        stop.args = ()  # so the last line of Ctrl-C is what it always was
         raise
     if status == 0:
         _remember(root, before)

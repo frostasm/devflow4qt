@@ -15,13 +15,13 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from types import ModuleType
-from typing import Final
+from types import FrameType, ModuleType
+from typing import Any, Final
 
 import pytest
 
@@ -40,12 +40,12 @@ LONG_STOP_WAIT_S: Final = 3 * LIMIT_S
 # So short that a test can let it pass twice.
 SHORT_STOP_WAIT_S: Final = 2.0
 REQUESTS: Final = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-# A step of a test that calls `_run_command`; it ends by itself after a few seconds.
-SLEEPER: Final = """\
+# A step of a test that calls `_run_command`.
+SLEEPER: Final = f"""\
 import signal, time
 
 signal.signal(signal.SIGINT, signal.SIG_DFL)
-time.sleep(5)
+time.sleep({LIMIT_S})
 """
 SUMMARY: Final = re.compile(r"Failed steps|All checks passed\.")
 
@@ -314,6 +314,35 @@ def stop_after_a_request(
                 pytest.fail("the first request has not raised")
     except KeyboardInterrupt:
         pytest.fail("a later request has got out of the stop")
+
+
+@pytest.mark.parametrize("line", [0, 1, 2, 3])
+def test_a_request_while_the_first_one_is_noted(script: ModuleType, line: int) -> None:
+    """Python can call the handler again between any two lines of itself."""
+    lines = 0
+
+    def look(frame: FrameType, event: str, _: object) -> Callable[..., Any] | None:
+        nonlocal lines
+        if frame.f_code.co_name != "note":
+            return None
+        if event == "line":
+            lines += 1
+            if lines == line + 1:
+                sys.settrace(None)
+                request()
+        return look
+
+    with requests_heard(), script._requests_heard():
+        before = sys.gettrace()
+        sys.settrace(look)
+        try:
+            with pytest.raises(KeyboardInterrupt) as stop:
+                request()
+        finally:
+            sys.settrace(before)
+    assert lines > line, "the handler has fewer lines"
+    [asked] = stop.value.args
+    assert asked[0] == signal.SIGTERM
 
 
 @pytest.fixture

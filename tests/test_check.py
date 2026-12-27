@@ -574,6 +574,22 @@ def test_a_git_that_takes_too_long(
     assert_runs_without_a_fingerprint(check)
 
 
+def test_a_git_that_fails_without_a_word(
+    check: Check, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when the caller ignores SIGCHLD, so that the system keeps no status."""
+    failing = tmp_path / "failing/git"
+    write(failing.parent, failing.name, "#!/bin/sh\nexit 1\n")
+    failing.chmod(0o755)
+    monkeypatch.setenv("PATH", str(failing.parent))
+    monkeypatch.chdir(tmp_path)
+    before = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        assert_runs_without_a_fingerprint(check)
+    finally:
+        signal.signal(signal.SIGCHLD, before)
+
+
 def make_unreadable_file(root: Path) -> Path:
     write(root, "boojum", "x\n")
     return root / "boojum"
