@@ -236,9 +236,46 @@ def test_a_correction_after_a_failure(
     assert cmake_lines(result.err)[0] == asan_line(
         programs, f"{GCC} {FLAGS}", f"--fresh {NEW_ASAN} -DDEMO=ON"
     )
-    assert notices(result.err) == []
+    assert notices(result.err) == [
+        "the run before did not finish configuring, so its -DDEMO=ON counts again"
+    ]
     cache = read_cache(project / "build/asan")
     assert (cache["DEMO"], cache["CMAKE_CXX_FLAGS"]) == ("ON", SANITIZE_CXX)
+
+
+@pytest.mark.parametrize("fails", ["early", "late"])
+def test_a_failure_after_the_cache_was_removed(
+    fails: str, tool: Tool, programs: dict[str, Program], tmp_path: Path
+) -> None:
+    """Otherwise the cache of the failure would look like that of an accepted folder."""
+    project = write_project(
+        tmp_path / "demo", PROGRAMS_OF_BOTH, languages="C CXX", files=BOTH
+    )
+    assert tool("build", "--preset", "asan", cwd=project).status == 0
+    folder = project / "build/asan"
+    (folder / "CMakeCache.txt").unlink()
+    late = PROGRAMS_OF_BOTH + BROKEN
+    head = "cmake_minimum_required(VERSION 3.21)\n"
+    early = {"CMakeLists.txt": f"{head}{BROKEN}project(demo LANGUAGES C CXX)\n"}
+    write_project(
+        project, late, languages="C CXX", files=early if fails == "early" else {}
+    )
+    # The second one shows that the options of the first one stay.
+    for options in (["-DDEMO=ON", "-DX=1"], ["-DX=2"]):
+        result = tool("build", "--preset", "asan", *options, cwd=project)
+        assert result.status == 1
+        assert not (folder / "CMakeCache.txt").exists()
+    write_project(project, PROGRAMS_OF_BOTH, languages="C CXX")
+    result = tool("build", "--preset", "asan", "--verbose", cwd=project)
+    assert (result.status, result.last) == (0, BUILT_ASAN)
+    assert cmake_lines(result.err)[0] == asan_line(
+        programs, f"{GCC} {FLAGS}", f"{NEW_ASAN} -DDEMO=ON -DX=2"
+    )
+    assert notices(result.err) == [
+        "the run before did not finish configuring, so its -DDEMO=ON and -DX=2 "
+        "count again"
+    ]
+    assert notices(tool("build", "--preset", "asan", cwd=project).err) == []
 
 
 @pytest.mark.parametrize(

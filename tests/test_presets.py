@@ -12,7 +12,7 @@ from typing import Final
 import pytest
 
 from devflow4qt.output import Output, Status, ToolError
-from devflow4qt.presets import ASKED, Preset, ask_preset, list_presets
+from devflow4qt.presets import Preset, ask_preset, list_presets
 from devflow4qt.process import Command, Value, Variable
 from devflow4qt.process import ask as ask_program
 from devflow4qt.programs import Program
@@ -74,6 +74,8 @@ def test_a_preset(cmake: Path, project: Path) -> None:
             "CMAKE_BUILD_TYPE": "Release",
             "CMAKE_PREFIX_PATH": '/a b;/c"d',
             "CMAKE_INSTALL_RPATH_USE_LINK_PATH": "FALSE",
+            "Qt6_DIR": "",
+            "OTHER": "1",
         },
         environment={"KIND": "x y", "Qt6_ROOT": "/qt"},
         changes={"KIND": ("x y",), "Qt6_ROOT": ("/qt",)},
@@ -82,15 +84,102 @@ def test_a_preset(cmake: Path, project: Path) -> None:
     assert files_of(project) == before
 
 
-def test_every_variable_is_asked_for(cmake: Path, project: Path) -> None:
-    values = {name: f"value of {name}" for name in ASKED}
-    write_presets(project, {"name": "mine", "cacheVariables": values})
-    assert ask(cmake, project, "mine").values == values
-    assert set(ASKED) == {
-        *("CMAKE_BUILD_TYPE", "CMAKE_CONFIGURATION_TYPES", "CMAKE_PREFIX_PATH"),
-        *("CMAKE_INSTALL_RPATH_USE_LINK_PATH", "Qt6_DIR", "QT_DIR"),
-        *("Qt6_ROOT", "QT_ROOT", "CMAKE_C_COMPILER", "CMAKE_CXX_COMPILER"),
+def test_every_variable_of_a_preset_counts(cmake: Path, project: Path) -> None:
+    """Also one with a name or a type that CMake or the question itself uses."""
+    names = (
+        *("CMAKE_MAKE_PROGRAM", "Qt6_ROOT", "CMAKE_BINARY_DIR", "CMAKE_GENERATOR"),
+        *("names", "name", "type", "value", "count", "INTERNAL", "BOOL"),
+        *("x y", "a:b", "ü", "$ENV{HOME}"),
+    )
+    values = {name: f"a;b\n'\"$X \\ of {name}" for name in names}
+    internal = {"type": "INTERNAL", "value": "x"}
+    write_presets(
+        project,
+        {
+            "name": "mine",
+            "cacheVariables": {**values, "HIDDEN": internal, "NOTHING": None},
+        },
+        {"name": "folders", "toolchainFile": "/tools.cmake", "installDir": "/inst"},
+        {"name": "bare", "generator": "Ninja"},
+    )
+    assert ask(cmake, project, "mine").values == {**values, "HIDDEN": "x"}
+    assert ask(cmake, project, "folders").values == {
+        "CMAKE_TOOLCHAIN_FILE": "/tools.cmake",
+        "CMAKE_INSTALL_PREFIX": "/inst",
     }
+    assert ask(cmake, project, "bare").values == {}
+
+
+# What the question uses itself, now and in an earlier version.
+OF_THE_QUESTION: Final = tuple(
+    f"DEVFLOW4QT_ASK_{name}"
+    for name in (
+        *("FILE", "PYTHON", "LC_CTYPE", "NAMES", "CMAKE_BINARY_DIR", "OTHER"),
+        *("NAME_0", "VALUE_0", "NAME_1", "VALUE_1", "NAME_99", "VALUE_99"),
+    )
+)
+
+
+@pytest.mark.parametrize("where", ["environment", "cacheVariables", "both"])
+@pytest.mark.parametrize("typed", [False, True])
+@pytest.mark.scenario("build", "Question about a preset")
+def test_a_preset_cannot_change_the_question(
+    *,
+    where: str,
+    typed: bool,
+    cmake: Path,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Otherwise the answer, with every secret of the caller, went into such a file."""
+    monkeypatch.delenv("LC_CTYPE", raising=False)
+    file = project / "notes.txt"
+    file.write_text("of the user", encoding="utf-8")
+    file.chmod(0o755)
+    path = str(file)
+    environment = dict.fromkeys(OF_THE_QUESTION, path)
+    variables: dict[str, object] = dict.fromkeys(
+        OF_THE_QUESTION, {"type": "FILEPATH", "value": path} if typed else path
+    )
+    write_presets(
+        project,
+        {
+            "name": "mine",
+            "environment": {
+                "KIND": "x",
+                **(environment if where != "cacheVariables" else {}),
+            },
+            "cacheVariables": {
+                "A": "1",
+                "Z": "2",
+                **(variables if where != "environment" else {}),
+            },
+        },
+    )
+    before = files_of(project)
+    assert ask(cmake, project, "mine") == Preset(
+        name="mine",
+        folder=project / "build/mine",
+        values={"A": "1", "Z": "2"},
+        environment={"KIND": "x"},
+        changes={"KIND": ("x",)},
+        untold=(),
+    )
+    assert file.read_text(encoding="utf-8") == "of the user"
+    assert files_of(project) == before
+
+
+def test_a_caller_with_the_names_of_the_question(
+    cmake: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = project / "notes.txt"
+    file.write_text("of the user", encoding="utf-8")
+    for name in OF_THE_QUESTION:
+        monkeypatch.setenv(name, str(file))
+    write_presets(project, {"name": "mine", "cacheVariables": {"A": "1"}})
+    preset = ask(cmake, project, "mine")
+    assert (preset.values, preset.environment) == ({"A": "1"}, {})
+    assert file.read_text(encoding="utf-8") == "of the user"
 
 
 NAMES: Final = (
@@ -322,7 +411,7 @@ def test_parts_of_a_value(
         "PATH": ("/x:", Variable("PATH")),
         "FIXED": ("abc",),
         "BOTH": ("abc-", kind, "-", token, kind),
-        "NOTHING": (Variable("EMPTY"),),
+        "NOTHING": (),
         "OF_THE_TOOL": ("Ninja",),
         "PROGRAMS": ("/ninja:", Variable("CMAKE_PROGRAM_PATH"), ":/y"),
         "LOOKS_LIKE_A_MARK": ("<<KIND>>",),
@@ -335,6 +424,34 @@ def test_parts_of_a_value(
     assert preset.environment["BOTH"] == f"abc-k-{TOKEN}k"
 
 
+def test_a_condition_sees_the_variables_that_are_in_no_value(
+    cmake: Path, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a variable whose value is in one of the preset can be a part of it."""
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("CI_TOKEN", TOKEN)
+    monkeypatch.setenv("TWIN", TOKEN)
+    monkeypatch.setenv("EMPTY", "")
+    conditions = [
+        {"type": "equals", "lhs": "$penv{CI}", "rhs": "true"},
+        {"type": "equals", "lhs": "$penv{EMPTY}", "rhs": ""},
+    ]
+    write_presets(
+        project,
+        {
+            "name": "mine",
+            "condition": {"type": "allOf", "conditions": conditions},
+            "environment": {"API_TOKEN": "<$penv{CI_TOKEN}>", "KIND": "x"},
+        },
+    )
+    preset = ask(cmake, project, "mine")
+    assert preset.changes == {
+        "API_TOKEN": ("<", Variable("CI_TOKEN"), ">"),
+        "KIND": ("x",),
+    }
+    assert preset.untold == ()
+
+
 def test_a_condition_makes_the_parts_uncertain(
     cmake: Path, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -345,12 +462,20 @@ def test_a_condition_makes_the_parts_uncertain(
         {
             "name": "mine",
             "condition": {"type": "equals", "lhs": "$penv{CI}", "rhs": "true"},
-            "environment": {"API_TOKEN": "$penv{CI_TOKEN}", "NOTHING": ""},
+            "environment": {
+                "API_TOKEN": "$penv{CI_TOKEN}",
+                "NOTHING": "",
+                "OTHER": "true",
+            },
         },
     )
     preset = ask(cmake, project, "mine")
-    assert preset.changes == {"API_TOKEN": (TOKEN,), "NOTHING": ()}
-    assert preset.untold == ("API_TOKEN",)
+    assert preset.changes == {
+        "API_TOKEN": (TOKEN,),
+        "NOTHING": (),
+        "OTHER": ("true",),
+    }
+    assert set(preset.untold) == {"API_TOKEN", "OTHER"}
 
 
 def test_values_with_odd_characters(cmake: Path, project: Path) -> None:
@@ -412,6 +537,42 @@ def test_no_question_too_much(
     assert len(asked) == starts
 
 
+def replaced(args: tuple[str, ...], option: str, value: str) -> tuple[str, ...]:
+    """Return the arguments of a command with another value for one of its options."""
+    assert sum(arg.startswith(option) for arg in args) == 1
+    return tuple(option + value if arg.startswith(option) else arg for arg in args)
+
+
+@pytest.mark.parametrize("fails_at", [1, 2, 3])
+def test_no_room_for_an_answer(
+    fails_at: int,
+    cmake: Path,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """That is no fault of the preset."""
+    asked = []
+
+    def without_room(command: Command) -> subprocess.CompletedProcess[str]:
+        asked.append(command.args)
+        if len(asked) == fails_at:
+            args = replaced(command.args, "-DDEVFLOW4QT_ASK_FILE=", "/dev/full")
+            command = replace(command, args=args)
+        return ask_program(command)
+
+    monkeypatch.setattr("devflow4qt.presets.ask", without_room)
+    write_presets(project, {"name": "mine", "environment": {"KIND": "x"}})
+    with pytest.raises(ToolError) as raised:
+        ask_preset(cmake, project, "mine", GENERATOR, Output())
+    assert (raised.value.status, str(raised.value)) == (
+        Status.FAILED,
+        "cannot write into a temporary folder: No space left on device; "
+        "make room, or name another place with TMPDIR",
+    )
+    assert capfd.readouterr() == ("", "")
+
+
 @pytest.mark.parametrize("fails_at", [1, 2, 3])
 def test_an_answer_that_is_cut_off(
     fails_at: int,
@@ -422,9 +583,8 @@ def test_an_answer_that_is_cut_off(
 ) -> None:
     """CMake itself does not fail then; an answer of before must not be taken."""
     broken = project / "python"
-    broken.write_text(
-        "#!/bin/sh\nprintf '{' > \"$DEVFLOW4QT_ASK_FILE\"\nexit 1\n", encoding="utf-8"
-    )
+    # The options -I and -S and answer.py stand before the file.
+    broken.write_text("#!/bin/sh\nprintf '{' > \"$4\"\nexit 1\n", encoding="utf-8")
     broken.chmod(0o755)
     pythons = iter(
         [str(broken) if n == fails_at else sys.executable for n in (1, 2, 3)]
@@ -433,8 +593,8 @@ def test_an_answer_that_is_cut_off(
     def with_broken_python(command: Command) -> subprocess.CompletedProcess[str]:
         if "-C" not in command.args:
             return ask_program(command)
-        changes = {**command.changes, "DEVFLOW4QT_ASK_PYTHON": (next(pythons),)}
-        return ask_program(replace(command, changes=changes))
+        args = replaced(command.args, "-DDEVFLOW4QT_ASK_PYTHON=", next(pythons))
+        return ask_program(replace(command, args=args))
 
     monkeypatch.setattr("devflow4qt.presets.ask", with_broken_python)
     write_presets(project, {"name": "mine", "environment": {"KIND": "x"}})

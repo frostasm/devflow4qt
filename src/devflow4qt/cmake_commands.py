@@ -170,9 +170,9 @@ def _configure_options(
         options = ["--preset", chosen.preset.name, *options]
         values = chosen.preset.values
     if found.is_retry:
-        # CMake forgets the cache, so it gets the options of the failed runs again.
         options, cache = ["--fresh", *options], {}
-        defines = found.defines_with(defines)
+    # No cache has the options of the failed runs, so CMake gets them again.
+    defines = found.defines_with(defines)
     given = {**values, **values_of(defines)}
     # `-U` would remove a value that this run gives too.
     options += [

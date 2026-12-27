@@ -308,13 +308,15 @@ def names_of_other_qts(cache: Mapping[str, str], qts: Sequence[Qt]) -> list[str]
         qts: The Qts whose variables are left out.
 
     Returns:
-        The names of `Qt6_DIR`, `QT_DIR` and of every package of another Qt, also of its
-        tools.
+        The names of `Qt6_DIR`, `QT_DIR`, `Qt6_ROOT`, `QT_ROOT` and of every package of
+        another Qt, also of its tools.
     """
     names = []
     for name, value in cache.items():
         package, folder = name.removesuffix("_DIR"), _path_of_cache(cache, value)
-        if name in FOLDER_VARIABLES:
+        if name in ROOT_VARIABLES:
+            qt = _qt_of_root(cache, name)
+        elif name in FOLDER_VARIABLES:
             qt = qt_at(folder)
         elif package != name and _is_of_qt(package, folder):
             qt = qt_at(folder.parent / _PACKAGE)
@@ -323,6 +325,13 @@ def names_of_other_qts(cache: Mapping[str, str], qts: Sequence[Qt]) -> list[str]
         if qt and not any(map(qt.is_same, qts)):
             names.append(name)
     return names
+
+
+def _qt_of_root(cache: Mapping[str, str], name: str) -> Qt | None:
+    """Return the Qt to which `Qt6_ROOT` or `QT_ROOT` of a cache leads."""
+    base = _path_of_cache(cache, "")
+    named = named_by({name: cache[name]}, name, environment=False, base=base)
+    return named[0].qt if named else None
 
 
 def is_module(config: Path) -> bool:

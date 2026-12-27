@@ -66,9 +66,10 @@ NEEDS: Final = {
     "optmin": (" 6.9", " QUIET"),
 }
 # The words of SAYS that stand in the last line as they are; `accept` is in "did not
-# accept", `preset` in the name of what names the Qt.
+# accept", `instead` in "instead of", `preset` in the name of what names the Qt.
+REFUSED: Final = ("accept", "instead")
 WORDS: Final = (
-    "accept",
+    *REFUSED,
     "preset",
     "--qt-path",
     "Qt6_DIR",
@@ -323,9 +324,13 @@ def check_folder_after_failure(
     else:
         assert after is not None
         assert not after.accepted
-        # In a folder of plain CMake the time is written only after a refusal.
         if row["FOLDER"] not in PLAIN:
             assert after.cache_time == (build / CACHE).stat().st_mtime_ns
+            return
+        # The folder stays one of plain CMake, after a refusal with its cache of before.
+        assert after.cache_time == 0
+        if row["SAYS"].startswith(REFUSED):
+            assert read_bytes(build / CACHE) == cache
 
 
 @pytest.mark.parametrize("row", cases())

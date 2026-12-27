@@ -643,6 +643,27 @@ def test_names_of_other_qts(tmp_path: Path) -> None:
     assert names_of_other_qts(cache, [a]) == ["Qt6_DIR"]
 
 
+@pytest.mark.parametrize("name", ["Qt6_ROOT", "QT_ROOT"])
+def test_the_root_of_another_qt(name: str, tmp_path: Path) -> None:
+    """CMake takes the first folder with a Qt; what leads to none does not disturb."""
+    old = fake_qt(tmp_path / "old", "6.8.3")
+    new = fake_qt(tmp_path / "new", "6.10.1")
+    (tmp_path / "demo").mkdir()
+    a, b = qt_at(old / "lib/cmake/Qt6"), qt_at(new / "lib/cmake/Qt6")
+    assert a
+    assert b
+    for value, of_a, of_b in (
+        (str(new), [name], []),
+        (f"/none;{old};{new}", [], [name]),
+        ("../new", [name], []),  # from the project
+        ("/none", [], []),
+        ("", [], []),
+    ):
+        cache = {"CMAKE_HOME_DIRECTORY": str(tmp_path / "demo"), name: value}
+        assert names_of_other_qts(cache, [a]) == of_a
+        assert names_of_other_qts(cache, [b]) == of_b
+
+
 def test_a_cache_without_qt(tmp_path: Path) -> None:
     cache = {
         "Qt6_DIR": "Qt6_DIR-NOTFOUND",

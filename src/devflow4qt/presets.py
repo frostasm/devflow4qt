@@ -5,12 +5,12 @@ import os
 import re
 import sys
 from collections.abc import Callable, Generator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Final
+from typing import Final, NamedTuple
 
 from devflow4qt.folder import BUILDS
 from devflow4qt.output import (
@@ -24,24 +24,13 @@ from devflow4qt.output import (
 from devflow4qt.process import Command, Value, Variable, ask
 from devflow4qt.qt import real_path
 
-# The variables whose values a preset is asked for.
-ASKED: Final = (
-    "CMAKE_BUILD_TYPE",
-    "CMAKE_PREFIX_PATH",
-    "Qt6_DIR",
-    "QT_DIR",
-    "Qt6_ROOT",
-    "QT_ROOT",
-    "CMAKE_C_COMPILER",
-    "CMAKE_CXX_COMPILER",
-    "CMAKE_INSTALL_RPATH_USE_LINK_PATH",
-    "CMAKE_CONFIGURATION_TYPES",
-)
-_FOLDER: Final = "CMAKE_BINARY_DIR"
 _FILES: Final = ("CMakePresets.json", "CMakeUserPresets.json")
 _QUESTION: Final = Path(__file__).with_name("data") / "ask.cmake"
-# The variables that only ask.cmake and answer.py use begin like this.
-_OWN: Final = "DEVFLOW4QT_ASK_"
+# The variables that tell ask.cmake where to write the answer, and with which Python.
+_ANSWER_FILE: Final = "DEVFLOW4QT_ASK_FILE"
+_ANSWER_PYTHON: Final = "DEVFLOW4QT_ASK_PYTHON"
+# What answer.py says when it could not write, with the reason.
+_NOT_WRITTEN: Final = re.compile(rf"^{_ANSWER_FILE}: (.*)$", re.MULTILINE)
 # Stands for the value of a variable of the caller. A shell knows no other names.
 _MARK: Final = re.compile(r"<<([A-Za-z_][A-Za-z0-9_]*)>>")
 
@@ -55,7 +44,7 @@ class Preset:
     Attributes:
         name: Its name.
         folder: Its build folder: `build/NAME` in the project when it names none.
-        values: What it sets of the variables in `ASKED`; an empty value is none.
+        values: The variables of CMake that it sets, also those without a value.
         environment: The variables of the environment that it changes, as programs get
             them.
         changes: The same variables, with the variables of the caller in them only named.
@@ -73,6 +62,20 @@ class Preset:
 
 class _RefusedError(Exception):
     """CMake has not answered a question about a preset; the text is its error output."""
+
+
+class _Answer(NamedTuple):
+    """What CMake says about a preset.
+
+    Attributes:
+        folder: The build folder.
+        values: The variables of CMake.
+        environment: The variables of the environment.
+    """
+
+    folder: str
+    values: dict[str, str]
+    environment: dict[str, str]
 
 
 def list_presets(
@@ -215,12 +218,17 @@ def _temporary_folder() -> Generator[Path]:
     try:
         folder = TemporaryDirectory(prefix=f"{COMMAND}-")
     except OSError as error:
-        raise ToolError(
-            f"cannot make a temporary folder: {error.strerror}; "
-            "make room, or name another place with TMPDIR"
-        ) from error
+        raise _no_place("make", str(error.strerror)) from error
     with folder as name:
         yield Path(name)
+
+
+def _no_place(action: str, reason: str) -> ToolError:
+    """Return the end of a run that cannot use a temporary folder."""
+    return ToolError(
+        f"cannot {action} a temporary folder: {reason}; "
+        "make room, or name another place with TMPDIR"
+    )
 
 
 def _answers(
@@ -237,10 +245,11 @@ def _answers(
 
     Raises:
         _RefusedError: CMake has failed.
-        ToolError: The preset names no build folder, and its own name cannot be one.
+        ToolError: The preset names no build folder, and its own name cannot be one; or
+            there is no room for an answer.
     """
     command = (str(cmake), "-S", str(project), "--preset", name)
-    folder = Path(_question(command, place, changes)[_OWN + _FOLDER])
+    folder = Path(_question(command, place, changes).folder)
     if real_path(folder) == real_path(place):  # that is what CMake takes without one
         folder = project / _own_folder(name)
     # A folder that is not there has no cache, whose values would count too.
@@ -249,27 +258,22 @@ def _answers(
     before = _environment(changes, os.environ)
     environment = {
         variable: value
-        for variable, value in answer.items()
-        if not variable.startswith(_OWN) and before.get(variable) != value
+        for variable, value in answer.environment.items()
+        if before.get(variable) != value
     }
     parts, untold = _parts_of_values(environment, changes, alone)
-    values = {variable: answer.get(_OWN + variable) for variable in ASKED}
     return Preset(
         name=name,
         folder=folder,
-        values={variable: value for variable, value in values.items() if value},
+        values=answer.values,
         environment=environment,
         changes=parts,
         untold=untold,
     )
 
 
-def _question(
-    command: tuple[str, ...], place: Path, variables: _Changes
-) -> dict[str, str]:
-    """Return the environment that a run of CMake with a preset has.
-
-    It also holds what the preset sets, in variables that begin with `_OWN`.
+def _question(command: tuple[str, ...], place: Path, variables: _Changes) -> _Answer:
+    """Return what a run of CMake with a preset has, without configuring anything.
 
     Args:
         command: CMake with the preset.
@@ -278,22 +282,21 @@ def _question(
 
     Raises:
         _RefusedError: CMake has failed.
+        ToolError: There is no room for the answer.
     """
     file = place / "answer.json"
     file.unlink(missing_ok=True)
-    own: dict[str, Value] = {
-        f"{_OWN}NAMES": (";".join((_FOLDER, *ASKED)),),
-        f"{_OWN}PYTHON": (sys.executable,),
-        f"{_OWN}FILE": (str(file),),
-    }
-    args = (*command, "-N", "-C", str(_QUESTION))
-    answer = ask(Command(args, place, {**variables, **own}))
+    # A preset cannot change what `-D` sets. In the environment it could lead the answer,
+    # with all variables of the caller, into a file of the user.
+    own = (f"-D{_ANSWER_FILE}={file}", f"-D{_ANSWER_PYTHON}={sys.executable}")
+    run = ask(Command((*command, *own, "-N", "-C", str(_QUESTION)), place, variables))
+    if failure := _NOT_WRITTEN.search(run.stderr):
+        raise _no_place("write into", failure[1])
     try:
-        environment: dict[str, str] = json.loads(file.read_text(encoding="utf-8"))
+        return _Answer(**json.loads(file.read_text(encoding="utf-8")))
     except (FileNotFoundError, ValueError):
         # The status does not tell it: with -N it is 0 also after an error in ask.cmake.
-        raise _RefusedError(answer.stderr) from None
-    return environment
+        raise _RefusedError(run.stderr) from None
 
 
 def _own_folder(name: str) -> Path:
@@ -310,14 +313,14 @@ def _own_folder(name: str) -> Path:
 def _parts_of_values(
     values: Mapping[str, str],
     changes: _Changes,
-    question: Callable[[_Changes], Mapping[str, str]],
+    question: Callable[[_Changes], _Answer],
 ) -> tuple[dict[str, Value], tuple[str, ...]]:
     """Tell which variables of the caller the values of a preset are made of.
 
     Args:
         values: The variables that the preset changes.
         changes: The variables that CMake gets besides those of the caller.
-        question: Returns the environment with a preset when CMake gets other variables.
+        question: Returns what a preset makes of other variables of the environment.
 
     Returns:
         The parts of each value, and the names of those whose parts are not certain: their
@@ -325,17 +328,23 @@ def _parts_of_values(
     """
     if not values:
         return {}, ()
-    # CMake puts each value together from marks instead of the values of the caller.
-    marked = _environment(changes, {name: f"<<{name}>>" for name in os.environ})
-    try:
-        answer = question({name: (value,) for name, value in marked.items()})
-    except _RefusedError:  # a condition of the preset sees the marks too
-        answer = {}
+    # CMake puts each value together from marks instead of the values of the caller. A
+    # condition of the preset sees the marks too, so only what can be a part gets one.
+    caller = {
+        name: f"<<{name}>>"
+        if part and any(part in value for value in values.values())
+        else part
+        for name, part in os.environ.items()
+    }
+    marked = _environment(changes, caller)
+    texts: Mapping[str, str] = {}
+    with suppress(_RefusedError):
+        texts = question({name: (text,) for name, text in marked.items()}).environment
     parts: dict[str, Value] = {}
     untold = []
     for name, value in values.items():
         # Every second piece is the name in a mark.
-        pieces = enumerate(_MARK.split(answer.get(name, "")))
+        pieces = enumerate(_MARK.split(texts.get(name, "")))
         parts[name] = tuple(
             Variable(piece) if index % 2 else piece for index, piece in pieces if piece
         )

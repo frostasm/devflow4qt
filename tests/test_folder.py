@@ -437,6 +437,25 @@ def test_a_cache_that_is_put_back_is_newer(tmp_path: Path) -> None:
     assert names(tmp_path) == [CACHE]
 
 
+@pytest.mark.parametrize(
+    ("error", "expected"), [(ValueError, b"old"), (KeyError, b"new")]
+)
+def test_a_cache_that_comes_back_only_after_one_error(
+    error: type[Exception], expected: bytes, tmp_path: Path
+) -> None:
+    cache = tmp_path / CACHE
+    cache.write_bytes(b"old")
+
+    def fail() -> None:
+        with kept_cache(tmp_path, after=ValueError):
+            cache.write_bytes(b"new")
+            raise error
+
+    with pytest.raises(error):
+        fail()
+    assert cache.read_bytes() == expected
+
+
 @not_as_root
 def test_a_cache_that_was_not_changed_is_not_written(tmp_path: Path) -> None:
     """So the reason for the end is told, and not that the cache cannot be written."""

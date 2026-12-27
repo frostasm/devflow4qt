@@ -16,6 +16,9 @@ _CACHE_ENTRY: Final = re.compile(
     r'(?:"(?P<quoted>[^"]*)"|(?P<key>[^=:]*)):[^=]*=(?P<value>.*)'
 )
 
+# CMake writes it at the end, when it has generated the build.
+GENERATED: Final = Path("CMakeFiles/TargetDirectories.txt")
+
 _LOG: Final = Path("CMakeFiles/CMakeConfigureLog.yaml")
 _EVENT_START: Final = "  -"
 # The indents of a key of an event, of a key below it, and of an item below that.
@@ -280,6 +283,6 @@ def is_generated(folder: Path) -> bool:
         ToolError: The folder cannot be read.
     """
     try:
-        return (folder / "CMakeFiles/TargetDirectories.txt").is_file()
+        return (folder / GENERATED).is_file()
     except OSError as error:
         raise unreadable(error) from error

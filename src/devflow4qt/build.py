@@ -46,8 +46,10 @@ from devflow4qt.found import (
     accept_folder,
     check_retry,
     count_failed_runs,
+    keep_without_cache,
     kept_folder,
     look_into,
+    tell_failed_runs,
 )
 from devflow4qt.missing import missing_compilers, no_compiler, qt_searches
 from devflow4qt.output import COMMAND, Output, Status, ToolError, shown
@@ -62,6 +64,7 @@ from devflow4qt.qt_choice import (
     choice_of_options,
     choice_with_preset,
     no_qt_found,
+    variable_of_the_caller,
 )
 from devflow4qt.qt_ways import (
     for_an_old_project,
@@ -69,6 +72,7 @@ from devflow4qt.qt_ways import (
     name_other_qts,
     name_qts,
     offer_qts,
+    with_path,
 )
 from devflow4qt.sanitizers import report_lacking_checks
 from devflow4qt.suggest import Arguments
@@ -188,7 +192,8 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
     given = Arguments.of(arguments)
     defines: list[str] = arguments.defines
     qt_path = arguments.qt_path and arguments.qt_path.absolute()
-    choice = choice_of_options(qt_path, values_of(defines), project)
+    values = values_of(defines)
+    choice = choice_of_options(qt_path, values, project)
     programs = find_programs((_CMAKE, _NINJA), project, output)
     cmake, ninja = programs[_CMAKE].path, programs[_NINJA]
     chosen = choose_build(arguments.preset, project, cmake, ninja.path, output)
@@ -196,12 +201,13 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
         return _foretell_preset(
             arguments, cmake, ninja, choice, project=project, output=output
         )
-    choice = choice_with_preset(choice, chosen.preset, project)
+    choice = choice_with_preset(choice, chosen.preset, values, project)
     check_place(chosen.folder, project)
     with locked(chosen.folder, output) as lock:
         found, choice = count_failed_runs(
-            look_into(given, chosen), choice, defines, project
+            look_into(given, chosen), choice, defines, chosen
         )
+        tell_failed_runs(found, defines, output)
         check_retry(given, chosen, found, programs[_CMAKE])
         kept = kept_qt(given, chosen, found, choice)
         command, program = configure_command(
@@ -301,7 +307,8 @@ def _configure(plan: _Plan, output: Output, lock: int | None) -> Model:
     choice, kept = plan.choice, plan.kept
     folder, place = chosen.folder, shown(chosen.place)
     configuring = f"configuring {place} with CMake"
-    is_lost = arguments.defines and not found.is_new
+    # After a refusal, only a new folder that is one of the tool keeps them.
+    is_lost = arguments.defines and (not found.is_new or found.plain_has_failed)
     lost = "the -D of this run were not kept" if is_lost else ""
     offer = partial(offer_qts, arguments, chosen, found, output=output)
     with kept_folder(chosen, found, arguments.defines, choice.path):
@@ -320,8 +327,13 @@ def _configure(plan: _Plan, output: Output, lock: int | None) -> Model:
                 model,
                 cache,
                 place=place,
-                is_plain=found.plain_has_failed,
                 lost=lost,
+                variable=partial(
+                    variable_of_the_caller,
+                    preset=chosen.preset,
+                    project=chosen.project,
+                ),
+                with_path=partial(with_path, arguments, chosen, found),
                 again=partial(for_an_old_project, arguments, chosen, found, choice),
                 searches=searches,
                 offer=offer,
@@ -334,6 +346,7 @@ def _configure(plan: _Plan, output: Output, lock: int | None) -> Model:
             raise no_qt
     if model:
         return model
+    keep_without_cache(chosen, found, arguments.defines)
     if languages := missing_compilers(events, cache):
         raise no_compiler(languages, place)
     if no_qt:

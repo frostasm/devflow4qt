@@ -590,16 +590,11 @@ def test_plain_cmake_between_two_failures(
     project = write_project(tmp_path / "demo", BROKEN)
     folder = project / "build/dev"
     assert tool("build", "-DA=1", "-DB=1", cwd=project).status == 1
-    after_the_first = (folder / "CMakeCache.txt").stat().st_mtime_ns
     assert plain_cmake(programs, project, "-DB=2", "-DX=1").returncode == 1
     assert tool("build", "-DC=1", cwd=project).status == 1
-    # The time of the last cache would tell the next run that nobody has changed it.
-    assert read_record(folder) == Record(
-        project,
-        accepted=False,
-        defines=("A=1", "B=1", "C=1"),
-        cache_time=after_the_first,
-    )
+    # The cache has the other ones. Its time would tell the next run that nobody has
+    # changed it.
+    assert read_record(folder) == Record(project, accepted=False, defines=("C=1",))
     write_project(project, STEP)
     result = tool("build", "--verbose", cwd=project)
     assert (result.status, result.last) == (0, BUILT)

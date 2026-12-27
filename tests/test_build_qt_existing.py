@@ -238,6 +238,45 @@ def test_a_preset_with_a_new_qt(
     assert packages(project) == {new / "lib/cmake"}
 
 
+@pytest.mark.parametrize("option", ["-DQt6_DIR={qt}/lib/cmake/Qt6", "--qt-path={qt}"])
+def test_an_option_that_hides_a_new_qt_of_a_preset(
+    option: str, tool: Tool, project: Path, old: Path, new: Path
+) -> None:
+    """Without the option the preset counts again, so leaving it out is not enough."""
+    system = fake_qt(new.parent / "6.4.2", "6.4.2")
+    named = option.partition("=")[0]
+    name = "Qt6_DIR" if named.startswith("-D") else PREFIXES
+    given = option.format(qt=system)
+    for qt, more in ((new, " and take it out of the preset 'dev'"), (old, "")):
+        value = str(qt / PACKAGE) if name == "Qt6_DIR" else str(qt)
+        write_presets(project, {"name": "dev", "cacheVariables": {name: value}})
+        refused(
+            tool("build", given, cwd=project),
+            f"build/dev has Qt 6.8.3 in {old}, but {named} names Qt 6.4.2 in {system}; "
+            f"leave out {named}{more} to keep the Qt of the folder, or "
+            f"{anew(given.replace('path=', 'path '), '6.4.2')}",
+        )
+    assert tool("build", cwd=project).status == 0
+
+
+def test_folders_for_cmake_in_the_place_of_those_of_a_preset(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", CORE)
+    write_presets(project, {"name": "dev", "cacheVariables": {PREFIXES: str(old)}})
+    assert tool("build", cwd=project).status == 0
+    option = f"-D{PREFIXES}"
+    refused(
+        tool("build", f"{option}={new}", cwd=project),
+        f"build/dev has Qt 6.8.3 in {old}, but {option} names Qt 6.10.1 in {new}; "
+        f"leave out {option} to keep the Qt of the folder, or "
+        f"{anew(f'{option}={new}')}",
+    )
+    # An empty value names none, so the folder keeps its Qt.
+    result = tool("build", f"{option}=", cwd=project)
+    assert result.last.endswith(f" with Qt 6.8.3 in {old}")
+
+
 @pytest.mark.parametrize("who", ["caller", "--qt-path"])
 @pytest.mark.scenario("build", "Changed by plain CMake")
 def test_changed_by_plain_cmake(
@@ -619,22 +658,56 @@ def test_a_named_qt_that_the_project_no_longer_takes(
     assert packages(project) == {new / "lib/cmake"}
 
 
+@pytest.mark.parametrize("options", [[], ["-DQt6_DIR={qt}/lib/cmake/Qt6"]])
 def test_a_preset_whose_qt_the_project_no_longer_takes(
-    tool: Tool, old: Path, new: Path, tmp_path: Path
+    options: list[str], tool: Tool, old: Path, new: Path, tmp_path: Path
 ) -> None:
-    """With `--qt-path` it would name two, so no command helps before it is changed."""
+    """With `--qt-path` it would name two, so no command helps before it is changed.
+
+    A command with `--qt-path` leaves out an option that names a Qt, and then the preset
+    counts again.
+    """
     project = write_project(tmp_path / "demo", CORE)
     variables = {"Qt6_DIR": str(old / PACKAGE)}
     write_presets(project, {"name": "dev", "cacheVariables": variables})
     assert tool("build", cwd=project).status == 0
     write_project(project, NEWER)
+    given = [option.format(qt=old) for option in options]
+    lost = "the -D of this run were not kept; " if given else ""
     for _ in range(2):
-        result = tool("build", cwd=project, env={PREFIXES: str(new)})
+        result = tool("build", *given, cwd=project, env={PREFIXES: str(new)})
         assert end(result) == (
             1,
-            f"devflow4qt: {changed(old, new)}let the project take Qt 6.8.3 again, "
-            "or name Qt 6.10.1 in the preset 'dev'",
+            f"devflow4qt: {changed(old, new)}{lost}let the project take Qt 6.8.3 "
+            "again, or name Qt 6.10.1 in the preset 'dev'",
         )
+
+
+@pytest.mark.parametrize("option", ["-DQt6_DIR=", "-DQt6_DIR=NOTFOUND"])
+def test_a_qt_of_a_preset_that_an_option_takes_back(
+    *,
+    option: str,
+    tool: Tool,
+    programs_home: Path,
+    old: Path,
+    new: Path,
+    tmp_path: Path,
+) -> None:
+    """The commands keep this option, so `--qt-path` is the only name beside it."""
+    project = write_project(tmp_path / "demo", CORE)
+    variables = {"Qt6_DIR": str(old / PACKAGE)}
+    write_presets(project, {"name": "dev", "cacheVariables": variables})
+    assert tool("build", cwd=project).status == 0
+    write_project(project, NEWER)
+    env = {PREFIXES: str(new)}
+    result = tool("build", option, cwd=project, env=env)
+    assert end(result) == (
+        1,
+        f"devflow4qt: {changed(old, new)}the -D of this run were not kept; let the "
+        f"project take Qt 6.8.3 again, or {anew(f'--qt-path {new} {option}')}",
+    )
+    run_as_user(command_of(result), project, programs_home, env)
+    assert packages(project) == {new / "lib/cmake"}
 
 
 def test_a_preset_with_folders_and_a_qt_that_the_project_no_longer_takes(
@@ -881,6 +954,22 @@ def test_a_preset_for_another_computer_gives_no_qt(
         assert result.last.endswith(f" with Qt 6.8.3 in {old}")
 
 
+@pytest.mark.parametrize("name", ["Qt6_DIR", PREFIXES])
+def test_a_preset_that_names_a_qt_for_a_project_without_one(
+    name: str, tool: Tool, old: Path, tmp_path: Path
+) -> None:
+    """Only a direct name of the preset has to go too: CMake has to take that one."""
+    project = write_project(tmp_path / "demo", WITH_GUI + STEP)
+    value = str(old / PACKAGE) if name == "Qt6_DIR" else str(old)
+    write_presets(project, {"name": "dev", "cacheVariables": {name: value}})
+    options = [f"--qt-path={old}"]
+    assert tool("build", *options, cwd=project).status == 0
+    result = tool("build", *options, "-DWITH_GUI=OFF", cwd=project)
+    assert result.status == 1
+    more = " and take it out of the preset 'dev'" if name == "Qt6_DIR" else ""
+    assert result.last.endswith(f"; leave out --qt-path{more} to build without Qt 6")
+
+
 def test_a_project_that_does_without_qt(
     tool: Tool, old: Path, new: Path, tmp_path: Path
 ) -> None:
@@ -941,6 +1030,20 @@ def test_no_cache_but_a_record(
     )
     assert record_of(project) == record
     assert steps(project) == [str(folder / PACKAGE)]
+
+
+def test_no_cache_and_another_name(tool: Tool, old: Path, tmp_path: Path) -> None:
+    """The record keeps the path that `--qt-path` has had."""
+    link = tmp_path / "link"
+    link.symlink_to(old)
+    project = write_project(tmp_path / "demo", CORE)
+    assert tool("build", f"--qt-path={link}", cwd=project).status == 0
+    record = record_of(project)
+    (project / "build/dev" / CACHE).unlink()
+    result = tool("build", f"-DQt6_DIR={old / PACKAGE}", cwd=project)
+    assert result.status == 0
+    assert record_of(project) == record
+    assert record.qt_path == str(link)
 
 
 def test_no_cache_and_another_qt(

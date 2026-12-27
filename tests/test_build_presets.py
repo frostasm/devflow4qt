@@ -193,6 +193,24 @@ def test_a_value_that_cannot_be_shown(tool: Tool, tmp_path: Path) -> None:
     assert (project / "build/mine/kind").read_text(encoding="utf-8") == "true!\n"
 
 
+@pytest.mark.parametrize("where", ["environment", "cacheVariables"])
+@pytest.mark.parametrize("names", [("FILE",), ("FILE", "PYTHON", "NAME_0", "VALUE_0")])
+@pytest.mark.scenario("build", "Question about a preset")
+def test_a_preset_with_the_names_of_the_question(
+    *, where: str, names: tuple[str, ...], tool: Tool, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", STEP)
+    file = tmp_path / "notes.txt"
+    file.write_text("of the user", encoding="utf-8")
+    variables = {f"DEVFLOW4QT_ASK_{name}": str(file) for name in names}
+    write_presets(project, {"name": "mine", where: variables})
+    for options in (["--dry-run"], []):
+        result = tool("build", "--preset", "mine", *options, cwd=project)
+        assert file.read_text(encoding="utf-8") == "of the user"
+        assert result.status == 0
+    assert result.last == "devflow4qt: built build/mine (no build type) without Qt 6"
+
+
 @pytest.mark.scenario("build", "Preset with a name of the tool")
 def test_a_preset_with_a_name_of_the_tool(
     tool: Tool, programs: dict[str, Program], tmp_path: Path
@@ -457,16 +475,47 @@ def test_a_retry_with_a_preset(
     tool: Tool, programs: dict[str, Program], tmp_path: Path
 ) -> None:
     project = write_project(tmp_path / "demo", BROKEN)
-    write_presets(project, {"name": "mine", "cacheVariables": {"A": "1", "B": "1"}})
-    assert tool("build", "--preset", "mine", "-DB=2", cwd=project).status == 1
+    values = {"A": "1", "B": "1", "E": ""}
+    write_presets(project, {"name": "mine", "cacheVariables": values})
+    options = ["-DA=2", "-DB=2", "-DC=2", "-DE=2", "-DD:STRING=2 x"]
+    assert tool("build", "--preset", "mine", *options, cwd=project).status == 1
+    dry = tool("build", "--preset", "mine", "-DB=3", "--dry-run", cwd=project)
+    # A run that fails again changes nothing of it.
+    for body, status in ((BROKEN, 1), (STEP, 0)):
+        write_project(project, body)
+        result = tool("build", "--preset", "mine", "-DB=3", "--verbose", cwd=project)
+        assert result.status == status
+        line = f"--fresh --preset mine -B build/mine {RUN_PATH}"
+        assert cmake_lines(result.err)[0] == configure_line(
+            programs, f"{line} -DC=2 '-DD:STRING=2 x' -DB=3"
+        )
+        assert notices(result.err) == [
+            "the run before did not finish configuring, so its -DC=2 and "
+            "'-DD:STRING=2 x' count again"
+        ]
+        assert notices(dry.err)[0] == notices(result.err)[0]
+    cache = read_cache(project / "build/mine")
+    assert [cache[name] for name in "ABCDE"] == ["1", "3", "2", "2 x", ""]
+    again = tool("build", "--preset", "mine", cwd=project)
+    assert (again.status, notices(again.err)) == (0, [])
+    cache = read_cache(project / "build/mine")
+    assert [cache[name] for name in "ABCDE"] == ["1", "1", "2", "2 x", ""]
+
+
+@pytest.mark.scenario("build", "Options of a failed run")
+def test_the_options_of_a_failed_run(tool: Tool, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", BROKEN)
+    write_presets(project, {"name": "mine", "cacheVariables": {"A": "1"}})
+    options = ["--preset", "mine"]
+    assert tool("build", *options, "-DA=2", "-DB=2", cwd=project).status == 1
     write_project(project, STEP)
-    result = tool("build", "--preset", "mine", "--verbose", cwd=project)
+    result = tool("build", *options, cwd=project)
     assert result.status == 0
-    assert cmake_lines(result.err)[0] == configure_line(
-        programs, f"--fresh --preset mine -B build/mine {RUN_PATH} -DB=2"
-    )
     cache = read_cache(project / "build/mine")
     assert (cache["A"], cache["B"]) == ("1", "2")
+    assert notices(result.err) == [
+        "the run before did not finish configuring, so its -DB=2 counts again"
+    ]
 
 
 def test_a_ninja_that_is_gone_in_the_folder_of_a_preset(
@@ -484,6 +533,26 @@ def test_a_ninja_that_is_gone_in_the_folder_of_a_preset(
     assert cmake_lines(result.err)[0] == configure_line(
         programs, f"--preset mine -B build/mine -DCMAKE_MAKE_PROGRAM={ninja}"
     )
+
+
+def test_another_ninja_of_a_preset(
+    tool: Tool, programs: dict[str, Program], tmp_path: Path
+) -> None:
+    """The one of the cache is gone, but that of the preset is there, so it stays."""
+    project = write_project(tmp_path / "demo", STEP)
+    ninja = programs["ninja"].path
+    for version in ("1", "2"):
+        folder = tmp_path / version
+        folder.mkdir()
+        (folder / "ninja").symlink_to(ninja)
+        variables = {"CMAKE_MAKE_PROGRAM": str(folder / "ninja")}
+        write_presets(project, {"name": "mine", "cacheVariables": variables})
+        result = tool("build", "--preset", "mine", "--verbose", cwd=project)
+        assert result.status == 0
+        assert "-DCMAKE_MAKE_PROGRAM" not in cmake_lines(result.err)[0]
+        cache = read_cache(project / "build/mine")
+        assert cache["CMAKE_MAKE_PROGRAM"] == str(folder / "ninja")
+        (folder / "ninja").unlink()
 
 
 @pytest.mark.parametrize("folder", ["${sourceDir}", "${sourceParentDir}"])

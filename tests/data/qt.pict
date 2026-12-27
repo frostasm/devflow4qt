@@ -12,10 +12,10 @@
 # requirements and the design of `build`, never from what the tool does. STATUS and QT are
 # the exit status and the Qt of the build, or of the folder after a failure (`-`: the
 # folder is still new). AGAIN is the end of the same command a second time: `same` status
-# and last line, or only a STATUS, with `:QT` after a success. A status alone is for a
-# folder where plain CMake has failed: after a refusal the first message also says that the
-# variables of plain CMake are lost. SAYS lists what the last line of a failure names; `~a`
-# stands for a Qt that only the output before it has to name.
+# and last line, or a STATUS with `:QT`: the name of a failed run does not come back after
+# it was refused. SAYS lists what the last line of a failure names; `~a` stands for a Qt that
+# only the output before it has to name. `accept`: the project did not accept the named Qt.
+# `instead`: a variable of the caller has led CMake to another one, and `--qt-path` helps.
 
 # new: no folder. tried_*: the tool has failed there, run with nothing, --qt-path A,
 # -DQt6_DIR=A or -DCMAKE_PREFIX_PATH=A. plain_early, plain_late: plain CMake has failed

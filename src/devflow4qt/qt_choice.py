@@ -1,7 +1,7 @@
 """The Qt of a build: what names one, and whether CMake has taken it."""
 
 import os
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
@@ -49,15 +49,21 @@ class Choice:
         expected: Those of which CMake has to take one, as `expected_qts` returns them;
             empty when nobody has named a Qt.
         path: `--qt-path` as an absolute path in which links stay; None without it.
+        of_preset: What the preset names in a run without options.
     """
 
     expected: Sequence[Named]
     path: Path | None
+    of_preset: Sequence[Named] = ()
 
     @property
     def is_direct(self) -> bool:
         """Whether the names leave CMake no other Qt to take."""
         return any(name.direct for name in self.expected)
+
+    def names(self, qt: Qt) -> bool:
+        """Whether this Qt is one of which CMake has to take one."""
+        return any(name.qt.is_same(qt) for name in self.expected)
 
     @property
     def certain(self) -> Named | None:
@@ -108,8 +114,16 @@ def choice_of_options(
     return Choice(expected_qts(named), path)
 
 
-def choice_with_preset(choice: Choice, preset: Preset | None, project: Path) -> Choice:
+def choice_with_preset(
+    choice: Choice, preset: Preset | None, given: Collection[str], project: Path
+) -> Choice:
     """Return the names of the options together with those of the preset, if there is one.
+
+    Args:
+        choice: The names in the options.
+        preset: The preset.
+        given: The variables of `-D`, which replace those of the preset.
+        project: The folder of the project, where CMake runs.
 
     Raises:
         ToolError: Two direct names lead to different Qts.
@@ -119,24 +133,29 @@ def choice_with_preset(choice: Choice, preset: Preset | None, project: Path) -> 
     by = f"the preset {preset.name!r}"
     # The preset has only passed them on.
     of_the_caller = map(Path, os.environ.get(PREFIX_VARIABLE, "").split(":"))
-    named = [
-        *choice.expected,
-        *named_by(preset.values, by, environment=False, base=project),
-        *named_by(
-            preset.environment,
-            by,
-            environment=True,
-            skip=set(of_the_caller),
-            base=project,
-        ),
-    ]
-    return replace(choice, expected=expected_qts(named))
+    of_environment = named_by(
+        preset.environment,
+        by,
+        environment=True,
+        skip=set(of_the_caller),
+        base=project,
+    )
+
+    def named(values: Mapping[str, str]) -> list[Named]:
+        return named_by(values, by, environment=False, base=project) + of_environment
+
+    left = {name: value for name, value in preset.values.items() if name not in given}
+    return replace(
+        choice,
+        expected=expected_qts([*choice.expected, *named(left)]),
+        of_preset=named(preset.values),
+    )
 
 
 def defines_without_qt(
     defines: Iterable[str], project: Path, *, prefixes: bool = False
 ) -> tuple[str, ...]:
-    """Return the `-D` that are not there to name a Qt.
+    """Return the `-D` that name no Qt, also one that takes back a name of a preset.
 
     Args:
         defines: The `-D`, each as NAME=VALUE.
@@ -155,7 +174,8 @@ def _names_a_qt(name: str, value: str, project: Path, *, prefixes: bool) -> bool
     if name == PREFIX_VARIABLE:
         named = named_by({name: value}, "", environment=False, base=project)
         return prefixes and bool(named)
-    return name in FOLDER_VARIABLES + ROOT_VARIABLES
+    is_set = bool(value) and not is_not_found(value)
+    return is_set and name in FOLDER_VARIABLES + ROOT_VARIABLES
 
 
 @dataclass(frozen=True)
@@ -221,7 +241,7 @@ class KeptQt:
         if not others and named:
             if any(name.qt.is_same(self.qt) for name in named):
                 return
-            others, to_keep = list(named), _without_names(named)
+            others, to_keep = list(named), _without_names(self.choice, self.qt)
         elif (
             not others
             and self.earlier
@@ -263,7 +283,7 @@ class KeptQt:
             problem = _problem(choice, taken, self.place, configured=is_configured)
             if problem is None:
                 return
-            way = f"{_without_names(choice.expected)} to build without Qt 6"
+            way = f"{_without_names(choice, None)} to build without Qt 6"
         else:
             both = " and ".join(map(str, taken))
             problem = f"CMake has taken {both} for {self.place}, "
@@ -283,8 +303,9 @@ def check_taken(
     cache: Mapping[str, str],
     *,
     place: str,
-    is_plain: bool,
     lost: str,
+    variable: Callable[[Qt], str | None],
+    with_path: Callable[[Qt], str],
     again: Callable[[], str | None],
     searches: QtSearches,
     offer: Callable[[QtRequest], str | None],
@@ -296,8 +317,9 @@ def check_taken(
         model: What CMake has generated; None after a failure.
         cache: The values of the cache after configuring.
         place: The build folder as a message shows it.
-        is_plain: Whether plain CMake has failed in the folder before.
         lost: What of this run gets lost with a refusal; empty for nothing.
+        variable: Returns the variable of the caller that leads CMake to a Qt.
+        with_path: Returns the command that names a Qt with `--qt-path`.
         again: Returns the command by which an old project takes the named Qt too; None
             when this run was already told so.
         searches: The searches of CMake for Qt 6.
@@ -313,6 +335,17 @@ def check_taken(
         problem = _not_accepted(choice, f"CMake has found no {failed} for {place}")
     if problem is None:
         return
+    others = [qt for qt in taken if not choice.names(qt)]
+    hidden = _hidden_name(choice, searches)
+    if hidden and len(others) == 1 and (by := variable(others[0])):
+        reason = f"because the variable {by} of the caller leads to"
+        if len(taken) > 1:
+            problem = f"{problem}, {reason} Qt {others[0].version}"
+        else:
+            problem = f"CMake has taken {taken[0]} for {place} instead of {hidden}, "
+            problem += f"{reason} it"
+        helps = f"to build with Qt {hidden.qt.version}, run: {with_path(hidden.qt)}"
+        raise QtRefusedError("; ".join(filter(None, (problem, lost, helps))))
     # Another way to name a Qt does not help with one that is too old.
     too_old = choice.is_direct and searches.rules_out(choice.expected[0].qt)
     if len(taken) > 1 and choice.is_direct:
@@ -328,12 +361,35 @@ def check_taken(
         helps += (
             f"; if cmake_minimum_required of the project is below 3.12, run: {command}"
         )
-    if is_plain:
-        helps += (
-            f"; the next run configures {place} anew, "
-            "so give the variables of plain CMake again with -D"
-        )
     raise QtRefusedError("; ".join(filter(None, (problem, lost, helps))))
+
+
+def _hidden_name(choice: Choice, searches: QtSearches) -> Named | None:
+    """Return a name that CMake has maybe not looked at, because a variable wins.
+
+    That can only be one in `CMAKE_PREFIX_PATH`, and none that a search has ruled out.
+    """
+    if choice.is_direct:
+        return None
+    names = (name for name in choice.expected if not searches.rules_out(name.qt))
+    return next(names, None)
+
+
+def variable_of_the_caller(qt: Qt, preset: Preset | None, project: Path) -> str | None:
+    """Return the variable of the caller that leads CMake to a Qt; None without one.
+
+    Args:
+        qt: The Qt.
+        preset: The preset, which can replace a variable of the caller.
+        project: The folder of the project, where CMake runs.
+    """
+    replaced = preset.environment if preset else {}
+    for name in ROOT_VARIABLES + FOLDER_VARIABLES:
+        values = {name: os.environ.get(name, "")}
+        named = named_by(values, name, environment=True, base=project)
+        if name not in replaced and any(found.qt.is_same(qt) for found in named):
+            return name
+    return None
 
 
 def no_qt_found(
@@ -388,9 +444,7 @@ def _problem(
         both = " and ".join(map(str, taken))
         return f"CMake has taken {both} for one build in {place}"
     if taken:
-        if not choice.expected or any(
-            name.qt.is_same(taken[0]) for name in choice.expected
-        ):
+        if not choice.expected or choice.names(taken[0]):
             return None
         reason = f"CMake has taken {taken[0]} for {place}"
     elif configured and choice.is_direct:
@@ -406,13 +460,23 @@ def _not_accepted(choice: Choice, reason: str) -> str:
     return f"the project did not accept {named}: {reason}"
 
 
-def _without_names(named: Sequence[Named]) -> str:
-    """Return what a user does to a command so that it names no Qt any more."""
-    names = dict.fromkeys(name.by for name in named)
+def _without_names(choice: Choice, qt: Qt | None) -> str:
+    """Return what a user does so that a run names no other Qt than this one.
+
+    Args:
+        choice: The names of a Qt in this run.
+        qt: The Qt; with None the run may name one only in `CMAKE_PREFIX_PATH`.
+    """
+    names = dict.fromkeys(name.by for name in choice.expected)
     options = [name for name in names if name.startswith("-")]
-    presets = [f"take it out of {name}" for name in names if not name.startswith("-")]
-    leave_out = [f"leave out {' and '.join(options)}"] if options else []
-    return " and ".join(leave_out + presets)
+    ways = [f"leave out {' and '.join(options)}"] if options else []
+    # Without the options, all that the preset names counts again.
+    left = [name for name in choice.of_preset if name.direct]
+    if qt and not left:
+        left = list(choice.of_preset)
+    if left and not (qt and any(name.qt.is_same(qt) for name in left)):
+        ways.append(f"take it out of {left[0].by}")
+    return " and ".join(ways)
 
 
 def _handing_over(qt: Qt) -> dict[str, Value]:

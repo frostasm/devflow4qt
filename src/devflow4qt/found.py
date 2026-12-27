@@ -1,6 +1,7 @@
 """What a run finds in its build folder, and what it leaves there."""
 
 import re
+import shlex
 from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
@@ -10,10 +11,16 @@ from pathlib import Path
 from typing import Final
 
 from devflow4qt.build_choice import Build
-from devflow4qt.cmake import CACHE, HOME_VARIABLE, is_generated, read_cache
-from devflow4qt.defines import last_ones, values_of
+from devflow4qt.cmake import (
+    CACHE,
+    GENERATED,
+    HOME_VARIABLE,
+    is_generated,
+    read_cache,
+)
+from devflow4qt.defines import last_ones, name_and_value, values_of
 from devflow4qt.folder import Owner, find_owner, home_of, place_of
-from devflow4qt.output import Status, ToolError, shown
+from devflow4qt.output import Output, Status, ToolError, shown
 from devflow4qt.programs import Program
 from devflow4qt.qt import Qt, qts_of_cache, real_path
 from devflow4qt.qt_choice import (
@@ -22,7 +29,14 @@ from devflow4qt.qt_choice import (
     choice_of_options,
     defines_without_qt,
 )
-from devflow4qt.record import RECORD, Record, kept_cache, read_record, write_record
+from devflow4qt.record import (
+    RECORD,
+    Record,
+    kept_cache,
+    read_record,
+    remove_file,
+    write_record,
+)
 from devflow4qt.suggest import Arguments, remove_and, way_to_another_folder
 
 _FRESH: Final = (3, 24)  # the first version of CMake that has --fresh
@@ -127,7 +141,10 @@ class Found:
         return Path(self.record.qt_path)
 
     def defines_with(self, defines: Iterable[str]) -> tuple[str, ...]:
-        """Return the `-D` of the failed runs together with those of this run."""
+        """Return the `-D` of the failed runs together with those of this run.
+
+        What `count_failed_runs` returns has only those that still count.
+        """
         earlier = self.record.defines if self.record else ()
         return last_ones([*earlier, *defines])
 
@@ -228,31 +245,75 @@ def _way_to_begin_anew(arguments: Arguments, chosen: Build) -> str:
 
 
 def count_failed_runs(
-    found: Found, choice: Choice, defines: Sequence[str], project: Path
+    found: Found, choice: Choice, defines: Sequence[str], chosen: Build
 ) -> tuple[Found, Choice]:
-    """Let the names of a Qt of the failed runs count when this run has none.
+    """Let the options of the failed runs count, as far as nobody has set others since.
+
+    A preset sets its own values in every run, and plain CMake has left its own in the
+    cache. The names of a Qt count only when this run has none.
 
     Args:
         found: What is in the build folder.
         choice: The names of this run.
         defines: The `-D` of this run.
-        project: The folder of the project.
+        chosen: What is built.
 
     Returns:
-        What was found, without the names of the failed runs when this run has its own,
-        and the names that count.
+        What was found, with only the options that count, and the names that count.
 
     Raises:
         ToolError: A Qt that a failed run was given is gone.
     """
-    if choice.expected and found.is_new and found.record:
+    record, project = found.record, chosen.project
+    if record is None:
+        return found, choice
+    if not found.is_retry and found.content is not Content.ACCEPTED_WITHOUT_CACHE:
+        return replace(found, record=replace(record, defines=())), choice
+    of_preset = chosen.preset.values if chosen.preset else {}
+    record = replace(
+        record,
+        defines=tuple(
+            define
+            for define in record.defines
+            if name_and_value(define)[0] not in of_preset
+        ),
+    )
+    if choice.expected:
         # A direct name wins over CMAKE_PREFIX_PATH, so other libraries in it can stay.
-        record = _without_qt(found.record, project, prefixes=not choice.is_direct)
+        record = _without_qt(record, project, prefixes=not choice.is_direct)
         return replace(found, record=record), choice
-    if found.is_retry:
-        values = values_of(found.defines_with(defines))
-        choice = choice_of_options(found.qt_path, values, project, " of a failed run")
-    return found, choice
+    found = replace(found, record=record)
+    path = found.qt_path if found.is_retry else None
+    values = values_of(found.defines_with(defines))
+    return found, choice_of_options(path, values, project, " of a failed run")
+
+
+def tell_failed_runs(found: Found, defines: Iterable[str], output: Output) -> None:
+    """Name the options of the failed runs that count again and are not in this run.
+
+    Args:
+        found: What is in the build folder, as `count_failed_runs` returns it.
+        defines: The `-D` of this run.
+        output: Where the notice goes.
+    """
+    if found.record is None:
+        return
+    given = values_of(defines)
+    options = [
+        shlex.quote(f"-D{define}")
+        for define in found.record.defines
+        if name_and_value(define)[0] not in given
+    ]
+    if found.is_retry and found.qt_path:
+        options.insert(0, f"--qt-path {shlex.quote(str(found.qt_path))}")
+    if not options:
+        return
+    *others, last = options
+    names = f"{', '.join(others)} and {last}" if others else last
+    count = "count" if others else "counts"
+    output.notice(
+        f"the run before did not finish configuring, so its {names} {count} again"
+    )
 
 
 def kept_folder(
@@ -260,8 +321,9 @@ def kept_folder(
 ) -> AbstractContextManager[None]:
     """Let a build folder stay what it is, however configuring ends inside.
 
-    A new folder stays new, and one that has a Qt gets its cache back after an error. Only
-    `accept_folder()` afterwards changes that.
+    A new folder stays new, and one that is not new gets its cache back after an error, one
+    of plain CMake that has failed only after a refused Qt. Only `accept_folder()` afterwards
+    changes that.
 
     Args:
         chosen: What is built.
@@ -269,9 +331,36 @@ def kept_folder(
         defines: The `-D` of this run.
         qt_path: The `--qt-path` that counts for this run.
     """
-    if found.is_new:
-        return _kept_new(chosen, found, defines, qt_path)
-    return kept_cache(chosen.folder)
+    if not found.is_new:
+        return kept_cache(chosen.folder)
+    tried = Record(
+        chosen.project,
+        accepted=False,
+        qt_path=str(qt_path or ""),
+        defines=found.defines_with(defines),
+    )
+    if found.plain_has_failed:
+        return _kept_plain(chosen.folder, tried)
+    # Until CMake changes the cache, it is still the one that a failed run has left.
+    time = found.record.cache_time if found.record else 0
+    return _kept_new(chosen.folder, replace(tried, cache_time=time))
+
+
+def keep_without_cache(chosen: Build, found: Found, defines: Sequence[str]) -> None:
+    """Let an accepted folder that had no cache have none after a failed run either.
+
+    So the next run configures it again with the settings of a new folder, such as the
+    sanitizers. What the cache has from this run goes into the record.
+
+    Args:
+        chosen: What is built.
+        found: What was in its folder.
+        defines: The `-D` of this run.
+    """
+    if found.content is Content.ACCEPTED_WITHOUT_CACHE and found.record:
+        kept = replace(found.record, defines=found.defines_with(defines))
+        write_record(chosen.folder, kept)
+        remove_file(chosen.folder / CACHE)
 
 
 def accept_folder(
@@ -292,41 +381,46 @@ def accept_folder(
 
 
 @contextmanager
-def _kept_new(
-    chosen: Build, found: Found, defines: Sequence[str], qt_path: Path | None
-) -> Generator[None]:
+def _kept_new(folder: Path, tried: Record) -> Generator[None]:
     """Let a new folder stay new, however configuring ends inside.
 
     The record is there before CMake starts, so a run that is killed leaves a folder that
     belongs to the project.
     """
-    folder, project = chosen.folder, chosen.project
-    tried = Record(
-        project,
-        accepted=False,
-        qt_path=str(qt_path or ""),
-        defines=found.defines_with(defines),
-        cache_time=found.record.cache_time if found.record else 0,
-    )
     write_record(folder, tried)
-    # A cache with variables from plain CMake stays one of plain CMake: the next run must
-    # not forget them.
-    is_ours = not found.plain_has_failed
     try:
         yield
     except QtRefusedError:
-        # But neither a refused Qt nor its name may come back.
-        tried, is_ours = _without_qt(tried, project, prefixes=True), True
+        # The name of a refused Qt may not come back.
+        tried = _without_qt(tried, tried.project, prefixes=True)
         raise
     finally:
-        if is_ours:
-            write_record(folder, replace(tried, cache_time=_time_as_left(folder)))
+        write_record(folder, replace(tried, cache_time=_time_as_left(folder)))
+
+
+@contextmanager
+def _kept_plain(folder: Path, tried: Record) -> Generator[None]:
+    """Let a folder in which plain CMake has failed stay one of plain CMake.
+
+    Its cache can have variables that only this one knows, so the next run must not
+    forget them. A refused Qt may not stay in it, so then the one of before comes back.
+    """
+    write_record(folder, tried)
+    try:
+        with kept_cache(folder, after=QtRefusedError):
+            yield
+    except QtRefusedError:
+        # The folder was not generated before, and with this file it would look like it.
+        remove_file(folder / GENERATED)
+        write_record(folder, Record(tried.project, accepted=False))
+        raise
 
 
 def _without_qt(record: Record, project: Path, *, prefixes: bool) -> Record:
-    """Return a record without what names a Qt, as `defines_without_qt` tells it."""
+    """Return a record without what names a Qt in the options of failed runs."""
     others = defines_without_qt(record.defines, project, prefixes=prefixes)
-    return replace(record, qt_path="", defines=others)
+    path = record.qt_path if record.accepted else ""
+    return replace(record, qt_path=path, defines=others)
 
 
 def _time_as_left(folder: Path) -> int:

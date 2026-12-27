@@ -1,6 +1,6 @@
 """The ways from a run to a build with another Qt, which its messages offer."""
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -72,7 +72,7 @@ def _way_to_build_with(
         qt: The other Qt.
     """
     if not any(name.qt.is_same(qt) for name in choice.expected):
-        if _is_named_by_preset(chosen):
+        if _is_named_by_preset(chosen, arguments.defines):
             return f"name Qt {qt.version} in the preset {arguments.preset!r}"
         others = defines_without_qt(arguments.defines, chosen.project)
         arguments = replace(arguments, qt_path=qt.folder, defines=others)
@@ -104,7 +104,7 @@ def for_an_old_project(
     if _POLICY in values_of(found.defines_with(arguments.defines)):
         return None
     defines = last_ones([*arguments.defines, f"{_POLICY}=NEW"])
-    if _is_named_by_preset(chosen):
+    if _is_named_by_preset(chosen, arguments.defines):
         return suggest(replace(arguments, defines=defines))
     return suggest(
         replace(
@@ -113,6 +113,20 @@ def for_an_old_project(
             defines=defines_without_qt(defines, chosen.project),
         )
     )
+
+
+def with_path(arguments: Arguments, chosen: Build, found: Found, qt: Qt) -> str:
+    """Return the command of a run that names a Qt with `--qt-path`.
+
+    Args:
+        arguments: What an offered command repeats of the run.
+        chosen: What is built.
+        found: What was in its folder.
+        qt: The Qt, which is not named directly.
+    """
+    given = found.defines_with(arguments.defines)
+    defines = defines_without_qt(given, chosen.project)
+    return suggest(replace(arguments, qt_path=qt.folder, defines=defines))
 
 
 def name_other_qts(
@@ -167,7 +181,7 @@ def offer_qts(
         What helps, for the last line; None when only a name of a Qt helps: there is no
         such Qt for a folder without one, or the preset names another one.
     """
-    if _is_named_by_preset(chosen):
+    if _is_named_by_preset(chosen, arguments.defines):
         return None
     # A name of -D beside --qt-path would be a second one.
     given = found.defines_with(arguments.defines)
@@ -224,10 +238,18 @@ def name_qts(cache: Mapping[str, str], place: str, output: Output) -> None:
     output.notice(text)
 
 
-def _is_named_by_preset(chosen: Build) -> bool:
-    """Whether a preset names the Qt; beside it `--qt-path` would be a second name."""
-    of_the_preset = choice_with_preset(Choice((), None), chosen.preset, chosen.project)
-    return of_the_preset.is_direct
+def _is_named_by_preset(chosen: Build, defines: Iterable[str]) -> bool:
+    """Whether a preset names the Qt; beside it `--qt-path` would be a second name.
+
+    Args:
+        chosen: What is built.
+        defines: The `-D` of this run; the offered command has only those that name no
+            Qt, so where another one is left out, the preset names its Qt again.
+    """
+    left = values_of(defines_without_qt(defines, chosen.project))
+    nobody = Choice((), None)
+    named = choice_with_preset(nobody, chosen.preset, left, chosen.project)
+    return named.is_direct
 
 
 def _others(qt: Qt) -> list[Qt]:

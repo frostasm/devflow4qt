@@ -63,7 +63,7 @@ from an empty temporary folder. `-N` loads the preset and runs nothing of the pr
 |---|---|
 | as above | the build folder. The temporary folder as the answer means that the preset names none, and then it is `build/NAME`; a NAME that is no single folder is then refused with 2 |
 | with `-B` for a folder that does not exist | what the preset itself sets. Without this `-B` CMake would mix in the cache of an existing folder, and an old Qt would look like one that the preset names |
-| the same, with `<<NAME>>` as the value of every variable `NAME` of the caller | where the parts of the `environment` come from: `API_TOKEN` is `<<CI_TOKEN>>`, `PATH` is `/x:<<PATH>>` |
+| the same, with `<<NAME>>` as the value of every variable `NAME` of the caller whose value occurs in one that the preset sets, because a condition of the preset sees the marks too | where the parts of the `environment` come from: `API_TOKEN` is `<<CI_TOKEN>>`, `PATH` is `/x:<<PATH>>` |
 
 When the first question fails, `cmake --list-presets=configure` decides. When it fails too, CMake cannot read the files, and the status is 2. With a line that begins with `"NAME"` the preset is wrong, and the message of CMake is shown with status 2; without one there is no such preset, and NAME is a build of the tool or unknown. The list serves for messages only. Its lines cannot be
 taken apart safely, because a name can contain quotes.
@@ -73,8 +73,8 @@ The third question is asked only when the preset changes a variable. When a cond
 **One environment.** The list, the questions and configuring all have the same: that of the caller, with `CMAKE_GENERATOR=Ninja` when the caller has none, and the folder of Ninja in front of `CMAKE_PROGRAM_PATH`. It is the same for a new and an existing folder, where CMake keeps the generator of the cache
 (tried), so a preset that uses these variables always means the same folder. Only `Qt6_ROOT` and `QT_ROOT` are added for configuring; a preset that builds its folder from them is not supported.
 
-`ask.cmake` adds all variables of the cache, which are those that the preset sets, to its environment and starts `answer.py`, which writes all of it as JSON into a temporary file. This file is the proof that CMake has answered: with `-N` its status is 0 also after an
-error in `ask.cmake` (tried). So no character needs quoting. Where the file is and which Python writes it, CMake gets with `-D`, which wins over a preset that sets the same variables (tried with CMake 3.22 to 4.4). In the environment a preset could change them, and lead the answer into a file of the user. The options `-D` of this run are not part of
+`ask.cmake` adds all variables of the cache, which are those that the preset sets, except the internal ones of CMake itself, such as `CMAKE_ROOT`, to its environment, by number, so that no name can disturb. Then it starts `answer.py`, which writes all of it as JSON into a temporary file. This file is the proof that CMake has answered: with `-N` its status is 0 also after an
+error in `ask.cmake` (tried). So no character needs quoting. Where the file is and which Python writes it, CMake gets with `-D`, which wins over a preset that sets the same variables (tried with CMake 3.22 to 4.4). In the environment a preset could change them, and lead the answer into a file of the user. When `answer.py` cannot write, it says so on standard error, and the run ends with 1 and a message about the temporary folder. The options `-D` of this run are not part of
 a question; they are names of their own. The variables that the preset changes count for the build too, because `cmake --build` alone does not know the preset.
 
 Rejected: reading the JSON files in Python, which would repeat inheritance, macros, conditions and versions of the format. In a dry run without CMake the tool reads both files itself, but only for the names of the presets that are not hidden, for whether they include others, and for whether they are valid JSON. When one of
@@ -102,7 +102,7 @@ The tool writes the record before anything else into a new folder, so a first ru
 | What the folder has | Its Qt | How it is configured |
 |---|---|---|
 | a record `accepted` and a cache | that of the record | as it is |
-| a record `accepted`, no cache | that of the record, which is handed over | with the settings of a new folder |
+| a record `accepted`, no cache | that of the record, which is handed over | with the settings of a new folder and the `-D` of failed runs since then |
 | no cache, or the cache that a failed run of the tool has left | none, the folder is new | with the settings of a new folder; after a failed run also with its options and with `--fresh` |
 | `CMakeFiles/TargetDirectories.txt`, which every generator writes at the end, also without rules for the installation (tried) | that of the cache: plain CMake has made it | as it is |
 | anything else: plain CMake has failed, or the tool was killed | none, the folder is new | with the settings of a new folder that the cache lacks |
@@ -113,7 +113,7 @@ failed run of plain CMake can hold variables that the tool does not know, so it 
 **The record** `devflow4qt-info.txt` has one `name: value` in each line and is replaced as a whole. Unknown lines are ignored, a missing one means "unknown".
 
 - Always: the project, the folder itself, and `state: tried` or `accepted`.
-- `accepted`: the folder of the Qt, resolved, with its version, or `none`, which binds nothing until plain CMake has given the folder a Qt that is there; and the path of `--qt-path`, absolute, with its links as they were written, when the Qt was named so.
+- `accepted`: the folder of the Qt, resolved, with its version, or `none`, which binds nothing until plain CMake has given the folder a Qt that is there; and the path of `--qt-path`, absolute, with its links as they were written, when the Qt was named so. After a failed run in a folder without a cache also its `-D`.
 - `tried`: `--qt-path` and the `-D` of the failed runs, the later one for the same name, and the time of change of the `CMakeCache.txt` that the tool has left. When it differs, somebody else has configured since.
   In a folder where plain CMake has failed the time is never written: the variables of plain CMake would get lost with the next `--fresh`.
 
@@ -155,7 +155,7 @@ CMake still takes the tools from the Qt of the caller, and the compiler fails (t
 | `Qt6_DIR`, `QT_DIR`, `Qt6_ROOT`, `QT_ROOT` in `-D` or in a preset, also in its `environment` | direct |
 | each folder with a Qt 6 in `CMAKE_PREFIX_PATH` of `-D` or of a preset. In its `environment` those that the variable of the caller has do not count | counts when nothing is direct: when CMake takes a Qt 6, it has to be one of them |
 
-A `-D` replaces the value of the preset for the same variable, as in CMake (tried), also as a name of a Qt.
+A `-D` replaces the value of the preset for the same variable, as in CMake (tried), also as a name of a Qt. A message that says to leave out an option also names the preset, when that would name another Qt then. An offered command keeps a `-D` without a value, which takes back a name of the preset.
 
 The names of this run come first. Only when it has none of them, and the options of the failed runs are given again (2), those in the record count, with the same weight.
 When this run names a Qt, the names of the failed runs are not given again; a `CMAKE_PREFIX_PATH` among them stays beside a direct name, because it can lead to other libraries too.
@@ -190,10 +190,10 @@ After a refusal, after a required search that finds no Qt (8), and also when a r
 
 - **A new folder** stays new: the record says `tried` and has the time of the cache.
 - **A folder that has a Qt** gets its `CMakeCache.txt` back, which the tool has kept in memory before configuring; when it had none, the new one is removed. The record stays. The same command then ends in the same way again, and when the reason is gone, such as after a change of the branch, the folder works
-  again without compiling everything (tried). The message says that `-D` of this run was not kept.
-- **A folder in which plain CMake has failed** gets its `CMakeCache.txt` back too, with all that a developer has set there.
+  again without compiling everything (tried). The message says that `-D` of this run was not kept. When an accepted folder had no cache, every failure removes the new one, because it would hide that the settings of a new folder are still due. After a failure that is no refusal its `-D` go into the record.
+- **A folder in which plain CMake has failed** gets its `CMakeCache.txt` back only after a refusal, with all that a developer has set there. After a stop or another failure the new one stays, which has these variables too. `CMakeFiles/TargetDirectories.txt` of the refused run is removed: with it the folder would look like one that plain CMake has configured.
 
-A `CMAKE_PREFIX_PATH` is weaker than `Qt6_ROOT` of the caller. When this variable has led CMake to the other Qt, and no search has ruled the named one out, the message names the variable instead of saying that the project did not accept the Qt, and offers `--qt-path`, which wins over it.
+A `CMAKE_PREFIX_PATH` is weaker than `Qt6_ROOT` of the caller. When this variable has led CMake to the other Qt, and no search has ruled the named one out, the message names the variable instead of saying that the project did not accept the Qt, and offers `--qt-path`, which wins over it. The same when only one of the two searches of `find_package(QT NAMES …)` follows this variable, so that CMake has taken two Qts.
 
 After a failure this comes before the question why, because the message of CMake in this case is about targets of two Qts and helps nobody.
 

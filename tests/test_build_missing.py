@@ -486,6 +486,19 @@ def test_a_project_that_needs_a_qt_later(tool: Tool, tmp_path: Path) -> None:
         assert end(tool("build", cwd=project)) == (3, no_qt(install()))
 
 
+def test_a_variable_that_a_preset_leaves_empty(tool: Tool, tmp_path: Path) -> None:
+    """The preset sets it in every run, so CMake has nothing to forget."""
+    body = f"{ISOLATED}find_package(Qt6 QUIET)\n{STEP}"
+    project = write_project(tmp_path / "demo", body)
+    write_presets(project, {"name": "dev", "cacheVariables": {"Qt6_DIR": ""}})
+    assert tool("build", cwd=project).status == 0
+    write_project(project, CORE)
+    for _ in range(2):
+        result = tool("build", cwd=project)
+        assert end(result) == (3, no_qt(install()))
+        assert " -U" not in cmake_lines(result.err)[0]
+
+
 def test_what_plain_cmake_has_not_found_is_removed(
     tool: Tool, programs: dict[str, Program], path: Path, tmp_path: Path
 ) -> None:
@@ -684,9 +697,9 @@ def test_a_named_qt_after_plain_cmake(
     last = not_accepted(old, "--qt-path", "Qt 6.9 or newer")
     assert end(result) == (
         1,
-        f"{last}; {OR_NONE}; the next run configures build/dev anew, "
-        "so give the variables of plain CMake again with -D",
+        f"{last}; {OR_NONE}",
     )
+    assert read_cache(project / "build/dev")["X"] == "1"
 
 
 # A folder that is not new.

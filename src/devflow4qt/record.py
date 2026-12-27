@@ -139,7 +139,9 @@ def write_record(folder: Path, record: Record) -> None:
 
 
 @contextmanager
-def kept_cache(folder: Path) -> Generator[None]:
+def kept_cache(
+    folder: Path, after: type[BaseException] = BaseException
+) -> Generator[None]:
     """Put the cache of a build folder back when what runs inside raises something.
 
     One that was changed gets the content of before and a new time. So it is newer than
@@ -148,6 +150,7 @@ def kept_cache(folder: Path) -> Generator[None]:
 
     Args:
         folder: The build folder. When it has no cache, a new one is removed.
+        after: What has to be raised; after everything else the new cache stays.
 
     Raises:
         ToolError: The cache cannot be read, or not be put back; then the new one stays.
@@ -156,10 +159,10 @@ def kept_cache(folder: Path) -> Generator[None]:
     before = _content(cache)
     try:
         yield
-    except BaseException:
+    except after:
         if _content(cache) != before:
             if before is None:
-                _remove(cache)
+                remove_file(cache)
             else:
                 _replace(cache, before)
         raise
@@ -206,9 +209,14 @@ def _replace(path: Path, content: bytes) -> None:
         ) from error
 
 
-def _remove(path: Path) -> None:
+def remove_file(path: Path) -> None:
+    """Remove a file that a failed run has left in a build folder, if it is there.
+
+    Raises:
+        ToolError: It cannot be removed.
+    """
     try:
-        path.unlink()
+        path.unlink(missing_ok=True)
     except OSError as error:
         raise ToolError(
             f"cannot remove {shown(path)}: {error.strerror}; "

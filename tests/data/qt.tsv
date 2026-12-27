@@ -9,7 +9,7 @@ no_cache	nobody	-	nothing	either	opt	gui	0	a	same	-
 tool_a	d_prefix	b	root_a	either	req	core	2	a	same	a,b,CMAKE_PREFIX_PATH,rm
 tried_prefix	preset_dir	a	prefix_b	plain	min	core	1	-	same	accept,a
 tried	preset_prefix	empty	root_a	either	opt	gui	0	a	same	-
-tried_dir	d_prefix	link	root_b	plain	opt	core	1	-	same	accept,a
+tried_dir	d_prefix	link	root_b	plain	opt	core	1	-	same	instead,a,Qt6_ROOT
 tool_a	preset_dir	twin	root_a	either	optmin	gui	2	a	same	a,twin,preset,rm
 tried_prefix	preset_dir	a	prefix_b	either	req	gui	1	-	same	~a
 tried_option	preset_dir	link	nothing	either	req	gui	1	-	same	~a
@@ -40,7 +40,7 @@ new	d_prefix	b	prefix_a	plain	req	core	0	b	same	-
 plain_early	preset_dir	a	root_a	plain	opt	core	0	a	same	-
 new	d_root	a	root_a	plain	optmin	core	1	-	same	accept,a
 plain_early	d_dir	a	nothing	either	req	gui	1	-	same	~a
-plain_late	d_prefix	a	root_b	either	optmin	core	1	-	1	accept,a
+plain_late	d_prefix	a	root_b	either	optmin	core	1	-	same	accept,a
 no_cache	nobody	-	root_a	either	req	core	0	a	same	-
 no_cache	preset_env	empty	prefix_a	either	optmin	core	0	none	same	-
 tried	nobody	-	prefix_a	plain	min	core	3	-	same	--qt-path
@@ -48,7 +48,7 @@ plain_a	d_prefix	a	nothing	either	optmin	gui	0	none	same	-
 no_cache	d_prefix	a	root_b	plain	min	core	3	a	same	--qt-path
 tried_option	d_root	b	nothing	plain	req	gui	0	b	same	-
 no_cache	preset_dir	link	root_b	either	req	gui	1	a	same	~a
-plain_late	d_root	a	root_a	plain	min	core	1	-	1	accept,a
+plain_late	d_root	a	root_a	plain	min	core	1	-	same	accept,a
 tool_none	d_root	a	prefix_b	either	opt	gui	0	a	same	-
 plain_a	d_dir	empty	root_b	plain	optmin	gui	2	a	same	empty,Qt6_DIR
 tried_prefix	d_dir	empty	prefix_a	either	opt	gui	2	-	same	empty,Qt6_DIR
@@ -64,7 +64,7 @@ tried_option	d_root	empty	prefix_b	either	min	gui	2	-	same	empty,Qt6_ROOT
 plain_late	option	twin	prefix_a	plain	req	gui	1	-	same	~twin
 plain_late	preset_env	twin	nothing	either	min	core	3	-	same	--qt-path
 new	option	link	prefix_a	either	optmin	gui	1	-	same	accept,a
-tried	d_prefix	twin	root_b	either	req	core	1	-	same	accept,twin
+tried	d_prefix	twin	root_b	either	req	core	1	-	same	instead,twin,Qt6_ROOT
 plain_late	nobody	-	root_b	either	req	gui	1	-	same	~a
 plain_a	d_prefix	empty	nothing	plain	req	gui	1	a	same	~a
 tool_none	d_dir	empty	root_b	plain	opt	core	2	none	same	empty,Qt6_DIR
@@ -99,7 +99,7 @@ plain_early	preset_dir	a	prefix_a	plain	req	gui	1	-	same	~a
 no_cache	nobody	-	root_b	plain	opt	core	0	a	same	-
 tried	preset_dir	b	prefix_b	plain	req	core	0	b	same	-
 tool_a	d_dir	link	root_a	either	opt	gui	0	a	same	-
-plain_late	preset_dir	link	prefix_b	plain	min	core	1	-	1	accept,a
+plain_late	preset_dir	link	prefix_b	plain	min	core	1	-	same	accept,a
 no_cache	nobody	-	root_a	plain	optmin	gui	0	none	same	-
 plain_a	nobody	-	prefix_a	either	optmin	gui	0	none	same	-
 plain_a	d_dir	a	root_b	either	req	gui	1	a	same	~a
@@ -133,10 +133,10 @@ tool_a	preset_env	a	root_b	either	opt	gui	0	a	same	-
 tried_dir	preset_prefix	empty	root_b	plain	req	gui	1	-	same	~a
 plain_a	preset_env	b	prefix_a	plain	optmin	gui	2	a	same	a,b,preset,rm
 tool_a	d_root	link	nothing	plain	min	core	1	a	same	accept,a
-plain_early	d_prefix	twin	root_b	plain	min	gui	1	-	1	accept,twin
+plain_early	d_prefix	twin	root_b	plain	min	gui	1	-	same	accept,twin
 new	preset_dir	empty	nothing	either	opt	gui	0	none	same	-
 tried_prefix	option	link	nothing	either	req	gui	1	-	same	~a
-tried_prefix	d_prefix	twin	root_b	plain	req	gui	1	-	same	accept,twin
+tried_prefix	d_prefix	twin	root_b	plain	req	gui	1	-	same	instead,twin,Qt6_ROOT
 tried_option	d_dir	twin	root_a	plain	min	core	1	-	same	accept,twin
 new	option	twin	root_b	plain	optmin	core	1	-	same	accept,twin
 tool_none	preset_prefix	twin	prefix_a	either	req	gui	1	none	same	~twin
