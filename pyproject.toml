@@ -170,6 +170,8 @@ extend-ignore-re = ['\b[0-9a-f]*[0-9][0-9a-f]*\b']
 # Correct words the checker flags, one per line as `word = "word"`, each with a comment saying
 # what it means.
 [tool.typos.default.extend-words]
+# The beginning of `café` before an escaped letter, in the report of a review.
+caf = "caf"
 
 [tool.coverage.run]
 branch = true

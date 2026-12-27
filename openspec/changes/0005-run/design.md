@@ -45,13 +45,17 @@ One name: the target with this name. No name: the only program. Else the message
 | wrong name | similar ones, as `test` finds them; without a similar one as above |
 | no program at all | none; the message says that an option of the project can switch programs on |
 
+The name of a target can begin with a dash, and CMake would take `--target all --clean-first` for an option. Such a program is refused; in a dry run it counts as not known.
+
+The file of a program can be outside of the build folder, where several builds write the same one. Tried with GNU ld: CMake 3.31 and later with Ninja notice a file of another build and link again; CMake up to 3.30, and Makefiles with every version, take it for their own, and `run` would start the Release program and call it Debug. A notice says so in these cases only.
+
 The offered command has the first of these names and the arguments of the program; without a program there is none. `_similar()` and `_some()` of `testing.py` move to a place for both commands. A detail says which program it is and why: the name of the user, or the only one of the project.
 
 ### 3. Standard output
 
 In a real run, standard output is kept for the program before the tool prints its first line, a notice about the project among them: `dup()` keeps the own one, `dup2(2, 1)` takes its place. So CMake, Ninja, a build step and the installation of the programs need no change.
 
-- The tool never gives it back to itself. When standard error cannot be written, `write()` tries standard output, which then leads to the same place: nothing of the tool gets into the data of the user (a model has shown that it would otherwise). Only `become()` gives it back, and takes it away again when the system refuses the program.
+- The tool never gives it back to itself. When standard error cannot be written, `write()` tries standard output, which then leads to the same place: nothing of the tool gets into the data of the user (a model has shown that it would otherwise). The same holds for a mistake in the arguments of `run`, which ends the tool before standard output is kept. Only `become()` gives it back, and takes it away again when the system refuses the program.
 - `Output` knows that its command starts a program. `Output.short` then asks whether standard error is a terminal, in a real run and in a dry run, so both have the same commands.
 - When no more files can be open, the run ends with 1 as for a pipe.
 
@@ -90,6 +94,10 @@ Before it stands the last line of `build`, with the folder, the build type and t
 
 `cli.py` divides the arguments at the first `--` already, for the names of `test`. What stands behind it goes to a place that the command names: the names for `test`, the arguments of the program for `run`. Before it, `run` takes one word. Another word or an unknown option ends with 2 and the hint that arguments of the program stand after
 `--`. A similar option of the tool is named besides, not instead: `--help-all` is an option of many Qt programs and resembles `--help`.
+
+The command that a mistake before `--` gets is the run of the user with these words behind `--`, each at its place in the command line, also one that comes twice or is the value of an option. It keeps `--dry-run`: whoever has asked for a dry run must not start a program by pasting it. All other offered commands leave it out as before.
+
+`argparse` takes `-host` for `-h` and prints the help. For every command only `-h` alone is this option.
 
 `suggest.Arguments` gets `behind`, the words after `--`. A line that removes a build folder ends with `build` in the place of `run`, without the name and these words.
 

@@ -22,6 +22,7 @@ program that it starts, also when this one is not part of the default target. Wh
 
 ### Requirement: Chosen program
 The programs of a project SHALL be the executable targets that CMake has made rules for in this build folder, those of the tests too. `devflow4qt run NAME` SHALL start the target with exactly this name, and without a name the only program that there is.
+A program whose name begins with a dash SHALL be refused with 2 and with this reason, because CMake would take the name for an option.
 
 #### Scenario: Only program
 - **WHEN** a project has a library and one program `example`, and `devflow4qt run` runs
@@ -30,6 +31,10 @@ The programs of a project SHALL be the executable targets that CMake has made ru
 #### Scenario: Another name of the file
 - **WHEN** the target `gui` has the `OUTPUT_NAME` `My Player` and a `RUNTIME_OUTPUT_DIRECTORY` of its own, and `devflow4qt run gui` runs
 - **THEN** this file is started
+
+#### Scenario: File of two builds
+- **WHEN** the file of the program is outside of the build folder, so that the builds `dev` and `release` write the same one, the folder was configured by plain CMake for Unix Makefiles, and `devflow4qt run` runs
+- **THEN** a notice before the start says that another build can have written this file
 
 ### Requirement: No such program
 When no program has the given name, or without a name there is none or more than one, the tool SHALL end with 2 after configuring and before building. The last line SHALL name at most ten programs, similar ones to a wrong name, otherwise first those that the project installs, and have the command for the first one.
@@ -50,7 +55,7 @@ It SHALL say that arguments of the program stand after `--` when a name is wrong
 
 ### Requirement: Arguments of the program
 Everything after the first `--` SHALL go to the program unchanged and in this order. Before it, the options MAY stand on both sides of the name. When something else stands there, the tool SHALL end with 2, and the last line SHALL
-say that arguments of the program stand after `--`.
+say that arguments of the program stand after `--`, and have the command as it was meant, with every word in the order of the user and with `--dry-run` when it was given.
 
 #### Scenario: Arguments
 - **WHEN** `devflow4qt run app --preset release -- --preset 'my notes.txt' '' -- -j 2` runs
@@ -64,9 +69,14 @@ say that arguments of the program stand after `--`.
 - **WHEN** `devflow4qt run app --file` or `devflow4qt run app notes.txt` runs
 - **THEN** nothing is built, the exit status is 2, and the last line names `--`
 
+#### Scenario: Repeated words
+- **WHEN** `devflow4qt run -j 2 --dry-run app --width 2 -host 2` runs
+- **THEN** the exit status is 2, and the command in the last line has the options `-j 2` and `--dry-run`, the name `app`, and after `--` the arguments `--width 2 -host 2`
+
 ### Requirement: Start of the program
 The program SHALL start as if the user had typed its path in the shell: in the current folder of the caller, with the variables that the tool has got, and with the terminal, the standard streams and the other
-open files of the caller, but none of the tool. The process of the tool SHALL become the program, with the signals as the caller has set them; those that Python ignores itself, such as `SIGPIPE`, SHALL get their default. After a request to stop, the tool SHALL NOT start the program.
+open files of the caller, but none of the tool. A closed standard stream leads to nothing.
+After a request to stop, the tool SHALL NOT start the program.
 
 #### Scenario: Folder and variables
 - **WHEN** a user stands beside the project `demo`, `CHANNEL=stable` is set, no variable names a display or a locale, the preset `nightly` sets `CHANNEL=nightly`, and `devflow4qt run --project demo --preset nightly -- notes.txt` runs
@@ -79,6 +89,9 @@ open files of the caller, but none of the tool. The process of the tool SHALL be
 #### Scenario: Questions of the program
 - **WHEN** a program reads its standard input and asks whether it is a terminal, and `devflow4qt run` runs in a terminal and with a pipe
 - **THEN** it gets the lines that are typed or piped, also when a build step reads its input, and the true answer
+
+### Requirement: Process of the program
+The process of the tool SHALL become the program, with the signals as the caller has set them. Those that Python ignores itself, such as `SIGPIPE`, SHALL get their default.
 
 #### Scenario: Ctrl-C
 - **WHEN** a program catches `SIGINT`, saves its data and ends with 0, and a user presses Ctrl-C while it runs
@@ -130,7 +143,7 @@ The last line of `build` SHALL stand before the printed command of the program.
 
 ### Requirement: Dry run of the program
 A dry run SHALL print the commands that build the default target and the program, and then the command of the program, when the last configuring of the folder tells which program it is and the run has no `-D`. Otherwise it SHALL say
-that only a real run can find out the program.
+that only a real run can find out the program, and the last line SHALL NOT promise that a program starts.
 
 #### Scenario: Known program
 - **WHEN** `devflow4qt build` has run, the program `app` is not part of the default target, and `devflow4qt run --dry-run app -- 'a b'` runs in `docs/` of the project
@@ -141,7 +154,7 @@ that only a real run can find out the program.
 - **THEN** no command of a program is printed, a notice says that only a real run can find out the program, and the exit status is 0
 
 ### Requirement: Folder that has to be removed
-Where `build` shows a command that removes the build folder and builds again, `run` SHALL show the same one, which starts no program: the program could need a file that is removed. Every other command that `run` shows SHALL keep the name and the arguments of the program.
+Where `build` shows a command that removes the build folder and builds again, `run` SHALL show the same one, which starts no program: the program could need a file that is removed. Every other command that `run` shows SHALL keep the name and the arguments of the program. When a sign of them cannot stand in the line of a message, such as a newline, there is no command.
 
 #### Scenario: Another Qt
 - **WHEN** `build/dev` was built with another Qt, and `devflow4qt run --qt-path FOLDER app -- build/dev/notes.txt` runs

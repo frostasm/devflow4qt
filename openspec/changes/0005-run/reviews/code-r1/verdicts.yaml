@@ -1,0 +1,39 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the requirements and the design of run after a review of its code"
+  - "fix: keep the words, the output and the time limit of the caller"
+note: >-
+  Tried first: two builds that write the same program, with eight versions of CMake, Ninja and Makefiles; a target `--clean-first`; `run app -host`; a wrong option with a full disk behind standard error.
+  Each correction began with a test that failed.
+findings: 22
+taken_over: all others
+same:
+  - [claude-opus-5-6 I1, gpt-6.3-astra I6]
+  - [claude-opus-5-6 I2, gpt-6.3-astra I2]
+  - [claude-opus-5-6 M1, gpt-6.3-astra I7]
+  - [claude-opus-5-6 M3, gpt-6.3-astra I8]
+rejected:
+  - finding: claude-opus-5-6 I2 and gpt-6.3-astra I2, in part
+    reason: >-
+      With Ninja, CMake 3.31 and later notices the file of another build and links it again. Only an older one, and Makefiles, take it for their own: there a notice says so. To refuse it would stop every project that has one folder for its programs.
+  - finding: gpt-6.3-astra I3
+    reason: >-
+      Who sets `MAKEFLAGS=n` tells Make to build nothing, and gets the same from CMake alone. The build takes the variables of the caller by requirement, and a folder of the tool has Ninja.
+  - finding: gpt-6.3-astra I8, in part
+    reason: >-
+      The timer is given back. Only a SIGALRM that the caller has blocked, and that has come before the start of the tool, can still be lost: too rare for more code.
+  - finding: gpt-6.3-astra M1
+    reason: >-
+      No version of CMake writes a reply without a file for an executable that it builds. The reviewer has not found one either.
+  - finding: gpt-6.3-astra M2
+    reason: >-
+      Signals of one kind are merged, so a program that waits for SIGCHLD has to look with `waitpid()` whether a child of its own has ended. One more changes nothing for it.
+  - finding: gpt-6.3-astra M3
+    reason: >-
+      Decided in the design: with a closed stream the first file that the program opens would get its number. The requirement says so now.
+  - finding: gpt-6.3-astra M4
+    reason: >-
+      Only with `PYTHONIOENCODING=ascii`, by which the caller asks for it.
+  - finding: gpt-6.3-astra M5
+    reason: >-
+      Without a command the message still says what helps. The requirement names the exception now.
