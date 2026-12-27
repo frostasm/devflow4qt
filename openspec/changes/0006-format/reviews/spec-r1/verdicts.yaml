@@ -1,0 +1,55 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the requirements of format after a review"
+note: >-
+  Tried again with gersemi 0.30.0 before the correction: it runs the files of `extensions`, prints nothing for a file whose formatting is switched off, turns line ends of Windows into those of Linux on standard output but not
+  in a file, warns about an unknown key, accepts an empty `.gersemirc`, and takes definitions of two files together, where the order on the command line does not decide which one wins.
+findings: 47
+taken_over: all others
+same:
+  - [claude-opus-5-6 1, gpt-6.3-astra C1]
+  - [claude-opus-5-6 2 and 3, gpt-6.3-astra C4 in part]
+  - [claude-opus-5-6 4, gpt-6.3-astra I2]
+  - [claude-opus-5-6 5, gpt-6.3-astra I4]
+  - [claude-opus-5-6 6, gpt-6.3-astra I12]
+  - [claude-opus-5-6 8, gpt-6.3-astra I5]
+  - [claude-opus-5-6 9 and 20, gpt-6.3-astra I6]
+  - [claude-opus-5-6 10, gpt-6.3-astra C2 and I10]
+  - [claude-opus-5-6 11, gpt-6.3-astra C3 and I11]
+  - [claude-opus-5-6 13, gpt-6.3-astra I9 in part]
+  - [claude-opus-5-6 14, gpt-6.3-astra I1]
+  - [claude-opus-5-6 15 and 16, gpt-6.3-astra I14]
+  - [claude-opus-5-6 17, gpt-6.3-astra I7]
+  - [claude-opus-5-6 18, gpt-6.3-astra M2]
+rejected:
+  - finding: claude-opus-5-6 1, in part
+    reason: >-
+      No line before a run for the whole project says so: it would stand in every run. `format --` with an empty list formats nothing instead, and the help shows this line.
+  - finding: claude-opus-5-6 21
+    reason: >-
+      No notice about QML in a run without a `PATH`: it would stand in every run of a project with QML, and nobody can do anything about it. The help says it, and a named file of QML gets a notice (D02).
+  - finding: gpt-6.3-astra I1, in part
+    reason: >-
+      No option `-z`: nobody has needed it yet, and a script can ask git which files have changed (D08). The example with `git add` is gone.
+  - finding: gpt-6.3-astra I2, in part
+    reason: >-
+      The paths stand on standard output in a dry run too, and the commands on standard error. The other way round, nobody could compare a dry run with a real one. `cli` says it now.
+  - finding: gpt-6.3-astra I5, in part
+    reason: >-
+      When settings ask for those of the folder above, clang-format follows them also at the root of the work tree. The project has asked for it, and the tool would have to read the settings of clang-format itself to refuse it (D04).
+  - finding: gpt-6.3-astra I9, in part
+    reason: >-
+      What gersemi only warns about does not stop the run. A key of another version would make the project unusable (D19).
+  - finding: gpt-6.3-astra I16, in part
+    reason: >-
+      The option of clang-format to refuse incomplete code is not used: it could refuse a valid file with unusual macros in every run (D16).
+design:
+  - finding: claude-opus-5-6 12
+    reason: >-
+      The version of the parser for YAML stands beside that of gersemi, and from `uv.lock` everything counts that gersemi needs.
+  - finding: gpt-6.3-astra I15
+    reason: >-
+      Which options an older clang-format or gersemi lacks, and how the tool finds the version of a package whose folder is spelled with `_`.
+  - finding: claude-opus-5-6 on D07
+    reason: >-
+      Whether `--verbose` can show one command for each formatter that prints the result of one file.
