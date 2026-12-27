@@ -214,11 +214,17 @@ def run(
     return status
 
 
-def ask(command: Command) -> subprocess.CompletedProcess[str]:
+def ask(
+    command: Command, *, limit: float | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run a short program that changes nothing, and return its answer.
 
     The user sees neither the command nor its output. It has a session of its own. When
     it takes too long or the tool has to stop, everything in this session is killed.
+
+    Args:
+        command: What to run. Its input is empty.
+        limit: The seconds that the program may take; None is `QUESTION_LIMIT`.
 
     Raises:
         Stopped: A signal has asked the tool to stop.
@@ -241,7 +247,8 @@ def ask(command: Command) -> subprocess.CompletedProcess[str]:
         raise _cannot_start(command, error) from error
     with program:
         try:
-            answer = _answer_of(program, Path(command.args[0]).name)
+            limit = QUESTION_LIMIT if limit is None else limit
+            answer = _answer_of(program, Path(command.args[0]).name, limit)
         finally:
             if program.returncode is None:
                 os.kill(program.pid, signal.SIGKILL)
@@ -250,9 +257,11 @@ def ask(command: Command) -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess(command.args, program.returncode, *answer)
 
 
-def _answer_of(program: subprocess.Popen[str], name: str) -> tuple[str, str]:
+def _answer_of(
+    program: subprocess.Popen[str], name: str, limit: float
+) -> tuple[str, str]:
     """Wait for the end of a question, and return its output and its errors."""
-    deadline = time.monotonic() + QUESTION_LIMIT
+    deadline = time.monotonic() + limit
     while True:
         try:
             return program.communicate(timeout=_NEXT_LOOK)
@@ -260,8 +269,7 @@ def _answer_of(program: subprocess.Popen[str], name: str) -> tuple[str, str]:
             _request.check()
             if time.monotonic() >= deadline:
                 raise ToolError(
-                    f"{name} gave no answer within {QUESTION_LIMIT:g} seconds; "
-                    "try it again"
+                    f"{name} gave no answer within {limit:g} seconds; try it again"
                 ) from None
 
 

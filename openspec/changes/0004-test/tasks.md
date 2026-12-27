@@ -10,9 +10,9 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 2. What CTest says
 
-- [ ] 2.1 `ctest.py`: whether configuring alone has decided the list, and what an earlier run has left
-- [ ] 2.2 The list of the tests, and the expression for names and labels
-- [ ] 2.3 The report of a run
+- [x] 2.1 `ctest.py`: whether configuring alone has decided the list, and what an earlier run has left
+- [x] 2.2 The list of the tests, and the expression for names and labels
+- [x] 2.3 The report of a run
 
 ## 3. One flow with places for more
 

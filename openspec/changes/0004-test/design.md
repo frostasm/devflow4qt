@@ -44,14 +44,14 @@ Rejected: `test` calls `build()` and then CTest. The lock would be free in betwe
 - **Certain** is the list when the test files hold only what CMake writes for `add_test()`. Then it is asked before the build, also without names, and the answer still counts after the build when the test files are the same. Asking starts nothing of the project then.
 - Otherwise it is asked after the build.
 - It gets the same `--test-dir`, `-C`, `-j` and variables as the run, and ten minutes instead of one. It is not printed, because the printed run does all that it does. When it fails, or its answer cannot be read, its command and its error output are shown, and the run ends with 1: CTest has failed. The answer begins at the first line `{`: an included file can print something before it.
-- It writes `Testing/Temporary/LastTest.log` anew, and nothing else there (tried). So this file is moved aside before and put back in a `finally`; when there was none, the new one is removed. When the tool is killed just then, the log of the last run lies beside it under the other name.
+- It writes `Testing/Temporary/LastTest.log` anew, and changes no other file there (tried). So this file is moved aside before and put back in a `finally`; when there was none, the new one is removed. When the tool is killed just then, the log of the last run lies beside it under the other name.
 - It runs below the keeper as every other program, and only the keeper has the lock. So nothing goes on when the tool is killed, and no other run can begin meanwhile.
 
 **Only what CMake writes** means: each line of each test file is empty, a comment, begins with `add_test(`, `set_tests_properties(`, `subdirs(` or `set_directory_properties(`, with or without spaces before it, or is one of `else()`, `endif()` and `if(CTEST_CONFIGURATION_TYPE MATCHES "^(…)$")` with its
 `elseif`, as a whole. Everything else, such as an `include()`, a text over several lines or a file that is there and cannot be read, leads to a build first. A folder of `subdirs()` without a test file has no tests: CTest goes on without a word (tried), and every
 project has such a folder that calls `add_subdirectory()` before `enable_testing()`.
 
-A `CTestCustom.cmake` changes nothing here: CTest reads it for the question too, but starts its commands only in a run (tried).
+A `CTestCustom.cmake` or `CTestCustom.ctest` in the build folder leads to a build first too: CTest runs it as a script also for the question (tried), so it can start anything.
 
 **What an earlier run has left.** CMake writes the test file of a folder where testing is switched on, and leaves the old one where it is not. There CTest goes on running the old tests (tried, for the project and for a folder below it). The time of the file does not tell which case it is: CMake below 4.0 does not touch a file that
 would stay the same (tried with 3.21, 3.28, 3.31 and 4.0 to 4.4). So before configuring the tool adds a line to every test file of CMake in the build folder, a comment that marks it. CMake writes the file anew when testing is on (tried with 3.28 and 4.4), and what still has the mark afterwards is old. All files are marked, because one that no other

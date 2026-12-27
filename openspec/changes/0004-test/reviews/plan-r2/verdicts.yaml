@@ -1,8 +1,9 @@
 checked_by: claude-code:claude-opus-5-6
 corrected_in:
   - "docs: correct the design of test after a second review"
+  - "feat: read from CTest which tests there are and how they ended"
 note: >-
-  Tried first: test files with nine versions of CMake from 3.21 to 4.4.5, a `CTestCustom.cmake`, and the size of an expression with 3.21 and 4.4.5. The rule for old test files was wrong for every CMake below 4.0, so a mark in the file replaces its time.
+  Tried first: test files with nine versions of CMake from 3.21 to 4.4.5, a `CTestCustom.cmake`, and the size of an expression with 3.21 and 4.4.5. The rule for old test files was wrong for every CMake below 4.0, so a mark in the file replaces its time. A question does not start the commands that `CTestCustom.cmake` names, but it runs this file as a script, so its folder is not certain.
 findings: 25
 taken_over: all others
 same:
@@ -11,9 +12,6 @@ same:
   - [claude-opus-5-6 3, gpt-6.2-sol 9]
   - [claude-opus-5-6 6, gpt-6.2-sol 8]
 rejected:
-  - finding: claude-opus-5-6 4
-    reason: >-
-      Tried: a question does not start the commands of `CTestCustom.cmake`, and tests that it ignores are missing in the list and in the run alike, with the same numbers.
   - finding: claude-opus-5-6 5
     reason: >-
       The new text of the notice is right for `build` too, and two texts for the same thing would be one more place to maintain. The three tests change with it.
