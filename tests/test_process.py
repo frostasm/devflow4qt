@@ -4,6 +4,7 @@ import fcntl
 import inspect
 import os
 import re
+import resource
 import select
 import shutil
 import signal
@@ -13,7 +14,7 @@ import time
 from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Thread, get_ident
 from typing import NamedTuple, TextIO
 
 import pytest
@@ -469,16 +470,16 @@ def test_a_program_that_ignores_the_request(
 
 
 @pytest.mark.parametrize("tool", [TOOL, TOOL_WITH_LINES], ids=["itself", "lines"])
-@pytest.mark.parametrize("moment", ["PRINTED", "BEFORE", "AFTER"])
+@pytest.mark.parametrize("moment", ["PRINTED", "PIPE", "BEFORE", "AFTER"])
 def test_a_signal_while_the_keeper_starts(
     moment: str, tool: str, mark: str, tmp_path: Path
 ) -> None:
     patch = f"""
-import signal, subprocess
+import os, signal, subprocess
 
 from devflow4qt import process
 
-PRINTED, BEFORE, AFTER = range(3)
+PRINTED, PIPE, BEFORE, AFTER = range(4)
 
 
 def interrupt_at(moment):
@@ -493,8 +494,20 @@ class Popen(subprocess.Popen):
         interrupt_at(AFTER)  # the process is there, and nobody knows it yet
 
 
+def flushed(pipe=os.pipe):
+    interrupt_at(PRINTED)
+
+    def interrupted_pipe():  # the next pipe is the one to the keeper
+        os.pipe = pipe
+        ends = pipe()
+        interrupt_at(PIPE)
+        return ends
+
+    os.pipe = interrupted_pipe
+
+
 subprocess.Popen = Popen
-process.flush = lambda: interrupt_at(PRINTED)
+process.flush = flushed
 """
     arguments = (sys.executable, "-c", patch + tool, "30", "sleep", mark)
     with started(*arguments, cwd=tmp_path) as process:
@@ -536,6 +549,26 @@ except Stopped as stopped:
     assert not (tmp_path / "file").exists()
 
 
+def test_a_signal_before_the_first_keeper_raises_nothing(tmp_path: Path) -> None:
+    # The handler could hit `Popen()`, so what runs goes on until it looks.
+    script = """
+import signal
+
+from devflow4qt.output import Stopped
+from devflow4qt.process import stop_by_signals
+
+try:
+    with stop_by_signals():
+        signal.raise_signal(signal.SIGTERM)
+        print("went on")
+except Stopped as stopped:
+    print("stopped by", stopped.signal.name)
+"""
+    with started(sys.executable, "-c", script, cwd=tmp_path) as process:
+        out, err = process.communicate(timeout=LIMIT_S)
+    assert (out, err) == ("went on\nstopped by SIGTERM\n", "")
+
+
 @pytest.mark.parametrize(
     ("grace", "script"), [(30, JOBS), (0.3, STUBBORN)], ids=["jobs", "stubborn"]
 )
@@ -565,6 +598,25 @@ def test_the_keeper_is_killed(
         assert marked(mark) == []
     assert time.monotonic() - begin < 20
     assert told(out) == "ended with 137"
+
+
+def test_a_keeper_that_is_killed_while_the_tool_stops(
+    tool: Start, mark: str, tmp_path: Path
+) -> None:
+    # The program goes on after the request, and the keeper waits for it.
+    script = (
+        'trap "echo > asked" TERM; echo > ready;'
+        ' while [ $SECONDS -lt 40 ]; do sleep "$0"; done'
+    )
+    with started(*tool(3, script, mark), cwd=tmp_path) as process:
+        wait_until((tmp_path / "ready").exists)
+        keeper = find_keeper(process, mark)
+        process.terminate()
+        wait_until((tmp_path / "asked").exists)
+        os.kill(keeper, signal.SIGKILL)
+        out, _ = process.communicate(timeout=LIMIT_S)
+        assert marked(mark) == []
+    assert told(out) == "stopped by SIGTERM"
 
 
 def test_the_keeper_gets_the_request(tool: Start, mark: str, tmp_path: Path) -> None:
@@ -1084,6 +1136,53 @@ trap "" TERM; while [ $SECONDS -lt 20 ] && echo; do :; done
     assert time.monotonic() - begin < 15  # it does not wait for a reader
 
 
+def test_all_that_waits_at_the_end_of_the_keeper_is_shown(
+    capfd: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def wait(line: str) -> bool:
+        if not line.startswith("0"):  # the program writes more while the tool waits
+            wait_for_the_end_of(int(line))
+        return True
+
+    script = 'echo $PPID; sleep 0.2; printf "%050000d\\n" 0'
+    run(Command(("sh", "-c", script), tmp_path), Output(), lines=wait)
+    assert capfd.readouterr().out.splitlines()[1:] == ["0" * 50_000]
+
+
+def test_what_a_success_has_left_gets_the_grace_of_the_run(
+    mark: str, tmp_path: Path
+) -> None:
+    # One ends when it is asked to, and takes a note of it; the other one does not.
+    script = """
+bash -c 'trap "echo > asked; exit" TERM; echo > one; sleep "$0" & wait' "$0" &
+bash -c 'trap "" TERM; echo > two; sleep "$0"; true' "$0" &
+until [ -e one ] && [ -e two ]; do sleep 0.01; done; echo $PPID
+"""
+
+    def fail(line: str) -> bool:
+        wait_for_the_end_of(int(line))
+        raise FaultError
+
+    begin = time.monotonic()
+    with pytest.raises(FaultError):
+        run(
+            Command(("bash", "-c", script, mark), tmp_path),
+            Output(),
+            grace=0.5,
+            lines=fail,
+        )
+    assert (tmp_path / "asked").exists()
+    assert marked(mark) == []
+    assert 0.5 <= time.monotonic() - begin < 15
+
+
+def test_waiting_for_a_program_takes_next_to_nothing(tmp_path: Path) -> None:
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_nvcsw
+    run(Command(("sleep", "1"), tmp_path), Output(), lines=bool)
+    # Ten looks a second; a wait without a rest would wake about a thousand times.
+    assert resource.getrusage(resource.RUSAGE_SELF).ru_nvcsw - before < 300
+
+
 @STARTS_WITH_LOCK
 def test_open_files(
     start: StartWithLock, capfd: pytest.CaptureFixture[str], tmp_path: Path
@@ -1175,6 +1274,46 @@ def test_a_question_without_an_answer(
     assert marked(mark) == []
 
 
+@BOTH_WAYS
+def test_an_answer_after_the_limit_is_too_late(ask: Ask, tmp_path: Path) -> None:
+    command = Command(("sh", "-c", "sleep 0.9; echo late"), tmp_path)
+    with pytest.raises(ToolError) as error:
+        ask(command, limit=0.2)
+    assert str(error.value) == "sh gave no answer within 0.2 seconds; try it again"
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        lambda command: run(command, Output(), lines=bool),
+        ask_with_lock,
+    ],
+    ids=["lines", "question"],
+)
+def test_a_request_to_stop_that_does_not_interrupt_the_wait(
+    start: Callable[[Command], object], mark: str, tmp_path: Path
+) -> None:
+    """A signal to another thread wakes no `poll()`, like one just before it."""
+
+    def ask_to_stop() -> None:
+        wait_until((tmp_path / "ready").exists)
+        time.sleep(0.3)  # the tool waits by now
+        signal.pthread_kill(get_ident(), signal.SIGTERM)
+
+    def stopped() -> None:
+        with stop_by_signals():
+            thread.start()
+            start(Command(("sh", "-c", 'echo > ready; sleep "$0"', mark), tmp_path))
+
+    thread = Thread(target=ask_to_stop)
+    begin = time.monotonic()
+    with pytest.raises(Stopped):
+        stopped()
+    assert time.monotonic() - begin < 5
+    thread.join()
+    assert marked(mark) == []
+
+
 def test_a_question_may_take_a_minute() -> None:
     assert inspect.signature(ask).parameters["limit"].default == 60
 
@@ -1235,7 +1374,8 @@ def test_a_question_that_cannot_start(
 
 
 # Ends itself at the moment of the request, which wins all the same.
-ANSWER = 'kill -TERM "$TOOL"; echo > ready'
+# It ignores the keeper, which would otherwise end it before it is ready.
+ANSWER = 'trap "" TERM; kill -TERM "$TOOL"; echo > ready'
 
 
 @pytest.mark.parametrize(

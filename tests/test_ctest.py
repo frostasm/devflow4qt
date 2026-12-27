@@ -444,6 +444,47 @@ def test_a_file_that_cannot_be_marked(mode: int, tmp_path: Path) -> None:
     assert error.value.status == Status.WRONG
 
 
+def test_bytes_that_are_no_text_stay(tmp_path: Path) -> None:
+    text = f"{HEADER}".encode() + b'add_test("\xff\xfe" "true")\n'
+    file = tmp_path / TEST_FILE
+    file.write_bytes(text)
+    ctest.mark_test_files(tmp_path)
+    assert file.read_bytes() == text + MARK
+    assert ctest.old_files(ctest.test_files(tmp_path)) == [file]
+
+
+def test_a_test_file_that_is_a_folder(tmp_path: Path) -> None:
+    file = tmp_path / TEST_FILE
+    file.mkdir()
+    with pytest.raises(ToolError) as error:
+        ctest.mark_test_files(tmp_path)
+    assert str(error.value) == (
+        f"cannot mark {file}: Is a directory; allow reading and writing it"
+    )
+    assert error.value.status == Status.WRONG
+
+
+@not_as_root
+def test_a_build_folder_that_cannot_be_listed(tmp_path: Path) -> None:
+    # Nobody can walk it, but its own file is known by its name.
+    file = written(tmp_path / "build", HEADER) / TEST_FILE
+    file.parent.chmod(0o300)
+    try:
+        ctest.mark_test_files(file.parent)
+    finally:
+        file.parent.chmod(0o755)
+    assert file.read_bytes() == HEADER.encode() + MARK
+
+
+@not_as_root
+def test_a_file_that_cannot_be_read_is_not_taken_for_old(tmp_path: Path) -> None:
+    mark = MARK.decode()
+    written(tmp_path, f'{HEADER}subdirs("a")\n{mark}')
+    file = written(tmp_path / "a", f'{HEADER}add_test("a" "true")\n{mark}') / TEST_FILE
+    file.chmod(0)
+    assert ctest.old_files(ctest.test_files(tmp_path)) == [tmp_path / TEST_FILE]
+
+
 # --- The question
 
 
@@ -726,6 +767,34 @@ def test_a_ctest_that_cannot_start(
     assert str(error.value).startswith("CTest has failed to list the tests; ")
     said = f"{tmp_path}/gone: No such file or directory"
     assert capfd.readouterr().err == f"{command.text()}\n{said}\n"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["{\n}", '{\n"tests": 1\n}', '{\n"tests": [{}]\n}'],
+    ids=["no tests", "no list", "no name"],
+)
+def test_a_list_in_another_form(
+    answer: str, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    command = Command(("printf", "%s", answer), tmp_path)
+    with pytest.raises(ToolError) as error:
+        ctest.list_tests(command, tmp_path, Output(), None)
+    assert str(error.value) == (
+        "CTest has failed to list the tests; the command above shows what it says"
+    )
+    assert capfd.readouterr().err == f"{command.text()}\n"
+
+
+def test_a_ctest_that_fails_after_its_list(tmp_path: Path) -> None:
+    script = 'printf "{\\n\\"tests\\": []\\n}"; exit 8'
+    with pytest.raises(ToolError) as error:
+        ctest.list_tests(
+            Command(("sh", "-c", script), tmp_path), tmp_path, Output(), None
+        )
+    assert str(error.value) == (
+        "CTest has failed to list the tests; the command above shows what it says"
+    )
 
 
 @not_as_root
