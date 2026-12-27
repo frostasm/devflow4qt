@@ -345,7 +345,6 @@ def test_an_unexpected_error_keeps_its_traceback(
         (["build", "--proj=x"], "--proj=x (did you mean --project?)", "build"),
         (["build", "--jbos", "2"], "--jbos 2 (did you mean --jobs?)", "build"),
         (["build", "--xyz"], "--xyz", "build"),
-        (["--xyz", "build"], "--xyz", "build"),
         (["build", "--ab"], "--ab", "build"),
         (["build", "dry"], "dry", "build"),
         (["build", "-"], "-", "build"),

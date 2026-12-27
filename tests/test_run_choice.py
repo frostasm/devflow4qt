@@ -138,6 +138,15 @@ BEHIND_DASHES: Final = "arguments of the program stand after --, as in devflow4q
             ["--dry-run", "app", "--delete-all"],
             f"--delete-all ({BEHIND_DASHES} --dry-run app -- --delete-all)",
         ),
+        (
+            ["--dry", "app"],
+            f"--dry app (did you mean --dry-run? {BEHIND_DASHES} --dry-run -- --dry app)",
+        ),
+        (
+            ["app", "--verbos", "--dryrun"],
+            "--verbos --dryrun (did you mean --verbose? "
+            f"{BEHIND_DASHES} --dry-run app -- --verbos --dryrun)",
+        ),
         # A message is one line, and so is a command in it.
         (["app", "a\nb"], "'a\\nb' (arguments of the program stand after --)"),
         (
@@ -164,6 +173,33 @@ def test_what_is_neither_an_option_nor_the_name(
     assert end(result) == (
         2,
         f"devflow4qt: unrecognized arguments: {problem}; see devflow4qt run --help",
+    )
+    assert given == []
+
+
+@pytest.mark.parametrize(
+    ("words", "early"),
+    [
+        (["--zzz", "run", "app"], "--zzz"),
+        (["--zzz", "--", "run", "app", "--", "x"], "--zzz"),
+        (["--", "run", "--", "notes.txt"], "--"),
+        (["-", "run"], "-"),
+        (["--a\nb", "run"], "'--a\\nb'"),
+    ],
+)
+def test_nothing_unknown_in_front_of_the_command(
+    words: list[str],
+    early: str,
+    tool: Tool,
+    given: list[argparse.Namespace],
+    tmp_path: Path,
+) -> None:
+    """The words behind the command would be taken for something else."""
+    project = write_project(tmp_path / "demo")
+    assert end(tool(*words, cwd=project)) == (
+        2,
+        f"devflow4qt: {early} in front of run is no option of devflow4qt; "
+        "see devflow4qt --help",
     )
     assert given == []
 

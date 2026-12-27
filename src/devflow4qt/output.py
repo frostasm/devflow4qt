@@ -12,13 +12,11 @@ from enum import IntEnum
 from io import RawIOBase, TextIOWrapper
 from pathlib import Path
 from signal import Signals
-from time import monotonic
 from types import FrameType
 from typing import Any, Final, TextIO
 
 COMMAND: Final = "devflow4qt"
 PATIENCE: Final = 1.0  # seconds
-_AT_ONCE: Final = 1e-6  # seconds; a timer set to 0 would be cleared
 _MARK: Final = f"{COMMAND}: "
 # The numbers of the standard streams; standard error is the last one.
 _STDOUT: Final = 1
@@ -279,12 +277,15 @@ def _watched() -> Generator[None]:
     does not take a whole line, and a request to stop that comes just before the system
     begins to write does not interrupt it. A write that goes on loses nothing.
 
-    A timer that the caller has set, as with `alarm()`, comes back afterwards with the
-    time that is left; one that has passed meanwhile fires at once.
+    A process has only one such timer. When the caller has set it, as with `alarm()`, or
+    its signal waits already, it stays as it is, and nothing watches the write: the
+    deadline of the caller ends it, as without the tool. Until then, a write that nobody
+    takes can hold up a request to stop.
     """
-    # Cleared before the handler changes, which would take what the caller waits for.
-    delay, interval = signal.setitimer(signal.ITIMER_REAL, 0)
-    begin = monotonic()
+    left, _ = signal.getitimer(signal.ITIMER_REAL)
+    if left or signal.SIGALRM in signal.sigpending():
+        yield
+        return
     handler = signal.signal(signal.SIGALRM, _look)
     # A caller can have blocked it, and then nothing would wake the write.
     mask = signal.pthread_sigmask(signal.SIG_UNBLOCK, (signal.SIGALRM,))
@@ -295,9 +296,6 @@ def _watched() -> Generator[None]:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         signal.signal(signal.SIGALRM, handler)
-        if delay:
-            left = max(delay - (monotonic() - begin), _AT_ONCE)
-            signal.setitimer(signal.ITIMER_REAL, left, interval)
 
 
 def flush() -> None:

@@ -99,6 +99,26 @@ def test_a_heading_in_a_block_of_code_is_none(
     assert run(root, capsys) == (1, "cli: no test for the scenario `Third one`\n")
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("```text\n", id="not closed"),
+        # The fence in the list is not seen, so the one that closes it opens a block.
+        pytest.param("- text\n- ```text\n  ```\n", id="list"),
+    ],
+)
+def test_a_block_of_code_without_an_end_is_an_error(text: str, root: Path) -> None:
+    """All scenarios behind it would be left out without a word."""
+    name = "openspec/changes/0007-more/specs/more/spec.md"
+    head = "# Spec\n"
+    write(root, name, f"{head}{text}{SPEC}")
+    write(root, "tests/test_a.py", marked(("cli", "First"), ("cli", "Second one")))
+    with pytest.raises(SystemExit) as end:
+        SCRIPT["main"](["--root", str(root)])
+    line = 1 + text.count("\n")
+    assert end.value.code == f"{root / name}:{line}: this block of code has no end"
+
+
 def test_a_change_counts_only_when_it_is_named(
     root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

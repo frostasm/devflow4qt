@@ -1,7 +1,6 @@
 """The command `run`: build a project and start a program of it."""
 
 import argparse
-import re
 import shlex
 from collections.abc import Sequence
 from dataclasses import replace
@@ -10,17 +9,18 @@ from typing import Final, NoReturn, override
 
 from devflow4qt import build
 from devflow4qt.build import Ready, Steps, make
-from devflow4qt.build_choice import NINJA_GENERATOR, Build
+from devflow4qt.build_choice import Build
 from devflow4qt.cmake import Executable, Model
-from devflow4qt.names import similar, some
+from devflow4qt.names import MOST_LISTED, similar, some
 from devflow4qt.output import COMMAND, Output, Status, ToolError, shown
 from devflow4qt.process import Command, become
+from devflow4qt.qt import real_path
 from devflow4qt.suggest import Arguments, offered, suggest
 
 SUMMARY: Final = "build the project and start a program of it"
 
 # The help of the command, beside its options.
-DESCRIPTION: Final = """\
+DESCRIPTION: Final = f"""\
 Build a Qt 6 project as "build" does, and start a program of it.
 
 It builds the default target and the program, also a program that is not part
@@ -30,25 +30,30 @@ folders and the choice of a Qt.
 
 A NAME is the name of a target in CMake that is a program, which can differ
 from the name of its file. Without a NAME the only program of the project
-starts, also when it is a test. With several programs the command names them,
-builds nothing and ends with 2.
+starts, also when it is a test. With several programs the command configures
+the build folder, names at most {MOST_LISTED} of them and ends with 2, without a build:
+this is also the way to list them.
+
+A program that an option of the project switches on needs this option once, as
+in "run simulator -DWITH_SIMULATOR=ON"; the build folder keeps it.
 
 The options before -- belong to this command. Everything after the first --
 goes to the program unchanged, also what looks like an option.
 
 The program starts in the current folder, as if you had typed its path there,
 with your variables and your terminal. It does not get the environment of a
-preset, which is for configuring and building. It also does not get
-QT_QPA_PLATFORM=offscreen on a computer without a display, as the tests of
-"test" do: set it in front of the command yourself.
+preset, which is for configuring and building: set such a variable in front of
+the command. The same holds for QT_QPA_PLATFORM=offscreen on a computer
+without a display, which only the tests of "test" get by themselves.
 
 The command ends only when the program ends, and then with its status. All that
 is printed before the program starts goes to standard error, so standard output
 has only what the program prints.
 
-In the build asan a finding of undefined behavior is only a message, and the
-program can still end with 0. With UBSAN_OPTIONS=halt_on_error=1 in front of
-the command, the program ends at its first finding."""
+In the build asan a finding names the file and the line. One of undefined
+behavior is only a message, and the program can still end with 0. With
+UBSAN_OPTIONS=halt_on_error=1 in front of the command, the program ends at its
+first finding."""
 EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
   {COMMAND} run
@@ -67,9 +72,6 @@ examples, in the folder of a project or below it:
 
 # The target of all generators with one build type that is built when none is named.
 _DEFAULT_TARGET: Final = "all"
-# The first CMake that sees with Ninja that another build has written the file of a
-# program, and links it again. With make no version does. Tried with GNU ld.
-_SEES_OTHER_BUILDS: Final = (3, 31)
 _BEHIND_DASHES: Final = "arguments of the program stand after --"
 
 
@@ -171,20 +173,19 @@ class _Steps(Steps):
         )
 
     def _tell_other_builds(self, program: Executable, ready: Ready) -> None:
-        """Say that a program can be that of another build, where CMake does not see it."""
-        place, model = ready.chosen.place, ready.model
-        if program.path.is_relative_to(ready.chosen.folder):
-            return
-        # Empty when a dry run cannot know the version, which can then be an old one.
-        numbers = tuple(map(int, re.findall(r"\d+", ready.cmake.version)[:2]))
-        is_ninja = model is not None and model.generator == NINJA_GENERATOR
-        if is_ninja and numbers >= _SEES_OTHER_BUILDS:
-            return
-        self._output.notice(
-            f"the file of the program {program.name!r} is outside of {shown(place)}, so "
-            "another build can have written it; give each build a "
-            "RUNTIME_OUTPUT_DIRECTORY of its own"
-        )
+        """Say that a file outside of the build folder can be that of another build.
+
+        It depends on the generator, the linker and the version of CMake whether CMake
+        sees this and links the program again.
+        """
+        chosen = ready.chosen
+        # A folder in it can be a link to one that several builds have.
+        if not real_path(program.path).is_relative_to(real_path(chosen.folder)):
+            self._output.notice(
+                f"the file of the program {program.name!r} is outside of "
+                f"{shown(chosen.place)}, so another build can have written it; give each "
+                "build a RUNTIME_OUTPUT_DIRECTORY of its own"
+            )
 
     def _become(self, program: Executable, ready: Ready) -> NoReturn:
         """Say what was built, and let the process of the tool become the program."""

@@ -24,7 +24,7 @@ from devflow4qt.output import (
     shown,
     write,
 )
-from tests.processes import LIMIT_S, wait_until
+from tests.processes import LIMIT_S
 
 NULL: int = Path(os.devnull).stat().st_rdev
 
@@ -82,6 +82,18 @@ except ToolError as error:
 with contextlib.suppress(Stopped, ToolError):
     Output().last(last)
 raise SystemExit(status)
+"""
+# Prints a line that no pipe takes as a whole, with 50 ms for the whole process.
+WITH_DEADLINE = """
+import signal
+
+from devflow4qt.output import Output, open_streams
+
+open_streams()
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, (signal.SIGALRM,))
+signal.setitimer(signal.ITIMER_REAL, 0.05)
+Output().last("x" * 10_000_000)
 """
 # A line for the script above: only the three standard streams can be open meanwhile.
 TOO_MANY_FILES = """
@@ -168,45 +180,34 @@ def test_a_line_is_written_out_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     os.close(reader)
 
 
-@pytest.fixture
-def alarms() -> Iterator[list[int]]:
-    """Take the alarms of a test, and leave no timer of it behind."""
-    taken: list[int] = []
-    handler = signal.signal(signal.SIGALRM, lambda number, _: taken.append(number))
-    yield taken
-    signal.setitimer(signal.ITIMER_REAL, 0)
-    signal.signal(signal.SIGALRM, handler)
+def test_a_deadline_of_the_caller_ends_a_line_that_nobody_takes() -> None:
+    """As with `perl -e 'alarm 5; exec ...'`, and as without the tool."""
+    reader, writer = os.pipe()
+    result = subprocess.run(
+        [sys.executable, "-c", WITH_DEADLINE],
+        stdin=subprocess.DEVNULL,
+        stderr=writer,
+        timeout=LIMIT_S,
+        check=False,
+    )
+    os.close(writer)
+    os.close(reader)
+    assert result.returncode == -signal.SIGALRM
 
 
-@pytest.mark.parametrize("interval", [0, 30], ids=["once", "again and again"])
-def test_the_deadline_of_the_caller_goes_on_after_a_line(
-    interval: float,
-    alarms: list[int],
-    monkeypatch: pytest.MonkeyPatch,
+def test_an_alarm_of_the_caller_that_waits_is_not_taken(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The time that the line has taken counts: here 100 of 600 seconds."""
-    clock = iter((1000.0, 1100.0))
-    monkeypatch.setattr(output, "monotonic", lambda: next(clock), raising=False)
-    signal.setitimer(signal.ITIMER_REAL, 600, interval)
-    Output().last("a line")
-    left, again = signal.getitimer(signal.ITIMER_REAL)
-    assert 440 < left <= 500
-    assert again == interval
-    assert alarms == []
-
-
-def test_a_deadline_that_passes_during_a_line_still_comes(
-    alarms: list[int],
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    clock = iter((1000.0, 1700.0))
-    monkeypatch.setattr(output, "monotonic", lambda: next(clock), raising=False)
-    signal.setitimer(signal.ITIMER_REAL, 600)
-    Output().last("a line")
-    wait_until(lambda: alarms == [signal.SIGALRM])
-    assert signal.getitimer(signal.ITIMER_REAL) == (0, 0)
+    """The program gets it, when it lets it through."""
+    own = (signal.SIGALRM,)
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, own)
+    try:
+        signal.raise_signal(signal.SIGALRM)
+        Output().last("a line")
+        assert signal.sigtimedwait(own, 0) is not None
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+    assert capsys.readouterr().err == "devflow4qt: a line\n"
 
 
 @pytest.mark.parametrize(

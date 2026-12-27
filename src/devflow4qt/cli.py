@@ -65,6 +65,7 @@ examples, in the folder of a project or below it:
 
 # The short option of argparse for the help.
 _HELP: Final = "-h"
+_DRY_RUN: Final = "--dry-run"
 # A word that looks like an option and is none.
 _NO_OPTION: Final = "--?"
 
@@ -157,18 +158,22 @@ class Parser(argparse.ArgumentParser):
         return super()._parse_optional(_NO_OPTION if is_longer else arg_string)
 
     def refuse_early_option(self, arguments: Sequence[str]) -> None:
-        """End when an option of a command stands before the command."""
+        """End when something stands before the command that is no option of the tool."""
         early = list(itertools.takewhile(lambda text: text.startswith("-"), arguments))
-        named = (self.commands[text] for text in arguments if text in self.commands)
-        command = next(named, None)
+        name = next((text for text in arguments if text in self.commands), None)
         # The help and the version win over whatever follows them.
-        if command is None or any(self._knows(argument) for argument in early):
+        if name is None or any(self._knows(argument) for argument in early):
             return
+        command = self.commands[name]
         for argument in early:
             if option := command._similar_option(argument):
                 value = command._option_string_actions[option].metavar or ""
                 example = f"{command.prog} {option} {value}".rstrip()
                 command.error(f"{argument} belongs after the command, as in {example}")
+        if early:
+            self.error(
+                f"{shown(early[0])} in front of {name} is no option of {COMMAND}"
+            )
 
     def refuse(self, unknown: Sequence[str], given: argparse.Namespace) -> NoReturn:
         """End because of arguments that the parser does not know.
@@ -177,11 +182,12 @@ class Parser(argparse.ArgumentParser):
             unknown: These arguments.
             given: The run as it is meant when they are for the program that it starts.
         """
-        similar = next(filter(None, map(self._similar_option, unknown)), None)
-        hints = [f"did you mean {similar}?"] if similar else []
+        similar = list(filter(None, map(self._similar_option, unknown)))
+        hints = [f"did you mean {similar[0]}?"] if similar else []
         if self.starts_program:
             # The run is corrected, so whoever wanted to change nothing still does.
-            line = suggest(Arguments.of(given), dry_run=given.dry_run)
+            dry_run = given.dry_run or _DRY_RUN in similar
+            line = suggest(Arguments.of(given), dry_run=dry_run)
             example = f", as in {line}" if line.isprintable() else ""
             hints.append(f"arguments of the program stand after --{example}")
         elif self.has_names and not similar:
@@ -233,7 +239,7 @@ def add_common(parser: argparse.ArgumentParser) -> None:
         "(default: as CMake and CTest decide)",
     )
     parser.add_argument(
-        "--dry-run",
+        _DRY_RUN,
         action="store_true",
         help="print the commands of a real run to standard output, and change nothing "
         "(default: off)",

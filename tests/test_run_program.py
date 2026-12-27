@@ -152,7 +152,8 @@ def test_runs_in_the_process_of_the_tests_leave_no_file_open(
     before = len(list(open_files.iterdir()))
     for _ in range(3):
         assert tool("run", cwd=tmp_path).status == 2
-    assert len(list(open_files.iterdir())) == before
+    # Fewer, when one that an earlier test has left is closed meanwhile.
+    assert len(list(open_files.iterdir())) <= before
 
 
 # What the program gets.

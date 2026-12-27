@@ -45,7 +45,9 @@ ENDED: Final = re.compile(
     r"(?P<what>.+) ended with status (?P<status>\d+) after (?P<seconds>\d+\.\d) seconds"
 )
 HERE: Final = "the current folder"
-DEV: Final = "no preset; the build dev of the tool in build/dev (the default)"
+DEV: Final = (
+    "no preset; the build dev that the tool defines, in build/dev (the default)"
+)
 NO_QT: Final = "no Qt 6 (CMake has read none)"
 
 
@@ -209,7 +211,7 @@ def test_a_qt_that_nobody_can_find(tool: Tool, tmp_path: Path) -> None:
         (["--preset", "mine"], "preset 'mine' in out (named by --preset)"),
         (
             ["--preset", "release"],
-            "no preset; the build release of the tool in build/release "
+            "no preset; the build release that the tool defines, in build/release "
             "(named by --preset)",
         ),
     ],

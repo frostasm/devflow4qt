@@ -2,15 +2,13 @@
 
 import shlex
 import subprocess
-from collections.abc import Callable, Sequence
-from dataclasses import replace
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
 import pytest
 
-from devflow4qt.output import Output
-from devflow4qt.programs import Program, find_programs
+from devflow4qt.programs import Program
 from tests.support import (
     BROKEN,
     BUILT,
@@ -21,7 +19,6 @@ from tests.support import (
     configure_line,
     end,
     notices,
-    plain_cmake,
     snapshot,
     told_start,
     write_project,
@@ -178,9 +175,6 @@ def test_arguments_without_a_name(alone: Tool, tmp_path: Path) -> None:
 
 # A file that several builds can write.
 
-SHARED: Final = "${CMAKE_SOURCE_DIR}/bin"
-MAKEFILES: Final = "Unix Makefiles"
-
 
 def app_in(folder: str) -> str:
     """Return the code for the program `app` with a folder for its file."""
@@ -188,6 +182,15 @@ def app_in(folder: str) -> str:
         f"{APP}set_target_properties(app PROPERTIES "
         f'RUNTIME_OUTPUT_DIRECTORY "{folder}")\n'
     )
+
+
+SHARED: Final = app_in("${CMAKE_SOURCE_DIR}/bin")
+OWN: Final = app_in("${CMAKE_BINARY_DIR}/bin")
+# The folder of the program is a link, so that its file is outside all the same.
+LINKED: Final = f"""{OWN}
+file(MAKE_DIRECTORY ${{CMAKE_SOURCE_DIR}}/bin)
+file(CREATE_LINK ${{CMAKE_SOURCE_DIR}}/bin ${{CMAKE_BINARY_DIR}}/bin SYMBOLIC)
+"""
 
 
 def written_by_another(place: str) -> str:
@@ -199,52 +202,33 @@ def written_by_another(place: str) -> str:
 
 
 @pytest.mark.scenario("run", "File of two builds")
-def test_a_file_of_two_builds(
-    alone: Tool, programs: dict[str, Program], tmp_path: Path
-) -> None:
-    """Make takes the file of the other build for its own, and does not link again."""
-    body = app_in(SHARED)
-    project = write_project(tmp_path / "demo", body, languages="C", files=TELL)
-    builds = {"dev": "Debug", "release": "Release"}
-    for name, build_type in builds.items():
-        options = ("-G", MAKEFILES, f"-DCMAKE_BUILD_TYPE={build_type}")
-        folder = f"build/{name}"
-        done = plain_cmake(programs, project, *options, folder=folder)
-        assert done.returncode == 0
-    for name, build_type in builds.items():
+def test_a_file_of_two_builds(alone: Tool, tmp_path: Path) -> None:
+    """CMake can take the file of the other build for its own, and not link again."""
+    project = write_project(tmp_path / "demo", SHARED, languages="C", files=TELL)
+    for name, build_type in (("dev", "Debug"), ("release", "Release")):
         result = alone("run", "--preset", name, cwd=project)
-        assert end(result) == (0, "bin/app")
-        assert notices(result.err) == [written_by_another(f"build/{name}")]
-        assert result.err.splitlines()[-3:] == [
-            f"devflow4qt: notice: {written_by_another(f'build/{name}')}",
-            f"devflow4qt: built build/{name} ({build_type}) without Qt 6",
-            "bin/app",
-        ]
+        assert (result.status, result.err.splitlines()[-3:]) == (
+            0,
+            [
+                f"devflow4qt: notice: {written_by_another(f'build/{name}')}",
+                f"devflow4qt: built build/{name} ({build_type}) without Qt 6",
+                "bin/app",
+            ],
+        )
 
 
 @pytest.mark.parametrize(
-    ("generator", "folder", "is_told"),
+    ("body", "is_told"),
     [
-        pytest.param(MAKEFILES, SHARED, True, id="make"),
-        pytest.param(MAKEFILES, "${CMAKE_BINARY_DIR}/bin", False, id="own folder"),
-        # CMake sees with Ninja that another build has written the file.
-        pytest.param("Ninja", SHARED, False, id="ninja"),
+        pytest.param(SHARED, True, id="shared folder"),
+        pytest.param(OWN, False, id="own folder"),
+        pytest.param(LINKED, True, id="link"),
     ],
 )
 def test_who_is_told_about_another_build(
-    *,
-    generator: str,
-    folder: str,
-    is_told: bool,
-    alone: Tool,
-    tool: Tool,
-    programs: dict[str, Program],
-    tmp_path: Path,
+    *, body: str, is_told: bool, alone: Tool, tool: Tool, tmp_path: Path
 ) -> None:
-    body = app_in(folder)
     project = write_project(tmp_path / "demo", body, languages="C", files=TELL)
-    options = ("-G", generator, "-DCMAKE_BUILD_TYPE=Debug")
-    assert plain_cmake(programs, project, *options).returncode == 0
     expected = [written_by_another("build/dev")] if is_told else []
     real = alone("run", cwd=project)
     assert (real.status, notices(real.err)) == (0, expected)
@@ -252,33 +236,6 @@ def test_who_is_told_about_another_build(
     assert dry.out.splitlines()[-1] == real.last
     told = [notice for notice in notices(dry.err) if notice.startswith("the file ")]
     assert told == expected
-
-
-@pytest.mark.parametrize(
-    ("version", "is_told"),
-    [("3.30.5", True), ("3.31.0", False), ("4.0.3", False), ("", True)],
-)
-def test_the_first_cmake_that_sees_the_file_of_another_build(
-    *,
-    version: str,
-    is_told: bool,
-    tool: Tool,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """A dry run does not know every version; then it can be an old one."""
-    body = app_in(SHARED)
-    project = write_project(tmp_path / "demo", body, languages="C", files=TELL)
-    assert tool("build", cwd=project).status == 0
-
-    def find(names: Sequence[str], project: Path, output: Output) -> dict[str, Program]:
-        found = find_programs(names, project, output)
-        return {**found, "cmake": replace(found["cmake"], version=version)}
-
-    monkeypatch.setattr("devflow4qt.build.find_programs", find)
-    dry = tool("run", "--dry-run", cwd=project)
-    assert dry.out.splitlines()[-1] == "bin/app"
-    assert (written_by_another("build/dev") in notices(dry.err)) is is_told
 
 
 # The printed command.

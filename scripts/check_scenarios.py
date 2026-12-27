@@ -39,19 +39,25 @@ class Requirement(NamedTuple):
     name: str  # empty for scenarios before the first requirement
 
 
-def outside_code(text: str) -> Iterator[str]:
-    """Yield the lines of a Markdown text that are in no fenced block of code."""
-    opening = ""  # the sign of the block that the line is in
-    for line in text.splitlines():
+def outside_code(path: Path) -> Iterator[str]:
+    """Yield the lines of a Markdown file that are in no fenced block of code.
+
+    Raises:
+        SystemExit: A block has no end, so the scenarios behind it would be left out.
+    """
+    opening, begin = "", 0  # the sign of the block that the line is in, and its place
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         fence = FENCE.match(line)
         if not opening:
             if fence:
-                opening = fence["sign"]
+                opening, begin = fence["sign"], number
             else:
                 yield line
         # The same sign, at least as long, and nothing after it.
         elif fence and fence["sign"].startswith(opening) and not fence["rest"].strip():
             opening = ""
+    if opening:
+        raise SystemExit(f"{path}:{begin}: this block of code has no end")
 
 
 def read_requirements(folder: Path) -> dict[Requirement, list[Scenario]]:
@@ -62,7 +68,7 @@ def read_requirements(folder: Path) -> dict[Requirement, list[Scenario]]:
     requirements: dict[Requirement, list[Scenario]] = {}
     for path in sorted(folder.glob("*/spec.md")):
         capability, section, name = path.parent.name, "", ""
-        for line in outside_code(path.read_text(encoding="utf-8")):
+        for line in outside_code(path):
             if line.startswith("## "):
                 section, name = line.strip(), ""
             elif section == REMOVED:

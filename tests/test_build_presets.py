@@ -308,7 +308,8 @@ def test_presets_without_dev(
     )
     assert cmake_lines(result.err)[0] == of_the_tool(programs)
     assert notices(result.err) == [
-        "no preset of the project is named dev, so this is the Debug build of the tool; "
+        "no preset of the project is named dev, so this is the build dev that the tool "
+        "defines, a Debug build; "
         """choose a preset with --preset: "one" - The first, '"number two" - \\x1b[31mred'"""
     ]
     release = tool("build", "--preset", "release", cwd=project)
