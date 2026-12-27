@@ -190,12 +190,15 @@ def status_after(number: signal.Signals) -> int:
     return -number if number is signal.SIGINT else 128 + number
 
 
-def assert_stopped(checkout: Checkout, running: Running, first: signal.Signals) -> None:
+def assert_stopped(
+    checkout: Checkout, running: Running, *first: signal.Signals
+) -> None:
+    """Wait for the check, whose first request was one of these signals."""
     status = running.end()
     assert marked(checkout.mark) == [], "the step has outlived the check"
-    assert status == status_after(first), running.err
+    assert status in map(status_after, first), running.err
     assert not SUMMARY.search(running.out)
-    if first is signal.SIGINT:
+    if status == status_after(signal.SIGINT):
         # Ctrl-C ends as it always did: the exception has nothing to say.
         assert running.err.endswith("\nKeyboardInterrupt\n"), running.err
     else:
@@ -551,8 +554,8 @@ def test_a_request_while_the_handlers_are_put_back(
                 set_handler(number, handler)
 
 
-# Signals that are pending together are handled in the order of their numbers, so each
-# burst begins with its lowest.
+# Any of them can be the first that Python handles: it looks for the next signal before
+# the first line of a handler (tried: once in 3000 times).
 @pytest.mark.parametrize(
     "burst",
     [
@@ -568,7 +571,7 @@ def test_several_requests_at_once(
         running.wait_for("ready")
         for number in burst:
             running.send(number)
-        assert_stopped(checkout, running, burst[0])
+        assert_stopped(checkout, running, *burst)
 
 
 @pytest.mark.parametrize("name", ["INT", "TERM", "HUP"])
