@@ -4,7 +4,6 @@ import argparse
 import difflib
 import re
 import shlex
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -16,12 +15,22 @@ from devflow4qt.build_choice import Build
 from devflow4qt.cmake import is_not_found, read_cache
 from devflow4qt.defines import name_and_value
 from devflow4qt.foretell import UNKNOWN_FOLDER
-from devflow4qt.output import COMMAND, Output, Status, ToolError, listed, shown
+from devflow4qt.output import (
+    COMMAND,
+    Output,
+    Status,
+    Stopped,
+    ToolError,
+    listed,
+    shown,
+)
 from devflow4qt.presets import Preset
 from devflow4qt.process import Command, Value, run
 from devflow4qt.programs import Program
+from devflow4qt.progress import Progress
 from devflow4qt.sanitizers import checks_undefined
 from devflow4qt.suggest import Arguments, suggest
+from devflow4qt.testing_result import last_line, read_results
 from devflow4qt.testing_variables import platform_variables, sanitizer_options
 
 SUMMARY: Final = "build the project and run its tests"
@@ -48,16 +57,19 @@ command says it before it builds.
 
 The output of a test that fails is shown completely. Into a pipe or a file,
 the lines of CTest about the start and the success of a test are left out;
---verbose shows them, and the output of every test. Afterwards the build
-folder has all of it in Testing/Temporary/LastTest.log, and beside it
+--verbose shows them, and the output of every test. The last line says how
+many tests have passed and failed, with the fixtures, and after a failure it
+has the command that runs the failed tests again. Afterwards the build folder
+has the output of all tests in Testing/Temporary/LastTest.log, and beside it
 devflow4qt.xml, a report in the format of JUnit with a result for each test.
 
 A test fails at the first undefined behavior that the build asan finds.
 Without a display, tests with windows run with QT_QPA_PLATFORM=offscreen.
 
-The exit status is 0 only when a test has passed and none has failed. It is 1
-when a test or the build has failed, and when only the build has shown that a
-test is not there; what is wrong before the build ends with 2."""
+The exit status is 0 only when a chosen test has passed and none has failed,
+not even a fixture. It is 1 when a test or the build has failed, and when only
+the build has shown that a test is not there; what is wrong before the build
+ends with 2."""
 EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
   {COMMAND} test
@@ -192,9 +204,10 @@ class _Steps(Steps):
             run(running, self._output)
             return ready.last
         tests = self._tests_after_building(ready)
+        status = _run_ctest(running, ready, tests, self._output)
+        entries = read_results(ready, status, ready.chosen.folder / _REPORT)
         chosen = ctest.chosen(tests, self._given.names, self._given.labels)
-        status = _run_ctest(running, ready, self._output)
-        return _end(ready, status, len(chosen))
+        return last_line(ready, status, entries, tests, chosen)
 
     @override
     def foretell(self, building: Command, build_type: str | None) -> Sequence[Command]:
@@ -255,8 +268,23 @@ class _Steps(Steps):
         return tests
 
 
-def _run_ctest(running: Command, ready: Ready, output: Output) -> int:
-    """Run the tests, without the report of an earlier run, and return the status."""
+def _run_ctest(
+    running: Command, ready: Ready, tests: Sequence[ctest.Test], output: Output
+) -> int:
+    """Run the tests, without the report of an earlier run, and return the status.
+
+    Args:
+        running: The command of CTest.
+        ready: The build folder.
+        tests: All tests, since CTest adds fixtures to the chosen ones.
+        output: Where the command goes; when it is short, CTest's lines about the start
+            and the success of a test are left out.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop; with the tests that were running,
+            when the lines that say so were left out.
+        ToolError: The report cannot be removed, or as for `run()`.
+    """
     report = ready.chosen.folder / _REPORT
     try:
         report.unlink(missing_ok=True)
@@ -267,41 +295,22 @@ def _run_ctest(running: Command, ready: Ready, output: Output) -> int:
             Status.WRONG,
         ) from error
     what = f"testing {shown(ready.chosen.place)} with CTest"
-    return run(running, output, lock=ready.lock, what=what)
+    progress = Progress({test.number: test.name for test in tests})
+    lines = progress if output.short else None
+    try:
+        return run(running, output, lock=ready.lock, what=what, lines=lines)
+    except Stopped as stopped:
+        if not progress.running:
+            raise
+        text = f"; still running: {_shown_names(progress.running)}"
+        raise Stopped(stopped.signal, text) from stopped
 
 
-def _end(ready: Ready, status: int, chosen: int) -> str:
-    """Say how the tests have ended.
-
-    Args:
-        ready: The build folder.
-        status: The status of CTest.
-        chosen: How many tests were chosen; fixtures can come to them.
-
-    Returns:
-        The last line of a success.
-
-    Raises:
-        ToolError: A test or CTest has failed, or no test has passed.
-    """
-    entries = ctest.read_report(ready.chosen.folder / _REPORT)
-    counts = Counter(entry.outcome for entry in entries)
-    passed, failed = counts[ctest.Outcome.PASSED], counts[ctest.Outcome.FAILED]
-    if failed:
-        raise ToolError(
-            f"{_counted(failed)} failed in {ready.described}; "
-            "correct what is reported above and run the command again"
-        )
-    if status or not passed or len(entries) < chosen:
-        raise ToolError(
-            f"the tests in {ready.described} have not passed; "
-            "see above what CTest says about them"
-        )
-    return f"{_counted(passed)} passed in {ready.described}"
-
-
-def _counted(number: int) -> str:
-    return f"{number} test{'' if number == 1 else 's'}"
+def _shown_names(names: Sequence[str]) -> str:
+    """Return names of tests for the last line, not more than anybody reads."""
+    said = ", ".join(map(shown, names[:_MOST_LISTED]))
+    more = len(names) - _MOST_LISTED
+    return f"{said} and {more} more" if more > 0 else said
 
 
 def _no_test(ready: Ready, status: Status) -> ToolError:

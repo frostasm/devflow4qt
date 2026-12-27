@@ -50,22 +50,22 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 6. The result
 
-- [ ] 6.1 Counting, the last line of a failure, the offered command
-- [ ] 6.2 Scenario: All pass
-- [ ] 6.3 Scenario: Different failures
-- [ ] 6.4 Scenario: Nothing has passed
-- [ ] 6.5 Scenario: Error of CTest
-- [ ] 6.6 Scenario: Two failures
-- [ ] 6.7 Scenario: Many failures
-- [ ] 6.8 Scenario: Program that the build does not make
+- [x] 6.1 Counting, the last line of a failure, the offered command
+- [x] 6.2 Scenario: All pass
+- [x] 6.3 Scenario: Different failures
+- [x] 6.4 Scenario: Nothing has passed
+- [x] 6.5 Scenario: Error of CTest
+- [x] 6.6 Scenario: Two failures
+- [x] 6.7 Scenario: Many failures
+- [x] 6.8 Scenario: Program that the build does not make
 
 ## 7. Output and stopping
 
-- [ ] 7.1 The filter in the command
-- [ ] 7.2 Scenario: One failure among many
-- [ ] 7.3 Scenario: Output that looks like CTest
-- [ ] 7.4 Scenario: Everything
-- [ ] 7.5 Scenario: Stopped during a test
+- [x] 7.1 The filter in the command
+- [x] 7.2 Scenario: One failure among many
+- [x] 7.3 Scenario: Output that looks like CTest
+- [x] 7.4 Scenario: Everything
+- [x] 7.5 Scenario: Stopped during a test
 
 ## 8. Variables of the tests
 

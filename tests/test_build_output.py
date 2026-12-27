@@ -5,7 +5,7 @@ import platform
 import pty
 import re
 import subprocess
-from collections.abc import Callable, Generator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
@@ -20,6 +20,7 @@ from tests.support import (
     cmake_lines,
     configure_line,
     plain_cmake,
+    read_terminal,
     write_project,
 )
 
@@ -68,16 +69,6 @@ def program(path: Path, script: str) -> Path:
     path.write_text(f"#!/bin/sh\n{script}", encoding="utf-8")
     path.chmod(0o755)
     return path
-
-
-def read_terminal(reader: int) -> Generator[bytes]:
-    """Yield what a pseudo terminal gets, until its last program has ended."""
-    while True:
-        try:
-            data = os.read(reader, 4096)
-        except OSError:  # the other end is closed
-            return
-        yield data
 
 
 @pytest.mark.scenario("build", "Short in a pipe")

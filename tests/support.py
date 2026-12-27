@@ -6,7 +6,7 @@ import platform
 import re
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -154,6 +154,16 @@ def ran(folder: Path) -> list[str]:
     names = notes.read_text(encoding="utf-8").splitlines() if notes.exists() else []
     notes.unlink(missing_ok=True)
     return sorted(names)
+
+
+def read_terminal(reader: int) -> Generator[bytes]:
+    """Yield what a pseudo terminal gets, until its last program has ended."""
+    while True:
+        try:
+            data = os.read(reader, 4096)
+        except OSError:  # the other end is closed
+            return
+        yield data
 
 
 def notices(text: str) -> list[str]:

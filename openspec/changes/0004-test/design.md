@@ -12,7 +12,8 @@ same lock.
 | Module | Task |
 |---|---|
 | `build.py`, `foretell.py`, `cmake_commands.py` | `make()` is what `build()` was, with places where a command adds its own steps, also in a dry run |
-| `testing.py` | the command `test`: its options, its steps, its last line |
+| `testing.py` | the command `test`: its options, its steps, the messages about names and labels |
+| `testing_result.py` | how a run has ended: the counts, the last line, the command that is offered |
 | `testing_variables.py` | the variables that the tests get besides those of the build, and the tests that change them |
 | `ctest.py` | what CTest says: which tests there are, whether configuring alone has decided it, and the result of a run |
 | `progress.py` | the lines of CTest in its output: which can be left out, and which tests are running |
@@ -89,7 +90,7 @@ The report has one entry for each test, with its name and `status`:
 
 - The program that CTest has not found stands only in the output of its entry: `Unable to find executable: NAME` (tried).
 - A tab or a newline in a name is a space in the report (tried), so names are compared in this form.
-- Two folders can have tests of the same name, and the report does not tell them apart. So for each name, the chosen tests that have passed are the passed entries less those that no chosen test can explain: passed − (entries − chosen), at least 0. The run rather says that no chosen test has passed than the opposite.
+- Two folders can have tests of the same name, and the report does not tell them apart. CTest 4.4.5 adds no fixture with the name of a chosen test (tried), but nothing says that this stays so. So for each name, the chosen tests that have passed are the passed entries less those that no chosen test can explain: passed − (entries − chosen), at least 0. The run rather says that no chosen test has passed than the opposite.
 
 The run is a success when CTest has ended with 0, there is an entry for every chosen test, one of them has passed and none of the run has failed. CTest has failed itself when there is no report, it cannot be read, an entry is missing, or CTest has not ended with 0 although no test has failed. The output in
 the report is cut at 300 kB, so it is never shown: the output on the screen comes from CTest itself.
@@ -102,7 +103,7 @@ Last lines, each behind `devflow4qt: `:
 no chosen test has passed in build/dev (Debug) …: 1 skipped; …
 ```
 
-The offered command after a failure has the failed names in the place of all names and labels of this run, because a failed fixture can be without the label. The names come from the list, where a tab is still a tab. After more than ten failures, and when a name has a sign that cannot stand in one line, it is the command of this run. When `BUILD_TESTING` has a value that CMake takes for off, each `-D` for it, also `-DBUILD_TESTING:BOOL=OFF`, gives way to one
+The offered command after a failure has the failed names in the place of all names and labels of this run, because a failed fixture can be without the label. The names come from the list, where a tab is still a tab. After more than ten failed tests, and when a name has a sign that cannot stand in one line, it is the command of this run. When `BUILD_TESTING` has a value that CMake takes for off, each `-D` for it, also `-DBUILD_TESTING:BOOL=OFF`, gives way to one
 `-DBUILD_TESTING=ON`.
 
 ### 5. Output in a pipe

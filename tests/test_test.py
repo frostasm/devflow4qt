@@ -229,7 +229,7 @@ def test_together_with_ctest(
     project = write_project(tmp_path / "demo", body)
     result = tool("test", cwd=project)
     assert result.status == 1
-    assert result.last.startswith(f"devflow4qt: 1 test failed {IN_DEV}; ")
+    assert result.last.startswith(f"devflow4qt: 1 test failed, 2 passed {IN_DEV}; ")
     log = (project / "build/dev" / LAST_LOG).read_text(encoding="utf-8")
     for name in ("io", "net", "gui"):
         assert f"\nthis is {name}\n" in log
@@ -461,7 +461,9 @@ def test_the_report_of_an_earlier_run_does_not_count(
     write_project(project, kills)
     result = tool("test", cwd=project)
     assert result.status == 1
-    assert result.last.startswith("devflow4qt: cannot read the report of CTest ")
+    assert result.last.startswith(
+        f"devflow4qt: CTest itself has failed {IN_DEV}: cannot read the report of CTest "
+    )
     assert not report.exists()
 
 
