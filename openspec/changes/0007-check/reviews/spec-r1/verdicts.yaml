@@ -1,0 +1,63 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the requirements of check after a review"
+note: >-
+  Tried for it with clang-tidy 18.1.3 and 23.1.8, GCC 13.3 and CMake: the commands of a build with `-Werror` make clang-tidy fail for `-Wduplicated-cond`, for a precompiled header of GCC and for warnings of clang that `Checks` does not name, and `-Wno-error`
+  ends all three; for an unknown `-f` option it reports an error and goes on; a target with `EXCLUDE_FROM_ALL` has a command, but not its generated headers; `set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)` before a library and `unset()` after it leave the library out.
+findings: 58
+taken_over: all others
+same:
+  - [claude-opus-5-6 C1, gpt-6.3-astra C03]
+  - [claude-opus-5-6 C2, gpt-6.3-astra I02 and I09]
+  - [claude-opus-5-6 C3 and I3, gpt-6.3-astra I16]
+  - [claude-opus-5-6 I2, gpt-6.3-astra I04]
+  - [claude-opus-5-6 I5, gpt-6.3-astra I10]
+  - [claude-opus-5-6 I7, gpt-6.3-astra I01]
+  - [claude-opus-5-6 I8, gpt-6.3-astra I06]
+  - [claude-opus-5-6 I11, gpt-6.3-astra I12]
+  - [claude-opus-5-6 I13, gpt-6.3-astra I13]
+  - [claude-opus-5-6 I16, gpt-6.3-astra C01]
+  - [claude-opus-5-6 I20, gpt-6.3-astra I15]
+  - [claude-opus-5-6 I21, gpt-6.3-astra M01]
+  - [claude-opus-5-6 M3, gpt-6.3-astra M02]
+  - [claude-opus-5-6 M5, gpt-6.3-astra M04]
+rejected:
+  - finding: claude-opus-5-6 I5, in part
+    reason: >-
+      A `.clang-tidy` beside a header that switches off single checks does not count for this header, as with clang-tidy itself. Only one that switches off every check marks code of others.
+  - finding: claude-opus-5-6 I12, in part
+    reason: >-
+      The commands are those of clang-tidy, CMake and CTest in the folder that stays. `devflow4qt test` with a preset would build in another folder, without the settings of `check`.
+  - finding: claude-opus-5-6 I14, in part
+    reason: >-
+      The help says how to leave a library out. Recognizing whether all errors come from code of others, and a hint about sources that are fetched twice, is more than the first version needs.
+  - finding: claude-opus-5-6 I16, in part
+    reason: >-
+      The folder of a project that was moved is refused with 2 and the command that removes it, as `build` does. A rule of its own would only save one command.
+  - finding: claude-opus-5-6 M4, in part
+    reason: >-
+      Nothing is promised for `sccache`, which nobody of the trial projects uses. `GTEST_FILTER` is in.
+  - finding: gpt-6.3-astra C01, in part
+    reason: >-
+      `build` may be a link to another disk: the record in the folder says which project it belongs to. A link at `build/check` or below it is refused.
+  - finding: gpt-6.3-astra C02, in part
+    reason: >-
+      On a file system without locks `check` goes on with a notice, as `build` does. Two runs at the same time there could only harm the folders of the tool.
+  - finding: gpt-6.3-astra C03, in part
+    reason: >-
+      The step fails when no target has the sanitizer. Some targets without it are named in the result: a project can have a reason to leave a library out (D15).
+  - finding: gpt-6.3-astra I03
+    reason: >-
+      After a failed build a named `asan` does not run either: one rule for all runs. The command of the last line has it (D05).
+  - finding: gpt-6.3-astra I05, in part
+    reason: >-
+      The Qt of the build `dev` still counts (D07); the other reviewer agrees with it. What was open is settled: a Qt that is gone, and a preset that names another folder for `dev`.
+  - finding: gpt-6.3-astra I06, in part
+    reason: >-
+      A preset that is less strict is named in the result, not refused: the project works as it is.
+  - finding: gpt-6.3-astra I11, in part
+    reason: >-
+      Settings above the root count when a file of the project asks for them with `InheritParentConfig`, as for `format`. An unknown check leads to a notice, because names of checks change with the versions (D14).
+  - finding: gpt-6.3-astra I12, in part
+    reason: >-
+      The status stays, because a build can write into its sources (D21).

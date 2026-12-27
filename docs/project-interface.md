@@ -63,7 +63,7 @@ runs no code of CMake to find this out.
 | `dev` | Debug | daily work |
 | `release` | Release | `install` |
 | `asan` | GCC, or the compiler that the caller names, Debug, with the sanitizers for addresses, leaks and undefined behavior and the assertions of the standard library | daily work, `check` |
-| `strict-gcc` | GCC, or the compiler that the caller names, Release, warnings are errors. The project says which warnings there are | `check` |
+| `strict-gcc` | GCC, or the compiler that the caller names, Release, the warnings of the compiler are errors. The project says which warnings there are | `check` |
 | `coverage` | GCC, Debug, counts the lines that ran | a step of `check` that is not there yet, see [to do](todo.md#more-steps-of-check) |
 
 A new build folder gets the Qt of `--qt-path`, otherwise the one that a preset or `-D` names with a variable of CMake, otherwise the one that `setup qt` has chosen, otherwise the one
