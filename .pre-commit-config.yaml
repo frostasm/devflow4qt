@@ -85,10 +85,11 @@ repos:
         entry: uv run --locked typos --force-exclude
         language: system
         types: [text]
-      # Checks the files of the working tree, not the commits that are pushed.
+      # Checks the files of the working tree, not the commits that are pushed. Runs nothing
+      # when the same files have passed within the last 12 hours.
       - id: full-check
         name: full check
-        entry: uv run --locked scripts/check.py
+        entry: uv run --locked scripts/check.py --unless-passed
         language: system
         pass_filenames: false
         always_run: true

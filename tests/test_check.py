@@ -1,0 +1,443 @@
+"""The full check remembers that it has passed, so the hook of a push can skip it."""
+
+import importlib.util
+import json
+import platform
+import re
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+from tests.support import git, not_as_root
+
+SCRIPT = Path(__file__).parents[1] / "scripts/check.py"
+OPTION = "--unless-passed"
+SKIPPED = re.compile(
+    r"The full check passed for the same files at \d\d:\d\d; "
+    r"without --unless-passed it runs again\.\n"
+)
+
+
+@dataclass
+class Steps:
+    """Stands in for the programs that the steps of the check start."""
+
+    status: int = 0
+    during: Callable[[], object] = lambda: None
+
+    def __call__(self, args: list[str], root: Path) -> int:
+        self.during()
+        return self.status
+
+
+@dataclass
+class Check:
+    """The script, as if it stood in the checkout of a test, with steps of the test."""
+
+    module: ModuleType
+    steps: Steps
+    patch: pytest.MonkeyPatch
+    capsys: pytest.CaptureFixture[str]
+
+    def use(self, checkout: Path) -> None:
+        self.patch.setattr(self.module, "__file__", str(checkout / "scripts/check.py"))
+
+    def run(self, *options: str) -> tuple[int, str, str]:
+        status = self.module.main(options)
+        return status, *self.capsys.readouterr()
+
+    def passes(self) -> None:
+        status, out, err = self.run()
+        assert (status, err) == (0, ""), out + err
+        assert out.endswith("All checks passed.\n")
+
+    def skips(self) -> bool:
+        """Run as the hook does, and tell whether no step ran."""
+        status, out, _ = self.run(OPTION)
+        assert status == 0, out
+        skipped = SKIPPED.fullmatch(out) is not None
+        assert skipped or out.endswith("All checks passed.\n")
+        return skipped
+
+
+@pytest.fixture(autouse=True)
+def _variables(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Keep out the settings of the caller for Git, and the switches of tests."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    for name in ("DEVFLOW4QT_TEST_QT", "DEVFLOW4QT_NEEDS_QT"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def write(root: Path, name: str, text: str) -> None:
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def commit(root: Path) -> None:
+    git(root, "add", "--all")
+    git(root, "commit", "--quiet", "--allow-empty", "--message=chore: x")
+
+
+@pytest.fixture
+def repository(tmp_path: Path) -> Path:
+    root = tmp_path / "project"
+    root.mkdir()
+    git(root, "init", "--quiet", "--initial-branch=main")
+    write(root, ".gitignore", "*.log\n")
+    write(root, "src/a.py", "a = 1\n")
+    write(root, "run.sh", "true\n")
+    (root / "link").symlink_to("src/a.py")
+    commit(root)
+    return root
+
+
+@pytest.fixture
+def check(
+    repository: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> Check:
+    spec = importlib.util.spec_from_file_location("check_of_a_test", SCRIPT)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    steps = Steps()
+    monkeypatch.setattr(module, "_run_command", steps)
+    result = Check(module, steps, monkeypatch, capsys)
+    result.use(repository)
+    return result
+
+
+def record(repository: Path) -> Path:
+    return repository / ".git/full-check.json"
+
+
+def passes_on_record(repository: Path) -> list[dict[str, str]]:
+    content: list[dict[str, str]] = json.loads(record(repository).read_bytes())
+    return content
+
+
+def set_age(repository: Path, age: timedelta) -> None:
+    passes = passes_on_record(repository)
+    passes[-1]["passed"] = (datetime.now().astimezone() - age).isoformat()
+    record(repository).write_text(json.dumps(passes), encoding="utf-8")
+
+
+def test_a_passed_check_is_not_repeated(check: Check, repository: Path) -> None:
+    assert not check.skips()
+    status, out, err = check.run(OPTION)
+    assert (status, err) == (0, "")
+    assert SKIPPED.fullmatch(out)
+    [passed] = passes_on_record(repository)
+    assert set(passed) == {"fingerprint", "passed"}
+    assert re.fullmatch(r"[0-9a-f]{64}", passed["fingerprint"])
+    assert datetime.fromisoformat(passed["passed"]).tzinfo
+    assert list(repository.glob(".git/full-check*")) == [record(repository)]
+
+
+def test_without_the_option_everything_runs_again(check: Check) -> None:
+    check.passes()
+    check.passes()
+
+
+def test_commits_and_worktrees_do_not_count(
+    check: Check, repository: Path, tmp_path: Path
+) -> None:
+    write(repository, "new.py", "b = 2\n")
+    check.passes()
+    git(repository, "add", "new.py")
+    assert check.skips()
+    git(repository, "switch", "--quiet", "--create", "other")
+    commit(repository)
+    commit(repository)
+    assert check.skips()
+    worktree = tmp_path / "worktree"
+    git(repository, "worktree", "add", "--quiet", "--detach", str(worktree))
+    check.use(worktree)
+    assert check.skips()
+
+
+def change_content(root: Path, patch: pytest.MonkeyPatch) -> None:
+    write(root, "src/a.py", "a = 2\n")
+
+
+def change_name(root: Path, patch: pytest.MonkeyPatch) -> None:
+    (root / "src/a.py").rename(root / "src/b.py")
+
+
+def change_executable_bit(root: Path, patch: pytest.MonkeyPatch) -> None:
+    (root / "run.sh").chmod(0o755)
+
+
+def change_link_target(root: Path, patch: pytest.MonkeyPatch) -> None:
+    (root / "link").unlink()
+    (root / "link").symlink_to("run.sh")
+
+
+def change_link_to_file(root: Path, patch: pytest.MonkeyPatch) -> None:
+    (root / "link").unlink()
+    write(root, "link", "src/a.py")
+
+
+def add_file(root: Path, patch: pytest.MonkeyPatch) -> None:
+    write(root, "src/new.py", "")
+
+
+def remove_file(root: Path, patch: pytest.MonkeyPatch) -> None:
+    (root / "run.sh").unlink()
+
+
+def set_variable(root: Path, patch: pytest.MonkeyPatch) -> None:
+    patch.setenv("DEVFLOW4QT_NEEDS_QT", "1")
+
+
+def change_python(root: Path, patch: pytest.MonkeyPatch) -> None:
+    patch.setattr(sys, "version", f"{sys.version} of another build")
+
+
+def change_platform(root: Path, patch: pytest.MonkeyPatch) -> None:
+    patch.setattr(platform, "platform", lambda: "another")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        change_content,
+        change_name,
+        change_executable_bit,
+        change_link_target,
+        change_link_to_file,
+        add_file,
+        remove_file,
+        set_variable,
+        change_python,
+        change_platform,
+    ],
+)
+def test_a_difference_runs_everything(
+    check: Check,
+    repository: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: Callable[[Path, pytest.MonkeyPatch], None],
+) -> None:
+    check.passes()
+    change(repository, monkeypatch)
+    assert not check.skips()
+
+
+def test_an_ignored_file_changes_nothing(check: Check, repository: Path) -> None:
+    check.passes()
+    write(repository, "debug.log", "x\n")
+    assert check.skips()
+
+
+def test_a_removed_file_is_not_there_for_the_index_too(
+    check: Check, repository: Path
+) -> None:
+    (repository / "run.sh").unlink()
+    check.passes()
+    git(repository, "rm", "--quiet", "run.sh")
+    assert check.skips()
+
+
+def test_a_name_that_is_not_utf8(check: Check, repository: Path) -> None:
+    write(repository, "a\udcff", "x\n")
+    check.passes()
+    assert check.skips()
+
+
+def test_a_file_changed_during_the_check(check: Check, repository: Path) -> None:
+    check.steps.during = lambda: write(repository, "src/a.py", "a = 2\n")
+    status, out, err = check.run()
+    assert status == 0
+    assert out.endswith("All checks passed.\n")
+    assert err == "The result is not remembered: files changed during the check.\n"
+    assert not record(repository).exists()
+
+
+def test_a_failed_check_saves_and_removes_nothing(
+    check: Check, repository: Path
+) -> None:
+    check.passes()
+    before = record(repository).read_bytes()
+    check.steps.status = 1
+    status, out, err = check.run()
+    assert (status, err) == (1, "")
+    assert "Failed steps: sync\n" in out
+    assert record(repository).read_bytes() == before
+    write(repository, "src/a.py", "a = 2\n")
+    assert check.run(OPTION)[0] == 1
+    assert record(repository).read_bytes() == before
+
+
+def interrupt() -> None:
+    raise KeyboardInterrupt
+
+
+def test_an_interrupted_check_saves_nothing(check: Check, repository: Path) -> None:
+    check.steps.during = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        check.run()
+    assert not record(repository).exists()
+
+
+@pytest.mark.parametrize(
+    ("age", "skipped"),
+    [
+        (timedelta(hours=11, minutes=59), True),
+        (timedelta(hours=12, minutes=1), False),
+    ],
+)
+def test_a_pass_counts_for_12_hours(
+    check: Check,
+    repository: Path,
+    age: timedelta,
+    skipped: bool,
+) -> None:
+    check.passes()
+    set_age(repository, age)
+    assert check.skips() == skipped
+
+
+def assert_runs_and_leaves_the_record(check: Check) -> None:
+    status, out, err = check.run(OPTION)
+    assert status == 0
+    assert out.endswith("All checks passed.\n")
+    assert err == (
+        "The result is not remembered: full-check.json in the common folder of Git "
+        "cannot be used; remove it.\n"
+    )
+
+
+def test_a_time_in_the_future(check: Check, repository: Path) -> None:
+    check.passes()
+    set_age(repository, -timedelta(minutes=5))
+    before = record(repository).read_bytes()
+    assert_runs_and_leaves_the_record(check)
+    assert record(repository).read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"",
+        b"[{",
+        b"\xff",
+        b"[" * 100_000,
+        b"{}",
+        b"[1]",
+        b'[{"passed": "2026-01-01T00:00:00+00:00"}]',
+        b'[{"fingerprint": 1, "passed": "2026-01-01T00:00:00+00:00"}]',
+        b'[{"fingerprint": "a", "passed": 1}]',
+        b'[{"fingerprint": "a", "passed": "yesterday"}]',
+        b'[{"fingerprint": "a", "passed": "2026-01-01T00:00:00"}]',
+    ],
+)
+def test_a_broken_record(check: Check, repository: Path, content: bytes) -> None:
+    record(repository).write_bytes(content)
+    assert_runs_and_leaves_the_record(check)
+    assert record(repository).read_bytes() == content
+
+
+def test_an_unreadable_record(check: Check, repository: Path) -> None:
+    record(repository).mkdir()
+    assert_runs_and_leaves_the_record(check)
+
+
+def test_only_the_last_20_passes_stay(check: Check, repository: Path) -> None:
+    old = [
+        {"fingerprint": str(number), "passed": "2026-01-01T00:00:00+00:00"}
+        for number in range(25)
+    ]
+    record(repository).write_text(json.dumps(old), encoding="utf-8")
+    check.passes()
+    passes = passes_on_record(repository)
+    assert passes[:-1] == old[-19:]
+    assert len(passes[-1]["fingerprint"]) == 64
+
+
+def assert_runs_without_a_fingerprint(check: Check) -> None:
+    status, out, err = check.run(OPTION)
+    assert status == 0
+    assert out.endswith("All checks passed.\n")
+    assert err == (
+        "The result is not remembered: the checked files have no fingerprint "
+        "(Git has to list them, and each has to be readable).\n"
+    )
+
+
+def test_without_git(
+    check: Check, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    check.passes()
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert_runs_without_a_fingerprint(check)
+
+
+def test_outside_of_a_repository(check: Check, tmp_path: Path) -> None:
+    check.use(tmp_path / "no-repository")
+    (tmp_path / "no-repository/scripts").mkdir(parents=True)
+    assert_runs_without_a_fingerprint(check)
+
+
+def make_unreadable_file(root: Path) -> Path:
+    write(root, "boojum", "x\n")
+    return root / "boojum"
+
+
+def make_unreadable_folder(root: Path) -> Path:
+    write(root, "boojum/a", "x\n")
+    return root / "boojum"
+
+
+@not_as_root
+@pytest.mark.parametrize("make", [make_unreadable_file, make_unreadable_folder])
+def test_something_unreadable(
+    check: Check, repository: Path, make: Callable[[Path], Path]
+) -> None:
+    check.passes()
+    path = make(repository)
+    path.chmod(0)
+    try:
+        # The message says nothing of the file.
+        assert_runs_without_a_fingerprint(check)
+    finally:
+        path.chmod(0o755)
+
+
+def test_a_repository_inside(check: Check, repository: Path) -> None:
+    """Git lists it as one name, so its files would not count."""
+    inner = repository / "inner"
+    inner.mkdir()
+    git(inner, "init", "--quiet")
+    write(inner, "test_a.py", "")
+    assert_runs_without_a_fingerprint(check)
+
+
+def test_the_variables_of_a_hook(
+    check: Check,
+    repository: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    git(other, "init", "--quiet")
+    check.passes()
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_COMMON_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(other / ".git/index"))
+    assert check.skips()
+    write(repository, "src/a.py", "a = 2\n")
+    assert not check.skips()
+    assert len(passes_on_record(repository)) == 2
+    assert not record(other).exists()
