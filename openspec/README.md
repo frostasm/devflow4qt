@@ -20,7 +20,7 @@ The number shows the order of the work. OpenSpec does not count: take the next o
 task that changes no requirement, such as a commit hook, is a change too, with `skip_specs: true` in its `.openspec.yaml`. A small
 correction needs none.
 
-There are no requirements yet. The first change is `0001-add-cli`, with what is the same for all commands.
+`specs/cli/` holds what is the same for all commands. Each command has a folder with its name, such as `specs/build/`.
 
 ## Where to write what
 

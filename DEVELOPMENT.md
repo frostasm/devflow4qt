@@ -4,6 +4,8 @@
 
 Linux x86_64, git and uv 0.11.16 or newer are required. uv installs Python 3.12 when missing.
 Every other development tool, including prek 0.5.7, comes from the pinned dev dependency group.
+Some tests compile C++ with GCC. Most need no Qt, because they use small stand-ins for one; see
+[Tests and coverage](#tests-and-coverage) for those that need it.
 
 ## Toolset
 
@@ -45,8 +47,14 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 ## Project structure
 
 - `src/devflow4qt/`: the typed package, its `__version__` and `py.typed`.
-- `src/devflow4qt/cli.py` and `__main__.py`: argparse command `devflow4qt`.
-- `tests/`: tests of the version, the CLI and the commit hooks.
+- `src/devflow4qt/cli.py` and `__main__.py`: argparse command `devflow4qt`. `build.py` is the command
+  `build`; the other modules serve all commands, and the first line of each says what for.
+- `src/devflow4qt/data/`: the versions of CMake and Ninja, and the files that CMake runs.
+- `tests/`: `test_build*.py` start the command and look at what it prints and leaves; the others test one
+  module, a script or the commit hooks. Helpers for more than one file are in `support.py` and `processes.py`.
+- `tests/data/qt.pict` and `qt.tsv`: combinations of build folder, named Qt and project, chosen by
+  [PICT](https://github.com/microsoft/pict). The first file says how to make the second one anew; the expected
+  results in it are written by hand.
 - `scripts/check.py`: the full check, also run by the executable wrapper `scripts/check`;
   `scripts/check_commit.py`: the checks of the commit hooks for texts, messages and secrets;
   `scripts/private_text.py`: the check of the commit hooks for text from private lists;

@@ -38,12 +38,30 @@ for that. A Qt on the computer that fits is used as it is. Otherwise
 
 ## Status
 
-In preparation. Nothing is released yet, and the command `devflow4qt` only prints its help and its
-version so far. To try it from a checkout:
+In preparation: nothing is released yet. `build` works on Linux, the other commands are still to come.
+
+## Build a project
+
+To try the current state, start it through [uv](https://docs.astral.sh/uv/) in the folder of a Qt project:
 
 ```sh
-uv run --locked devflow4qt --help
+uvx --from git+https://github.com/frostasm/devflow4qt devflow4qt build
 ```
+
+`uv tool install git+https://github.com/frostasm/devflow4qt` makes it the command `devflow4qt` of your user. Then:
+
+| Command | What it does |
+|---|---|
+| `devflow4qt build` | a Debug build in `build/dev`; of a preset, when the project has one with the name `dev` |
+| `devflow4qt build --preset asan` | a build whose programs report memory errors, leaks and undefined behavior while they run |
+| `devflow4qt build --qt-path ~/Qt/6.8.3/gcc_64` | a new build folder with this Qt |
+| `devflow4qt build --dry-run` | prints the commands, and changes nothing |
+
+- It installs CMake and Ninja for itself, not into the system. The project needs a compiler and a Qt.
+- It prints every command that it starts, so you can go on with plain CMake in the same folder.
+- A build folder keeps its Qt. When CMake would take another one, the build stops and says how to go on.
+
+`devflow4qt build --help` has every option, with examples.
 
 ## Start it in a project
 
