@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, override
 
+from devflow4qt.cmake import HOME_VARIABLE
 from devflow4qt.output import Status, ToolError, shown, unreadable
 
 _PACKAGE: Final = "Qt6"
@@ -63,7 +64,8 @@ class Qt:
     @override
     def __str__(self) -> str:
         """Return the Qt as a message names it."""
-        return f"Qt {self.version} in {shown(self.folder)}"
+        words = ("Qt", self.version, "in", shown(self.folder))
+        return " ".join(filter(None, words))
 
     @property
     def _identity(self) -> tuple[Path, str]:
@@ -270,14 +272,25 @@ def qts_of_cache(cache: Mapping[str, str]) -> list[Qt]:
     Returns:
         The Qts of `Qt6_DIR` and `QT_DIR` first, then those of the modules.
     """
-    qts = [
-        qt_at(Path(value)) for name in FOLDER_VARIABLES if (value := cache.get(name))
-    ]
+    qts = [qt_of_cache(cache, name) for name in FOLDER_VARIABLES]
     for name, value in cache.items():
         package = name.removesuffix("_DIR")
-        if package != name and is_module(Path(value) / f"{package}{_CONFIG}"):
-            qts.append(qt_at(Path(value).parent / _PACKAGE))
+        if package != name:
+            folder = _path_of_cache(cache, value)
+            if is_module(folder / f"{package}{_CONFIG}"):
+                qts.append(qt_at(folder.parent / _PACKAGE))
     return _different(qts)
+
+
+def qt_of_cache(cache: Mapping[str, str], name: str) -> Qt | None:
+    """Return the Qt that `Qt6_DIR` or `QT_DIR` of a cache names, also one that is gone.
+
+    Args:
+        cache: The values of the cache.
+        name: The variable.
+    """
+    value = cache.get(name)
+    return qt_at(_path_of_cache(cache, value)) if value else None
 
 
 def is_module(config: Path) -> bool:
@@ -303,6 +316,11 @@ def _path_in(base: Path, value: str) -> Path:
     """Return the folder that a variable names; CMake replaces `~` in it too."""
     # Unlike `Path.expanduser()`, this does not raise for a user who is not there.
     return base / os.path.expanduser(value)  # noqa: PTH111
+
+
+def _path_of_cache(cache: Mapping[str, str], value: str) -> Path:
+    """Return the folder that a cache names; CMake leaves a relative one as it is."""
+    return _path_in(Path(cache.get(HOME_VARIABLE, "")), value)
 
 
 def _has_config(cmake_folder: Path) -> bool:

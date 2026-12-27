@@ -12,6 +12,7 @@ from typing import Final, NamedTuple
 
 import pytest
 
+from devflow4qt.cmake import read_cache
 from devflow4qt.programs import Program
 
 # For a test that takes a permission away: root has it all the same.
@@ -33,6 +34,8 @@ BUILT: Final = "devflow4qt: built build/dev (Debug) without Qt 6"
 
 # The folder of a version in ~/Qt for this computer.
 KIT: Final = "gcc_arm64" if platform.machine() in ("aarch64", "arm64") else "gcc_64"
+# The variable with the folders where CMake looks for packages.
+PREFIXES: Final = "CMAKE_PREFIX_PATH"
 
 # CMake code in front of find_package() that hides the Qt of this computer.
 ISOLATED: Final = """\
@@ -80,6 +83,11 @@ foreach(module ${Qt6_FIND_COMPONENTS})
     endif()
 endforeach()
 """
+# What a module with tools has: like the real one it looks for them in the folder of its
+# Qt only after all the places that CMake knows.
+_TOOLS_SEARCH: Final = """\
+find_package(@PACKAGE@Tools @VERSION@ REQUIRED PATHS "${CMAKE_CURRENT_LIST_DIR}/..")
+"""
 # A printed command that starts CMake, with or without changed variables.
 _CMAKE_LINE: Final = re.compile(r"(?:env .* )?\S+/cmake .*")
 
@@ -95,6 +103,16 @@ class Result(NamedTuple):
     def last(self) -> str:
         """The last line on standard error."""
         return self.err.splitlines()[-1]
+
+
+def end(result: Result) -> tuple[int, str]:
+    """Return the status and the last line of a run."""
+    return result.status, result.last
+
+
+def built(qt: Path, version: str = "6.8.3") -> tuple[int, str]:
+    """Return the end of a run that has built `dev` with this Qt."""
+    return 0, f"devflow4qt: built build/dev (Debug) with Qt {version} in {qt}"
 
 
 def cmake_lines(text: str) -> list[str]:
@@ -184,6 +202,27 @@ def contents(folder: Path) -> dict[str, bytes]:
     }
 
 
+def packages(project: Path) -> set[Path]:
+    """Return the folders with the packages from which CMake has taken a Qt 6."""
+    return {
+        Path(value).parent
+        for name, value in read_cache(project / "build/dev").items()
+        if re.fullmatch(r"QT_DIR|Qt6\w*_DIR", name)
+    }
+
+
+def snapshot(root: Path) -> dict[str, tuple[int, bytes]]:
+    """Return a folder and all below it, each with its time of change and its content."""
+    found = {}
+    for path in (root, *root.rglob("*")):
+        if path.is_symlink():
+            content = os.fsencode(path.readlink())
+        else:
+            content = path.read_bytes() if path.is_file() else b""
+        found[str(path.relative_to(root))] = (path.lstat().st_mtime_ns, content)
+    return found
+
+
 def write_project(
     folder: Path,
     body: str = "",
@@ -241,7 +280,8 @@ def fake_qt(
     Args:
         folder: The folder of the Qt, as a user names it.
         version: The version of the Qt and of its modules.
-        modules: The names of its modules, without `Qt6`.
+        modules: The names of its modules, without `Qt6`. Beside `Core`, `CoreTools` is
+            the package with its tools, which it needs.
         libraries: The folder in it that holds `cmake/`.
 
     Returns:
@@ -249,8 +289,10 @@ def fake_qt(
     """
     for module in ("", *modules):
         package = f"Qt6{module}"
+        config = _TOOLS_SEARCH if f"{module}Tools" in modules else ""
+        config = config.replace("@PACKAGE@", package).replace("@VERSION@", version)
         files = {
-            "Config.cmake": "" if module else _QT_CONFIG,
+            "Config.cmake": config if module else _QT_CONFIG,
             "ConfigVersion.cmake": _VERSION_FILE.replace("@PACKAGE@", package),
             "ConfigVersionImpl.cmake": _VERSION_IMPL.replace("@VERSION@", version),
         }

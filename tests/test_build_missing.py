@@ -19,9 +19,11 @@ from tests.support import (
     BUILT,
     ISOLATED,
     KIT,
+    PREFIXES,
     STEP,
     Result,
     cmake_lines,
+    end,
     fake_qt,
     notices,
     plain_cmake,
@@ -32,7 +34,6 @@ from tests.support import (
 
 type Tool = Callable[..., Result]
 
-PREFIXES: Final = "CMAKE_PREFIX_PATH"
 CORE: Final = f"{ISOLATED}find_package(Qt6 REQUIRED COMPONENTS Core)\n{STEP}"
 GUI: Final = f"{ISOLATED}find_package(Qt6 REQUIRED COMPONENTS Core Gui)\n{STEP}"
 EITHER: Final = f"""{ISOLATED}\
@@ -78,10 +79,6 @@ def not_accepted(qt: Path, by: str, wanted: str = "Qt 6") -> str:
         f"devflow4qt: the project did not accept Qt 6.8.3 in {qt} (named by {by}): "
         f"CMake has found no {wanted} for build/dev"
     )
-
-
-def end(result: Result) -> tuple[int, str]:
-    return result.status, result.last
 
 
 def offered(result: Result) -> list[str]:

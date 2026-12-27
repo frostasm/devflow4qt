@@ -101,7 +101,7 @@ failed run of plain CMake can hold variables that the tool does not know, so it 
 **The record** `devflow4qt-info.txt` has one `name: value` in each line and is replaced as a whole. Unknown lines are ignored, a missing one means "unknown".
 
 - Always: the project, and `state: tried` or `accepted`.
-- `accepted`: the folder of the Qt, resolved, with its version, or `none`, which binds nothing; and the path of `--qt-path`, absolute, with its links as they were written, when the Qt was named so.
+- `accepted`: the folder of the Qt, resolved, with its version, or `none`, which binds nothing until plain CMake has given the folder a Qt that is there; and the path of `--qt-path`, absolute, with its links as they were written, when the Qt was named so.
 - `tried`: `--qt-path` and the `-D` of the failed runs, the later one for the same name, and the time of change of the `CMakeCache.txt` that the tool has left. When it differs, somebody else has configured since.
   In a folder where plain CMake has failed the time is written only after a refusal (6). Otherwise the variables of plain CMake would get lost with the next `--fresh`; after a refusal they do, and the message says so, because the refused Qt must not count as one of plain CMake.
 
@@ -118,12 +118,13 @@ The message for a folder in use says that a build that was stopped can need up t
 ### 4. How a Qt is handed over
 
 `Qt6_ROOT` and `QT_ROOT` in the environment of `cmake`, for configuring only. They win over `CMAKE_PREFIX_PATH` everywhere, count for `find_package(QT NAMES Qt6 Qt5)`, leave the other libraries alone and give no warning about unused variables (tried).
-Rejected: `-DQt6_DIR`, which `QT NAMES` ignores, and `-DCMAKE_PREFIX_PATH`, which replaces that of a preset. The path is absolute but as the user has written it: a link stays a link, so that a link to another Qt is noticed later. For a direct name of `-D` or of a preset it is the folder of `Qt6Config.cmake`, which CMake finds in every layout (tried).
+Rejected: `-DQt6_DIR`, which `QT NAMES` ignores, and `-DCMAKE_PREFIX_PATH`, which replaces that of a preset. The path is absolute but as the user has written it: a link stays a link, so that a link to another Qt is noticed later.
+For every direct name it is the folder of the Qt, as `--qt-path` names it, and that of `Qt6Config.cmake` only when the folder has several Qts. The tools, such as `moc`, are packages of their own, which CMake looks for below `Qt6_ROOT` first and then in `CMAKE_PREFIX_PATH`: with the folder of `Qt6Config.cmake` it took them from another Qt, and the compiler failed (tried).
 
 It is handed over
 
 - for a new folder whenever there is a direct name (5), no matter who gives it. Also a preset with `Qt6_DIR` needs it, because of `QT NAMES`;
-- for a folder that has a Qt when `--qt-path` has named it once, or when its cache is gone.
+- for a folder that has a Qt always. The cache leads CMake only to what was found before: when a project later asks for another module, CMake took `moc` and all other tools from the Qt of the caller, and nobody noticed (tried with 6.8.3 and 6.10.1).
 
 In a folder that is not configured with `--fresh`, `-U` removes `Qt6_DIR`, `QT_DIR` and the compilers when the cache calls them `NOTFOUND` and this run gives them no value, with `-D` or by the preset, and nothing else. CMake searches for them in each run anyway, but writes into its log only what differs from the cache: without `-U` the second run of the same failure would end with 1 (tried), also in a folder that was built before the project needed a Qt.
 
@@ -146,7 +147,7 @@ it can be meant for another computer.
 Direct names have to agree, or the status is 2. The result is the list of the expected Qts; it is empty when nothing names one. A folder that has a Qt always expects this one: when the list has only others, or `Qt6_DIR` or `QT_DIR` of the cache lies in another Qt 6, the status is 2.
 
 A Qt is the folder of its `Qt6Config.cmake`, resolved, and the version in `Qt6ConfigVersionImpl.cmake` or `Qt6ConfigVersion.cmake`. Below a given folder it is looked for in `cmake/Qt6`, `Qt6`, `lib/cmake/Qt6`, `lib64/cmake/Qt6` and `lib/*/cmake/Qt6`. Two are the same when the folder and the first two
-numbers of the version are. When the cache names a folder that has no `Qt6Config.cmake` any more, this is still the Qt of the folder, without a version, and no other one is the same.
+numbers of the version are. When the cache names a folder that has no `Qt6Config.cmake` any more, this is still the Qt of the folder, without a version, and no other one is the same. A relative path in the cache counts from the project, because CMake leaves it as it was given (tried).
 
 ### 6. Which Qt was taken
 
@@ -166,7 +167,7 @@ The Qt is refused with status 1 when
 
 A folder that has a Qt and takes none, because the project was told to do without, is built without Qt 6 and keeps the Qt in its record.
 
-After a refusal, and also when a run is stopped while CMake configures:
+After a refusal, after a required search that finds no Qt (8), and also when a run is stopped while CMake configures:
 
 - **A new folder** stays new: the record says `tried` and has the time of the cache.
 - **A folder that has a Qt** gets its `CMakeCache.txt` back, which the tool has kept in memory before configuring; when it had none, the new one is removed. The record stays. The same command then ends in the same way again, and when the reason is gone, such as after a change of the branch, the folder works
@@ -179,7 +180,7 @@ After a failure this comes before the question why, because the message of CMake
 | Case | Configuring |
 |---|---|
 | build of the tool, new | `cmake -B build/dev -G Ninja -DCMAKE_MAKE_PROGRAM=… -DCMAKE_BUILD_TYPE=Debug -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON` |
-| build of the tool, not new | `cmake -B build/dev` |
+| build of the tool, not new | `cmake -B build/dev`, with the variables of 4 when it has a Qt |
 | preset, new | `env CMAKE_GENERATOR=Ninja CMAKE_PROGRAM_PATH=…:"$CMAKE_PROGRAM_PATH" cmake --preset mine -B FOLDER -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON` |
 | preset, not new | the same without `-D` |
 

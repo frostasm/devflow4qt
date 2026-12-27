@@ -25,6 +25,7 @@ from devflow4qt.folder import (
     find_content,
     find_owner,
     is_disposable,
+    kept_cache,
     locked,
     read_record,
     write_record,
@@ -369,6 +370,124 @@ def test_a_record_has_the_rights_of_an_ordinary_new_file(tmp_path: Path) -> None
     finally:
         os.umask(before)
     assert stat.S_IMODE((tmp_path / RECORD).stat().st_mode) == 0o640
+
+
+# A cache that is put back.
+
+
+def stop_after(change: Callable[[], object], folder: Path) -> None:
+    """Change something while the cache of a folder is kept, and stop as by a signal."""
+    with kept_cache(folder):
+        change()
+        raise Stopped(signal.SIGTERM)
+
+
+def test_a_cache_that_is_put_back_is_newer(tmp_path: Path) -> None:
+    cache = tmp_path / CACHE
+    cache.write_bytes(b"old\xff")
+    os.utime(cache, ns=(0, 0))
+    times = []
+
+    def change() -> None:
+        cache.write_bytes(b"new")
+        times.append(cache.stat().st_mtime_ns)
+
+    with pytest.raises(Stopped):
+        stop_after(change, tmp_path)
+    assert cache.read_bytes() == b"old\xff"
+    assert cache.stat().st_mtime_ns >= times[0]
+    assert names(tmp_path) == [CACHE]
+
+
+@not_as_root
+def test_a_cache_that_was_not_changed_is_not_written(tmp_path: Path) -> None:
+    """So the reason for the end is told, and not that the cache cannot be written."""
+    a_file(CACHE)(tmp_path)
+    before = (tmp_path / CACHE).stat()
+    with without_permission(tmp_path, 0o500), pytest.raises(Stopped):
+        stop_after(lambda: None, tmp_path)
+    assert (tmp_path / CACHE).stat() == before
+
+
+@pytest.mark.parametrize("before", [b"old", None])
+def test_a_new_cache_stays_when_all_goes_well(
+    before: bytes | None, tmp_path: Path
+) -> None:
+    cache = tmp_path / CACHE
+    if before is not None:
+        cache.write_bytes(before)
+    with kept_cache(tmp_path):
+        cache.write_bytes(b"new")
+    assert cache.read_bytes() == b"new"
+
+
+@pytest.mark.parametrize("new", [False, True])
+def test_a_folder_that_had_no_cache_has_none_again(new: bool, tmp_path: Path) -> None:
+    change = a_file(CACHE) if new else a_folder("CMakeFiles")
+    with pytest.raises(Stopped):
+        stop_after(lambda: change(tmp_path), tmp_path)
+    assert not (tmp_path / CACHE).exists()
+
+
+@not_as_root
+@pytest.mark.parametrize(
+    ("before", "message"),
+    [
+        (
+            b"old",
+            "cannot write {}: Permission denied; "
+            "allow writing into its folder and keep space free on its disk",
+        ),
+        (
+            None,
+            "cannot remove {}: Permission denied; allow writing into its folder",
+        ),
+    ],
+)
+def test_a_cache_that_cannot_be_put_back(
+    before: bytes | None, message: str, tmp_path: Path
+) -> None:
+    cache = tmp_path / CACHE
+    if before is not None:
+        cache.write_bytes(before)
+
+    def change() -> None:
+        cache.write_bytes(b"new")
+        tmp_path.chmod(0o500)
+
+    try:
+        end = failure(lambda: stop_after(change, tmp_path))
+    finally:
+        tmp_path.chmod(0o700)
+    assert end == (Status.FAILED, message.format(cache))
+    assert cache.read_bytes() == b"new"
+
+
+def test_the_new_cache_stays_whole_when_the_disk_is_full(tmp_path: Path) -> None:
+    cache = tmp_path / CACHE
+    cache.write_bytes(b"old, longer than the limit")
+
+    def change() -> None:
+        cache.write_bytes(b"new")
+
+    with no_room_beyond(10):
+        status, message = failure(lambda: stop_after(change, tmp_path))
+    assert status == Status.FAILED
+    assert message.startswith(f"cannot write {cache}: File too large; ")
+    assert cache.read_bytes() == b"new"
+    assert names(tmp_path) == [CACHE]
+
+
+@not_as_root
+def test_a_cache_that_cannot_be_read(tmp_path: Path) -> None:
+    cache = tmp_path / CACHE
+    cache.write_bytes(b"old")
+    with without_permission(cache, 0o000):
+        end = failure(lambda: stop_after(lambda: pytest.fail("started"), tmp_path))
+    assert end == (
+        Status.WRONG,
+        f"cannot read {cache}: Permission denied; allow reading it",
+    )
 
 
 # Whom does it belong to?

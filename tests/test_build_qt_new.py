@@ -4,7 +4,7 @@
 """
 
 import platform
-import re
+import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -22,12 +22,16 @@ from tests.support import (
     ISOLATED,
     KIT,
     NEW,
+    PREFIXES,
     STEP,
     Result,
+    built,
     cmake_lines,
     configure_line,
+    end,
     fake_qt,
     notices,
+    packages,
     paste,
     plain_cmake,
     run_as_user,
@@ -47,7 +51,6 @@ NEWER: Final = f"{ISOLATED}find_package(Qt6 6.9 REQUIRED COMPONENTS Core)\n{STEP
 NEWER_IF_THERE: Final = f"{ISOLATED}find_package(Qt6 6.9 QUIET)\n{STEP}"
 IF_THERE: Final = f"{ISOLATED}find_package(Qt6 QUIET COMPONENTS Core)\n{STEP}"
 
-PREFIXES: Final = "CMAKE_PREFIX_PATH"
 OR_NONE: Final = "name one that it accepts, or none"
 CONFIGURING_FAILED: Final = (
     "devflow4qt: configuring build/dev with CMake failed; "
@@ -63,43 +66,26 @@ def old_policy(command: str) -> str:
     )
 
 
-def built(qt: Path, version: str = "6.8.3") -> tuple[int, str]:
-    return 0, f"devflow4qt: built build/dev (Debug) with Qt {version} in {qt}"
-
-
-def end(result: Result) -> tuple[int, str]:
-    return result.status, result.last
-
-
 def write_old_project(folder: Path, body: str) -> Path:
     """Write a project for which CMake ignores `Qt6_ROOT` and `QT_ROOT`."""
     head = "cmake_minimum_required(VERSION 3.10)\nproject(demo LANGUAGES NONE)\n"
     return write_project(folder, files={"CMakeLists.txt": head + body})
 
 
-def packages(project: Path) -> set[Path]:
-    """Return the folders with the packages from which CMake has taken a Qt 6."""
-    return {
-        Path(value).parent
-        for name, value in read_cache(project / "build/dev").items()
-        if re.fullmatch(r"QT_DIR|Qt6\w*_DIR", name)
-    }
-
-
 @pytest.fixture
 def system(tmp_path: Path) -> Path:
     """The Qt of the system; it has to be named in `CMAKE_PREFIX_PATH`."""
-    return fake_qt(tmp_path / "system", "6.4.2", ("Core", "Gui"))
+    return fake_qt(tmp_path / "system", "6.4.2", ("Core", "CoreTools", "Gui"))
 
 
 @pytest.fixture
 def old(tmp_path: Path) -> Path:
-    return fake_qt(tmp_path / "qt/6.8.3", "6.8.3", ("Core", "Gui"))
+    return fake_qt(tmp_path / "qt/6.8.3", "6.8.3", ("Core", "CoreTools", "Gui"))
 
 
 @pytest.fixture
 def new(tmp_path: Path) -> Path:
-    return fake_qt(tmp_path / "qt/6.10.1", "6.10.1", ("Core", "Gui"))
+    return fake_qt(tmp_path / "qt/6.10.1", "6.10.1", ("Core", "CoreTools", "Gui"))
 
 
 # A Qt that --qt-path names.
@@ -218,6 +204,30 @@ def test_a_relative_path_from_below_the_project(
     assert record.qt_path == path
 
 
+def test_the_folder_of_the_packages_as_a_path(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    """The tools of the Qt are found all the same, and not those of the caller."""
+    project = write_project(tmp_path / "demo", CORE)
+    path = old / "lib/cmake/Qt6"
+    result = tool(
+        "build", "--qt-path", str(path), cwd=project, env={PREFIXES: str(new)}
+    )
+    assert end(result) == built(old)
+    assert packages(project) == {old / "lib/cmake"}
+    record = read_record(project / "build/dev")
+    assert record
+    assert record.qt_path == str(path)
+
+
+def test_two_qts_in_one_folder(tool: Tool, old: Path, tmp_path: Path) -> None:
+    """The name that leads to only one of them counts for both searches."""
+    fake_qt(old, "6.10.1", libraries="lib64")
+    project = write_project(tmp_path / "demo", EITHER)
+    result = tool("build", f"-DQt6_DIR={old}/lib64/cmake/Qt6", cwd=project)
+    assert end(result) == built(old, "6.10.1")
+
+
 def test_a_path_with_special_characters(
     tool: Tool, programs_home: Path, tmp_path: Path
 ) -> None:
@@ -315,8 +325,7 @@ def test_a_direct_name(
     assert result.status == 0
     assert result.last.endswith(f" with Qt 6.8.3 in {old}")
     assert packages(project) == {old / "lib/cmake"}
-    root = old / "lib/cmake/Qt6"
-    assert f" Qt6_ROOT={root} QT_ROOT={root} " in cmake_lines(result.err)[0]
+    assert f" Qt6_ROOT={old} QT_ROOT={old} " in cmake_lines(result.err)[0]
     assert "Qt6_ROOT" not in cmake_lines(result.err)[1] or "environment" in who
     record = read_record(project / "build/dev")
     assert record
@@ -340,17 +349,19 @@ def test_a_preset_with_a_direct_name(
     env = {PREFIXES: str(new)}
     result = tool("build", "--verbose", cwd=project, env=env)
     assert end(result) == built(old)
-    root = old / "lib/cmake/Qt6"
-    assert cmake_lines(result.err)[0] == (
+    line = (
         "env CMAKE_GENERATOR=Ninja "
         f"CMAKE_PROGRAM_PATH={programs['ninja'].path.parent} "
-        f"Qt6_ROOT={root} QT_ROOT={root} {programs['cmake'].path} --preset dev "
-        "-B build/dev -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"
+        f"Qt6_ROOT={old} QT_ROOT={old} {programs['cmake'].path} --preset dev "
+        "-B build/dev"
+    )
+    assert cmake_lines(result.err)[0] == (
+        f"{line} -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"
     )
     # The folder has its Qt now.
-    result = tool("build", cwd=project, env=env)
+    result = tool("build", "--verbose", cwd=project, env=env)
     assert end(result) == built(old)
-    assert "Qt6_ROOT" not in result.err
+    assert cmake_lines(result.err)[0] == line
 
 
 @pytest.mark.parametrize(
@@ -670,8 +681,8 @@ def test_a_module_of_another_qt(
 
 
 def test_tools_of_the_host(tool: Tool, old: Path, new: Path, tmp_path: Path) -> None:
-    fake_qt(new, "6.10.1", ("CoreTools",))
-    search = f'find_package(Qt6CoreTools REQUIRED PATHS "{new}" NO_DEFAULT_PATH)\n'
+    fake_qt(new, "6.10.1", ("GuiTools",))
+    search = f'find_package(Qt6GuiTools REQUIRED PATHS "{new}" NO_DEFAULT_PATH)\n'
     project = write_project(tmp_path / "demo", CORE + search)
     assert end(tool("build", "--qt-path", str(old), cwd=project)) == built(old)
 
@@ -691,6 +702,10 @@ def test_an_old_policy(
     new: Path,
     tmp_path: Path,
 ) -> None:
+    # Without their tools: in such a project `Qt6_DIR` does not lead CMake to them.
+    for qt in (old, new):
+        shutil.rmtree(qt)
+        fake_qt(qt, qt.name)
     project = write_old_project(tmp_path / "demo", body)
     env = {PREFIXES: str(new)}
     result = tool("build", "--qt-path", str(old), "-DDEMO=ON", cwd=project, env=env)
@@ -976,8 +991,7 @@ def test_the_record_keeps_the_path(tool: Tool, old: Path, tmp_path: Path) -> Non
     ):
         result = tool("build", *options, cwd=project)
         assert result.status == 0
-        handed_over = f"env Qt6_ROOT={path} QT_ROOT={path} " in result.err
-        assert handed_over == ("--qt-path" in options)
+        assert f"env Qt6_ROOT={path} QT_ROOT={path} " in result.err
         record = read_record(project / "build/dev")
         assert record
         assert record.qt_path == str(path)

@@ -10,6 +10,7 @@ from typing import Any, Final
 from devflow4qt.output import Status, ToolError, shown, unreadable
 
 CACHE: Final = "CMakeCache.txt"
+HOME_VARIABLE: Final = "CMAKE_HOME_DIRECTORY"  # the folder of the project of a cache
 # KEY:TYPE=VALUE; a key with a colon, or one that begins like a comment, is quoted.
 _CACHE_ENTRY: Final = re.compile(
     r'(?:"(?P<quoted>[^"]*)"|(?P<key>[^=:]*)):[^=]*=(?P<value>.*)'

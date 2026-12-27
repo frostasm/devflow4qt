@@ -21,6 +21,7 @@ from devflow4qt.qt import (
     qt_below,
     qts_of_cache,
     qts_of_files,
+    real_path,
 )
 from tests.support import (
     ISOLATED,
@@ -591,6 +592,24 @@ def test_qts_of_cache(tmp_path: Path) -> None:
         "Qt6Charts_DIR": "Qt6Charts_DIR-NOTFOUND",
     }
     assert qts_of_cache(cache) == [first, second]
+
+
+def test_a_relative_path_in_a_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CMake leaves it as it was given, and counts it from the project."""
+    first, second = two_qts(tmp_path)
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    module = config(second, "Qt6Widgets").parent
+    cache = {
+        "CMAKE_HOME_DIRECTORY": str(tmp_path / "project"),
+        "Qt6_DIR": f"../{first.cmake_folder.relative_to(tmp_path)}",
+        "Qt6Widgets_DIR": f"~/../{module.relative_to(tmp_path)}",
+    }
+    (tmp_path / "project").mkdir()
+    found = [Qt(real_path(qt.cmake_folder), qt.version) for qt in qts_of_cache(cache)]
+    assert found == [first, second]
 
 
 def test_a_cache_without_qt(tmp_path: Path) -> None:

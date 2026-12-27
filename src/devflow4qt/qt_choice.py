@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
-from devflow4qt.cmake import Model, is_not_found
+from devflow4qt.cmake import CACHE, Model, is_not_found
 from devflow4qt.missing import QtRequest, QtSearches
 from devflow4qt.output import Status, ToolError, shown
 from devflow4qt.presets import Preset
@@ -20,7 +20,9 @@ from devflow4qt.qt import (
     expected_qts,
     installed_qts,
     named_by,
+    qt_at,
     qt_below,
+    qt_of_cache,
     qts_in,
     qts_of_cache,
     qts_of_files,
@@ -35,7 +37,7 @@ OR_NONE: Final = "name one that it accepts, or none"
 
 
 class QtRefusedError(ToolError):
-    """CMake has not taken a Qt that was named, or has taken two."""
+    """CMake has taken another Qt than the right one, or two, or none."""
 
 
 @dataclass(frozen=True)
@@ -65,8 +67,7 @@ class Choice:
         """
         if not self.is_direct:
             return {}
-        folder = self.path or self.expected[0].qt.cmake_folder
-        return dict.fromkeys(ROOT_VARIABLES, (str(folder),))
+        return _handing_over(self.expected[0].qt)
 
 
 def choice_of_options(
@@ -142,6 +143,121 @@ def names_a_qt(name: str, value: str, project: Path, *, prefixes: bool) -> bool:
     return name in FOLDER_VARIABLES + ROOT_VARIABLES
 
 
+@dataclass(frozen=True)
+class KeptQt:
+    """The Qt of a build folder, which stays because files made with it are there.
+
+    Attributes:
+        qt: The Qt; it can be gone.
+        choice: What names a Qt in this run.
+        earlier: `--qt-path` of an earlier run; None without it. A link can lead to
+            another Qt since then.
+        place: The build folder as a message shows it.
+        build_with: Returns the way to a build with another Qt.
+    """
+
+    qt: Qt
+    choice: Choice
+    earlier: Path | None
+    place: str
+    build_with: Callable[[Qt], str]
+
+    @property
+    def _is_there(self) -> bool:
+        now = qt_at(self.qt.cmake_folder)
+        return now is not None and now.is_same(self.qt)
+
+    @property
+    def variables(self) -> dict[str, Value]:
+        """The variables of the environment with which CMake finds this Qt again.
+
+        The cache leads CMake to it only for what was searched for before, and only when
+        this has succeeded. All other searches would follow the variables of the caller.
+        A link in `--qt-path` stays one, as in the cache.
+        """
+        path = self.choice.path or self.earlier
+        named = qt_below(path) if path else None
+        return _handing_over(named if named and named.is_same(self.qt) else self.qt)
+
+    def check_names(self, cache: Mapping[str, str]) -> None:
+        """Refuse another Qt before CMake is started.
+
+        Args:
+            cache: The values of the cache of the folder.
+
+        Raises:
+            ToolError: The cache, this run, or else the earlier one names only another Qt.
+        """
+        to_keep = ""
+        others = [
+            Named(qt, f"its {CACHE}", direct=True)
+            for name in FOLDER_VARIABLES
+            if (qt := qt_of_cache(cache, name))
+            and qt.version
+            and not qt.is_same(self.qt)
+        ]
+        named = self.choice.expected
+        if not others and named:
+            if any(name.qt.is_same(self.qt) for name in named):
+                return
+            others, to_keep = list(named), _without_names(named)
+        elif (
+            not others
+            and self.earlier
+            and (qt := qt_below(self.earlier))
+            and not qt.is_same(self.qt)
+        ):
+            others = [Named(qt, "--qt-path of an earlier run", direct=True)]
+            to_keep = f"name {shown(self.qt.folder)} with --qt-path"
+        if not others:
+            return
+        names = ", ".join(
+            dict.fromkeys(f"{name.by} names {name.qt}" for name in others)
+        )
+        ways = [self.build_with((named or others)[0].qt)]
+        has = f"{self.place} has {self.qt}"
+        if not self._is_there:
+            has += ", which is gone"
+        elif to_keep:
+            ways.insert(0, f"{to_keep} to keep the Qt of the folder")
+        raise ToolError(f"{has}, but {names}; {', or '.join(ways)}", Status.WRONG)
+
+    def check_taken(
+        self, model: Model | None, cache: Mapping[str, str], lost: str
+    ) -> None:
+        """Refuse another Qt that CMake has taken.
+
+        Args:
+            model: What CMake has generated; None after a failure.
+            cache: The values of the cache after configuring.
+            lost: What of this run gets lost with a refusal; empty for nothing.
+
+        Raises:
+            QtRefusedError: CMake has taken another Qt, or none although one was named.
+        """
+        choice, taken = self.choice, _taken(model, cache)
+        others = [qt for qt in taken if not qt.is_same(self.qt)]
+        if not others:
+            is_configured = model is not None
+            problem = _problem(
+                choice, taken, self.place, is_left=False, configured=is_configured
+            )
+            if problem is None:
+                return
+            way = f"{_without_names(choice.expected)} to build without Qt 6"
+        else:
+            both = " and ".join(map(str, taken))
+            problem = f"CMake has taken {both} for {self.place}, "
+            if not self._is_there:
+                problem += f"whose {self.qt} is gone"
+                way = "put that Qt back"
+            else:
+                problem += f"which has {self.qt}"
+                way = f"let the project take Qt {self.qt.version} again"
+            way += f", or {self.build_with(others[0])}"
+        raise QtRefusedError("; ".join(filter(None, (problem, lost, way))))
+
+
 def check_taken(
     choice: Choice,
     model: Model | None,
@@ -149,11 +265,12 @@ def check_taken(
     *,
     place: str,
     left: Sequence[Qt] | None,
+    lost: str,
     again: Callable[[Mapping[str, str]], str],
     searches: QtSearches,
     offer: Callable[[QtRequest], str | None],
 ) -> None:
-    """Refuse the Qt that CMake has taken for a new folder when it is not a named one.
+    """Refuse the Qt that CMake has taken for a folder without one when it was not named.
 
     Args:
         choice: What names a Qt.
@@ -162,6 +279,7 @@ def check_taken(
         place: The build folder as a message shows it.
         left: The Qts that a failed run of plain CMake has left in the cache, which CMake
             keeps; None when there was no such run.
+        lost: What of this run gets lost with a refusal; empty for nothing.
         again: Returns the command of this run with variables in the place of `--qt-path`.
         searches: The searches of CMake for Qt 6.
         offer: Prints the commands for the Qts of `~/Qt` that a search accepts.
@@ -169,11 +287,7 @@ def check_taken(
     Raises:
         QtRefusedError: CMake has not taken a Qt that was named, or has taken two.
     """
-    if model:
-        taken = qts_of_files(model.files)
-    else:
-        # One that is not there, as in a preset for another computer, was not taken.
-        taken = [qt for qt in qts_of_cache(cache) if qt.version]
+    taken = _taken(model, cache)
     is_left = any(qt.is_same(old) for qt in taken for old in left or ())
     problem = _problem(choice, taken, place, is_left=is_left, configured=bool(model))
     failed = searches.failed
@@ -203,7 +317,15 @@ def check_taken(
             helps = f"run the command again, which {anew}"
         else:
             helps += f"; the next run {anew}"
-    raise QtRefusedError(f"{problem}; {helps}")
+    raise QtRefusedError("; ".join(filter(None, (problem, lost, helps))))
+
+
+def _taken(model: Model | None, cache: Mapping[str, str]) -> list[Qt]:
+    """Return the Qts that CMake has taken, by the best proof that there is."""
+    if model:
+        return qts_of_files(model.files)
+    # One that is not there, as in a preset for another computer, was not taken.
+    return [qt for qt in qts_of_cache(cache) if qt.version]
 
 
 def _problem(
@@ -232,6 +354,28 @@ def not_accepted(choice: Choice, reason: str) -> str:
     """Return what is wrong when the project has not taken the named Qt."""
     named = ", ".join(f"{name.qt} (named by {name.by})" for name in choice.expected)
     return f"the project did not accept {named}: {reason}"
+
+
+def _without_names(named: Sequence[Named]) -> str:
+    """Return what a user does to a command so that it names no Qt any more."""
+    names = dict.fromkeys(name.by for name in named)
+    options = [name for name in names if name.startswith("-")]
+    presets = [f"take it out of {name}" for name in names if not name.startswith("-")]
+    leave_out = [f"leave out {' and '.join(options)}"] if options else []
+    return " and ".join(leave_out + presets)
+
+
+def _handing_over(qt: Qt) -> dict[str, Value]:
+    """Return the variables of the environment with which CMake finds a Qt.
+
+    They have the folder below which its tools are too, packages of their own. CMake would
+    not find these from the folder of `Qt6Config.cmake`, and then take those of another Qt
+    to which the variables of the caller lead. When that folder has several Qts, only the
+    other one names this one.
+    """
+    found = qt_below(qt.folder)
+    folder = qt.folder if found and found.is_same(qt) else qt.cmake_folder
+    return dict.fromkeys(ROOT_VARIABLES, (str(folder),))
 
 
 def _variables_of_cmake(choice: Choice, cache: Mapping[str, str]) -> dict[str, str]:

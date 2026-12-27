@@ -91,18 +91,18 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 14. The Qt of an existing folder
 
-- [ ] 14.1 The comparison before and after configuring, the cache that is put back
-- [ ] 14.2 The combinations that PICT chooses
-- [ ] 14.3 Scenario: Another Qt
-- [ ] 14.4 Scenario: Preset with a new Qt
-- [ ] 14.5 Scenario: Changed by plain CMake
-- [ ] 14.6 Scenario: Another variable
-- [ ] 14.7 Scenario: Link to the same Qt
-- [ ] 14.8 Scenario: Link to another Qt
-- [ ] 14.9 Scenario: Folder that plain CMake has made
-- [ ] 14.10 Scenario: Project that asks for more
-- [ ] 14.11 Scenario: Qt that is gone
-- [ ] 14.12 Scenario: Folder around other builds
+- [x] 14.1 The comparison before and after configuring, the cache that is put back
+- [x] 14.2 The combinations that PICT chooses
+- [x] 14.3 Scenario: Another Qt
+- [x] 14.4 Scenario: Preset with a new Qt
+- [x] 14.5 Scenario: Changed by plain CMake
+- [x] 14.6 Scenario: Another variable
+- [x] 14.7 Scenario: Link to the same Qt
+- [x] 14.8 Scenario: Link to another Qt
+- [x] 14.9 Scenario: Folder that plain CMake has made
+- [x] 14.10 Scenario: Project that asks for more
+- [x] 14.11 Scenario: Qt that is gone
+- [x] 14.12 Scenario: Folder around other builds
 
 ## 15. Settings and sanitizers
 

@@ -24,6 +24,7 @@ from tests.support import (
     Result,
     cmake_lines,
     plain_cmake,
+    snapshot,
     write_presets,
     write_project,
 )
@@ -42,18 +43,6 @@ execute_process(COMMAND sh -c "while [ ! -e go ]; do sleep 0.01; done"
 
 def preset(folder: str | Path, name: str = "mine") -> dict[str, str]:
     return {"name": name, "binaryDir": str(folder)}
-
-
-def snapshot(root: Path) -> dict[str, tuple[int, bytes]]:
-    """Return a folder and all below it, each with its time of change and its content."""
-    found = {}
-    for path in (root, *root.rglob("*")):
-        if path.is_symlink():
-            content = os.fsencode(path.readlink())
-        else:
-            content = path.read_bytes() if path.is_file() else b""
-        found[str(path.relative_to(root))] = (path.lstat().st_mtime_ns, content)
-    return found
 
 
 def refused(result: Result, message: str) -> None:
