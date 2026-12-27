@@ -16,6 +16,7 @@ The design asks CMake and reads its files. It repeats no logic of CMake, such as
 | `presets.py` | asks CMake for the presets of the project |
 | `cmake.py` | reads what CMake leaves in a folder: `CMakeCache.txt`, the file API and the log; it starts nothing |
 | `qt.py` | a Qt as a folder with a version, the comparison of two, the Qts in `~/Qt`, what names a Qt |
+| `qt_choice.py` | what names a Qt for a build, how it is handed over, and whether CMake has taken it |
 | `folder.py` | whom a build folder belongs to, its record `devflow4qt-info.txt`, the lock |
 | `data/ask.cmake`, `data/answer.py` | the question for a preset |
 
@@ -99,7 +100,7 @@ failed run of plain CMake can hold variables that the tool does not know, so it 
 **The record** `devflow4qt-info.txt` has one `name: value` in each line and is replaced as a whole. Unknown lines are ignored, a missing one means "unknown".
 
 - Always: the project, and `state: tried` or `accepted`.
-- `accepted`: the folder of the Qt, resolved, with its version, or `none`, which binds nothing; and the path of `--qt-path` as it was written, when the Qt was named so.
+- `accepted`: the folder of the Qt, resolved, with its version, or `none`, which binds nothing; and the path of `--qt-path`, absolute, with its links as they were written, when the Qt was named so.
 - `tried`: `--qt-path` and the `-D` of the failed runs, the later one for the same name, and the time of change of the `CMakeCache.txt` that the tool has left. When it differs, somebody else has configured since.
   In a folder where plain CMake has failed the time is written only after a refusal (6). Otherwise the variables of plain CMake would get lost with the next `--fresh`; after a refusal they do, and the message says so, because the refused Qt must not count as one of plain CMake.
 
@@ -116,7 +117,7 @@ The message for a folder in use says that a build that was stopped can need up t
 ### 4. How a Qt is handed over
 
 `Qt6_ROOT` and `QT_ROOT` in the environment of `cmake`, for configuring only. They win over `CMAKE_PREFIX_PATH` everywhere, count for `find_package(QT NAMES Qt6 Qt5)`, leave the other libraries alone and give no warning about unused variables (tried).
-Rejected: `-DQt6_DIR`, which `QT NAMES` ignores, and `-DCMAKE_PREFIX_PATH`, which replaces that of a preset. The path is absolute but as the user has written it: a link stays a link, so that a link to another Qt is noticed later.
+Rejected: `-DQt6_DIR`, which `QT NAMES` ignores, and `-DCMAKE_PREFIX_PATH`, which replaces that of a preset. The path is absolute but as the user has written it: a link stays a link, so that a link to another Qt is noticed later. For a direct name of `-D` or of a preset it is the folder of `Qt6Config.cmake`, which CMake finds in every layout (tried).
 
 It is handed over
 
@@ -135,7 +136,8 @@ With `cmake_minimum_required` below 3.12 CMake ignores `Qt6_ROOT`. Step 8 notice
 | `Qt6_DIR`, `QT_DIR`, `Qt6_ROOT`, `QT_ROOT` in `-D` or in a preset, also in its `environment` | direct |
 | each folder with a Qt 6 in `CMAKE_PREFIX_PATH` of `-D` or of a preset. In its `environment` those that the variable of the caller has do not count | counts when nothing is direct: when CMake takes a Qt 6, it has to be one of them |
 
-The names of this run come first. Only when it has none of them, those of the failed runs in the record count, with the same weight.
+The names of this run come first. Only when it has none of them, and the options of the failed runs are given again (2), those in the record count, with the same weight.
+When this run names a Qt, the names of the failed runs are not given again; a `CMAKE_PREFIX_PATH` among them stays beside a direct name, because it can lead to other libraries too.
 
 CMake separates the folders of a variable of the environment only at `:` and those of `-D` and of a preset only at `;` (tried), and so does the tool. When `Qt6_DIR` or `Qt6_ROOT` in `-D` leads to no Qt 6, the status is 2, because CMake would silently take another one (tried). In a preset this is no error:
 it can be meant for another computer.

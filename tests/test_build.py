@@ -668,11 +668,11 @@ def test_every_program_gets_the_lock(
         (
             [
                 *("--project", "../a b", "--preset", "release", "-j2", "--verbose"),
-                *("-D", "A=x y", "-DB:BOOL=ON"),
+                *("-D", "A=x y", "-DB:BOOL=ON", "--qt-path", "../c d"),
             ],
             {},
-            " --project '../a b' --preset release '-DA=x y' -DB:BOOL=ON --jobs 2"
-            " --verbose",
+            " --project '../a b' --preset release --qt-path '../c d' '-DA=x y'"
+            " -DB:BOOL=ON --jobs 2 --verbose",
         ),
         (["--preset", "release", "-j2"], {"preset": "dev", "jobs": 3}, " --jobs 3"),
     ],

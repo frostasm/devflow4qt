@@ -13,7 +13,7 @@ import pytest
 
 from devflow4qt.cli import COMMANDS, OWN, build_parser
 from devflow4qt.output import Status
-from tests.support import BROKEN, STEP, Result, write_project
+from tests.support import BROKEN, ISOLATED, STEP, Result, fake_qt, write_project
 
 type Tool = Callable[..., Result]
 
@@ -145,13 +145,16 @@ def paste(line: str, project: Path, programs_home: Path) -> int:
 def test_the_examples_work_when_pasted(
     command: tuple[str, ...],
     tool: Tool,
+    home: Path,
     programs_home: Path,
     tmp_path: Path,
 ) -> None:
     lines = examples(tool(*command, "--help", cwd=tmp_path).out)
     assert lines
+    fake_qt(home / "Qt/6.8.3/gcc_64", "6.8.3")  # an example names it
+    body = f"{ISOLATED}find_package(Qt6 QUIET)\n{STEP}"
     for number, line in enumerate(lines):
-        project = write_project(tmp_path / str(number), STEP)
+        project = write_project(tmp_path / str(number), body)
         assert paste(line, project, programs_home) == 0, line
 
 

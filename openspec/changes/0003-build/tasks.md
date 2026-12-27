@@ -64,18 +64,18 @@ gets a test that starts the command and carries its name as a mark.
 
 ## 12. The Qt of a new folder
 
-- [ ] 12.1 `--qt-path`, handing over, comparing after configuring
-- [ ] 12.2 Scenario: Qt named by the user
-- [ ] 12.3 Scenario: Project for Qt 5 and 6
-- [ ] 12.4 Scenario: Qt of the system
-- [ ] 12.5 Scenario: Qt of the system by name
-- [ ] 12.6 Scenario: Other libraries of the caller
-- [ ] 12.7 Scenario: Two names for a Qt
-- [ ] 12.8 Scenario: Folder without a Qt
-- [ ] 12.9 Scenario: Variable without a Qt
-- [ ] 12.10 Scenario: Named Qt too old
-- [ ] 12.11 Scenario: Named Qt that is not needed
-- [ ] 12.12 Scenario: Two Qts in one build
+- [x] 12.1 `--qt-path`, handing over, comparing after configuring
+- [x] 12.2 Scenario: Qt named by the user
+- [x] 12.3 Scenario: Project for Qt 5 and 6
+- [x] 12.4 Scenario: Qt of the system
+- [x] 12.5 Scenario: Qt of the system by name
+- [x] 12.6 Scenario: Other libraries of the caller
+- [x] 12.7 Scenario: Two names for a Qt
+- [x] 12.8 Scenario: Folder without a Qt
+- [x] 12.9 Scenario: Variable without a Qt
+- [x] 12.10 Scenario: Named Qt too old
+- [x] 12.11 Scenario: Named Qt that is not needed
+- [x] 12.12 Scenario: Two Qts in one build
 
 ## 13. Something is missing
 

@@ -1,0 +1,1142 @@
+"""The Qt of a new build folder: what names one, and what CMake then takes.
+
+"The Qt of the system" is a stand-in to which `CMAKE_PREFIX_PATH` of the caller leads.
+"""
+
+import os
+import platform
+import re
+import subprocess
+import sys
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+from devflow4qt.cmake import read_cache
+from devflow4qt.folder import Record, read_record
+from devflow4qt.programs import Program
+from devflow4qt.qt import Qt
+from tests.support import (
+    BROKEN,
+    BUILT,
+    ISOLATED,
+    NEW,
+    STEP,
+    Result,
+    cmake_lines,
+    configure_line,
+    fake_qt,
+    notices,
+    paste,
+    plain_cmake,
+    write_presets,
+    write_project,
+)
+
+type Tool = Callable[..., Result]
+
+CORE: Final = f"{ISOLATED}find_package(Qt6 REQUIRED COMPONENTS Core)\n{STEP}"
+# As a project does it that can use Qt 5 too.
+EITHER: Final = f"""{ISOLATED}\
+find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core)
+find_package(Qt${{QT_VERSION_MAJOR}} REQUIRED COMPONENTS Core)
+{STEP}"""
+NEWER: Final = f"{ISOLATED}find_package(Qt6 6.9 REQUIRED COMPONENTS Core)\n{STEP}"
+NEWER_IF_THERE: Final = f"{ISOLATED}find_package(Qt6 6.9 QUIET)\n{STEP}"
+IF_THERE: Final = f"{ISOLATED}find_package(Qt6 QUIET COMPONENTS Core)\n{STEP}"
+
+PREFIXES: Final = "CMAKE_PREFIX_PATH"
+# The folder of a version in ~/Qt for this computer.
+KIT: Final = "gcc_arm64" if platform.machine() in ("aarch64", "arm64") else "gcc_64"
+OR_NONE: Final = "name one that it accepts, or none"
+CONFIGURING_FAILED: Final = (
+    "devflow4qt: configuring build/dev with CMake failed; "
+    "correct what is reported above and run the command again"
+)
+
+
+def old_policy(command: str) -> str:
+    """Return the end of a message that shows the way for an old project."""
+    return (
+        "; if cmake_minimum_required of the project is below 3.12, run: "
+        f"devflow4qt build {command}"
+    )
+
+
+def built(qt: Path, version: str = "6.8.3") -> tuple[int, str]:
+    return 0, f"devflow4qt: built build/dev (Debug) with Qt {version} in {qt}"
+
+
+def end(result: Result) -> tuple[int, str]:
+    return result.status, result.last
+
+
+def write_old_project(folder: Path, body: str) -> Path:
+    """Write a project for which CMake ignores `Qt6_ROOT` and `QT_ROOT`."""
+    head = "cmake_minimum_required(VERSION 3.10)\nproject(demo LANGUAGES NONE)\n"
+    return write_project(folder, files={"CMakeLists.txt": head + body})
+
+
+def packages(project: Path) -> set[Path]:
+    """Return the folders with the packages from which CMake has taken a Qt 6."""
+    return {
+        Path(value).parent
+        for name, value in read_cache(project / "build/dev").items()
+        if re.fullmatch(r"QT_DIR|Qt6\w*_DIR", name)
+    }
+
+
+def run_as_user(
+    line: str, folder: Path, programs_home: Path, env: Mapping[str, str] = {}
+) -> None:
+    """Run a line that the tool suggests in a shell, as a user pastes it."""
+    scripts = Path(sys.executable).parent  # there is the command `devflow4qt`
+    path = f"{scripts}:{os.environ['PATH']}"
+    paste([line], folder, {"PATH": path, "XDG_DATA_HOME": str(programs_home), **env})
+
+
+@pytest.fixture
+def system(tmp_path: Path) -> Path:
+    """The Qt of the system; it has to be named in `CMAKE_PREFIX_PATH`."""
+    return fake_qt(tmp_path / "system", "6.4.2", ("Core", "Gui"))
+
+
+@pytest.fixture
+def old(tmp_path: Path) -> Path:
+    return fake_qt(tmp_path / "qt/6.8.3", "6.8.3", ("Core", "Gui"))
+
+
+@pytest.fixture
+def new(tmp_path: Path) -> Path:
+    return fake_qt(tmp_path / "qt/6.10.1", "6.10.1", ("Core", "Gui"))
+
+
+# A Qt that --qt-path names.
+
+
+@pytest.mark.scenario("build", "Qt named by the user")
+def test_a_qt_named_by_the_user(
+    tool: Tool, programs: dict[str, Program], home: Path, system: Path, tmp_path: Path
+) -> None:
+    body = f"{ISOLATED}find_package(Qt6 REQUIRED COMPONENTS Core Gui)\n{STEP}"
+    project = write_project(tmp_path / "demo", body)
+    qt = fake_qt(home / f"Qt/6.8.3/{KIT}", "6.8.3", ("Core", "Gui"))
+    env = {PREFIXES: str(system)}
+    result = tool("build", "--qt-path", str(qt), "--verbose", cwd=project, env=env)
+    assert end(result) == built(qt)
+    assert packages(project) == {qt / "lib/cmake"}
+    # Only for configuring: the folder keeps its Qt while it is built.
+    lines = [
+        f"env Qt6_ROOT={qt} QT_ROOT={qt} {configure_line(programs, NEW)}",
+        f"{programs['cmake'].path} --build build/dev",
+    ]
+    assert cmake_lines(result.err) == lines
+    assert notices(result.err) == []
+    assert read_record(project / "build/dev") == Record(
+        project,
+        accepted=True,
+        qt=Qt(qt / "lib/cmake/Qt6", "6.8.3"),
+        qt_path=str(qt),
+    )
+    cache = read_cache(project / "build/dev")
+    (project / "build").rename(tmp_path / "first")
+    paste(lines, project, env)
+    assert read_cache(project / "build/dev") == cache
+
+
+@pytest.mark.scenario("build", "Project for Qt 5 and 6")
+def test_a_project_for_qt_5_and_6(
+    tool: Tool, system: Path, old: Path, tmp_path: Path
+) -> None:
+    body = f"""{ISOLATED}
+find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Core)
+find_package(Qt${{QT_VERSION_MAJOR}} REQUIRED COMPONENTS Core Gui)
+message(NOTICE "found ${{QT_VERSION}} ${{Qt6Core_VERSION}} ${{Qt6Gui_VERSION}}")
+{STEP}"""
+    project = write_project(tmp_path / "demo", body)
+    env = {PREFIXES: str(system)}
+    result = tool("build", "--qt-path", str(old), cwd=project, env=env)
+    assert end(result) == built(old)
+    assert "found 6.8.3 6.8.3 6.8.3" in result.err.splitlines()
+    assert packages(project) == {old / "lib/cmake"}
+
+
+@pytest.mark.scenario("build", "Qt of the system by name")
+def test_a_qt_in_the_folder_of_an_architecture(tool: Tool, tmp_path: Path) -> None:
+    """With a language, because CMake looks into `lib/<arch>` only then."""
+    qt = fake_qt(
+        tmp_path / "usr",
+        "6.4.2",
+        libraries=f"lib/{platform.machine()}-linux-gnu",
+    )
+    project = write_project(tmp_path / "demo", CORE, languages="CXX")
+    result = tool("build", "--qt-path", str(qt), cwd=project)
+    assert end(result) == built(qt, "6.4.2")
+
+
+@pytest.mark.parametrize("way", ["environment", "option"])
+@pytest.mark.scenario("build", "Other libraries of the caller")
+def test_other_libraries_of_the_caller(
+    way: str, tool: Tool, system: Path, old: Path, tmp_path: Path
+) -> None:
+    library = tmp_path / "library"
+    write_project(library, files={"lib/cmake/Other/OtherConfig.cmake": ""})
+    project = write_project(
+        tmp_path / "demo", f"{ISOLATED}find_package(Other REQUIRED)\n{CORE}"
+    )
+    env, options = {}, ["--qt-path", str(old)]
+    if way == "environment":
+        env = {PREFIXES: f"{library}:{system}"}
+    else:
+        options += [f"-D{PREFIXES}={library};{system}"]
+    assert end(tool("build", *options, cwd=project, env=env)) == built(old)
+    cache = read_cache(project / "build/dev")
+    assert cache["Other_DIR"] == str(library / "lib/cmake/Other")
+    assert packages(project) == {old / "lib/cmake"}
+
+
+def test_a_link_stays_a_link(
+    tool: Tool, programs: dict[str, Program], old: Path, tmp_path: Path
+) -> None:
+    link = tmp_path / "current"
+    link.symlink_to(old)
+    project = write_project(tmp_path / "demo", CORE)
+    result = tool("build", "--qt-path", str(link), "--verbose", cwd=project)
+    assert end(result) == built(link)
+    assert cmake_lines(result.err)[0] == (
+        f"env Qt6_ROOT={link} QT_ROOT={link} {configure_line(programs, NEW)}"
+    )
+    record = read_record(project / "build/dev")
+    assert record
+    assert record.qt == Qt(old / "lib/cmake/Qt6", "6.8.3")
+    assert record.qt_path == str(link)
+
+
+def test_a_relative_path_from_below_the_project(
+    tool: Tool, old: Path, tmp_path: Path
+) -> None:
+    """It counts from the folder of the user, not from the one where CMake runs."""
+    project = write_project(tmp_path / "demo", CORE, files={"src/a.txt": ""})
+    here = project / "src"
+    result = tool("build", "--qt-path", "../../qt/6.8.3", cwd=here)
+    path = f"{here}/../../qt/6.8.3"
+    assert result.status == 0
+    assert f"env Qt6_ROOT={path} QT_ROOT={path} " in result.err
+    record = read_record(project / "build/dev")
+    assert record
+    assert record.qt_path == path
+
+
+def test_a_path_with_special_characters(
+    tool: Tool, programs_home: Path, tmp_path: Path
+) -> None:
+    qt = fake_qt(tmp_path / "it's ü $HOME/6.8.3", "6.8.3")
+    project = write_project(tmp_path / "a 'demo'", CORE)
+    result = tool("build", "--qt-path", str(qt), cwd=project)
+    assert end(result) == built(qt)
+    (project / "build").rename(tmp_path / "first")
+    paste(cmake_lines(result.err), project)
+    assert packages(project) == {qt / "lib/cmake"}
+    write_project(project, NEWER_IF_THERE)
+    (project / "build").rename(tmp_path / "second")
+    result = tool("build", "--qt-path", str(qt), cwd=project)
+    assert result.status == 1
+    # The suggested command, with its quotes, reaches CMake as one variable.
+    write_old_project(project, CORE)
+    run_as_user(result.last.partition(", run: ")[2], project, programs_home)
+    assert packages(project) == {qt / "lib/cmake"}
+
+
+@pytest.mark.scenario("build", "Folder without a Qt")
+def test_a_folder_without_a_qt(tool: Tool, home: Path, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", CORE)
+    kit = fake_qt(home / f"Qt/6.8.3/{KIT}", "6.8.3")
+    result = tool("build", "--qt-path", str(home / "Qt/6.8.3"), cwd=project)
+    assert end(result) == (
+        2,
+        f"devflow4qt: --qt-path {home}/Qt/6.8.3 leads to no Qt 6; "
+        f"name one with --qt-path: {kit}",
+    )
+    assert not (project / "build").exists()
+
+
+def test_a_folder_that_is_not_there(tool: Tool, home: Path, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", CORE)
+    data = tmp_path / "data"
+    env = {"XDG_DATA_HOME": str(data)}
+    result = tool("build", "--qt-path", "/nowhere", cwd=project, env=env)
+    assert end(result) == (
+        2,
+        "devflow4qt: --qt-path /nowhere leads to no Qt 6; "
+        "name the folder that holds lib/cmake/Qt6 with --qt-path",
+    )
+    assert not data.exists()  # before any program is installed
+    # The kits of this computer help after a slip in the version.
+    kits = [home / "Qt" / version / KIT for version in ("6.10.1", "6.8.3")]
+    for folder in kits:
+        fake_qt(folder, folder.parent.name)
+    result = tool("build", "--qt-path", "/nowhere", cwd=project)
+    assert end(result) == (
+        2,
+        "devflow4qt: --qt-path /nowhere leads to no Qt 6; "
+        f"name one with --qt-path: {kits[0]} or {kits[1]}",
+    )
+    assert not (project / "build").exists()
+
+
+def test_an_empty_path(tool: Tool, tmp_path: Path) -> None:
+    """As after `--qt-path "$QT"` without this variable."""
+    project = write_project(tmp_path / "demo", CORE)
+    result = tool("build", "--qt-path", "", cwd=project)
+    assert end(result) == (
+        2,
+        "devflow4qt: argument --qt-path: FOLDER must not be empty; "
+        "see devflow4qt build --help",
+    )
+
+
+# A Qt that -D or a preset names.
+
+
+@pytest.mark.parametrize(
+    ("name", "below"),
+    [
+        ("Qt6_DIR", "lib/cmake/Qt6"),
+        ("Qt6_DIR:PATH", "lib/cmake/Qt6"),
+        ("QT_DIR", "lib/cmake/Qt6"),
+        ("Qt6_ROOT", ""),
+        ("QT_ROOT", ""),
+    ],
+)
+@pytest.mark.parametrize("who", ["option", "preset", "environment of a preset"])
+def test_a_direct_name(
+    *, who: str, name: str, below: str, tool: Tool, new: Path, old: Path, tmp_path: Path
+) -> None:
+    """It counts for both searches of a project, although CMake uses it for one only."""
+    project = write_project(tmp_path / "demo", EITHER)
+    options = [f"-D{name}={old / below}"] if who == "option" else []
+    variables = {name.partition(":")[0]: str(old / below)}
+    if who == "preset":
+        write_presets(project, {"name": "dev", "cacheVariables": variables})
+    if who == "environment of a preset":
+        write_presets(project, {"name": "dev", "environment": variables})
+    result = tool("build", *options, cwd=project, env={PREFIXES: str(new)})
+    assert result.status == 0
+    assert result.last.endswith(f" with Qt 6.8.3 in {old}")
+    assert packages(project) == {old / "lib/cmake"}
+    root = old / "lib/cmake/Qt6"
+    assert f" Qt6_ROOT={root} QT_ROOT={root} " in cmake_lines(result.err)[0]
+    assert "Qt6_ROOT" not in cmake_lines(result.err)[1] or "environment" in who
+    record = read_record(project / "build/dev")
+    assert record
+    assert record.qt_path == ""
+
+
+def test_a_preset_with_a_direct_name(
+    tool: Tool, programs: dict[str, Program], new: Path, old: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", EITHER)
+    write_presets(
+        project,
+        {
+            "name": "dev",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "Qt6_DIR": str(old / "lib/cmake/Qt6"),
+            },
+        },
+    )
+    env = {PREFIXES: str(new)}
+    result = tool("build", "--verbose", cwd=project, env=env)
+    assert end(result) == built(old)
+    root = old / "lib/cmake/Qt6"
+    assert cmake_lines(result.err)[0] == (
+        "env CMAKE_GENERATOR=Ninja "
+        f"CMAKE_PROGRAM_PATH={programs['ninja'].path.parent} "
+        f"Qt6_ROOT={root} QT_ROOT={root} {programs['cmake'].path} --preset dev "
+        "-B build/dev -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"
+    )
+    # The folder has its Qt now.
+    result = tool("build", cwd=project, env=env)
+    assert end(result) == built(old)
+    assert "Qt6_ROOT" not in result.err
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "-DQt6_DIR=../qt/6.8.3/lib/cmake/Qt6",
+        "-DQt6_DIR=~/6.8.3/lib/cmake/Qt6",
+        "-DQt6_ROOT=/nowhere;../qt/6.8.3",
+        "-DCMAKE_PREFIX_PATH=/nowhere;../qt/6.8.3",
+        "-DCMAKE_PREFIX_PATH=~/6.8.3",
+    ],
+)
+def test_a_path_as_cmake_understands_it(
+    *, form: str, tool: Tool, new: Path, old: Path, home: Path, tmp_path: Path
+) -> None:
+    """CMake counts from the project, and replaces `~` where a shell does not."""
+    (home / "6.8.3").symlink_to(old)
+    project = write_project(tmp_path / "demo", CORE, files={"src/a.txt": ""})
+    env = {PREFIXES: str(new)}
+    result = tool("build", form, cwd=project / "src", env=env)
+    assert result.status == 0
+    assert " with Qt 6.8.3 in " in result.last
+    record = read_record(project / "build/dev")
+    assert record
+    assert record.qt == Qt(old / "lib/cmake/Qt6", "6.8.3")
+
+
+@pytest.mark.parametrize("where", ["cacheVariables", "environment"])
+def test_a_relative_path_in_a_preset(
+    where: str, tool: Tool, new: Path, old: Path, tmp_path: Path
+) -> None:
+    """It counts from the project too, so the name is there for both searches."""
+    project = write_project(tmp_path / "demo", EITHER, files={"src/a.txt": ""})
+    variables = {"Qt6_ROOT": "../qt/6.8.3"}
+    write_presets(project, {"name": "dev", where: variables})
+    result = tool("build", cwd=project / "src", env={PREFIXES: str(new)})
+    assert result.status == 0
+    assert packages(project) == {old / "lib/cmake"}
+
+
+def test_a_variable_that_leads_to_qt_5(
+    tool: Tool, system: Path, tmp_path: Path
+) -> None:
+    five = tmp_path / "five/lib/cmake/Qt5"
+    write_project(five, files={"Qt5Config.cmake": ""})
+    search = "find_package(QT NAMES Qt6 Qt5 REQUIRED)\n"
+    project = write_project(tmp_path / "demo", f"{ISOLATED}{search}{STEP}")
+    env = {PREFIXES: str(system)}
+    result = tool("build", f"-DQT_DIR={five}", cwd=project, env=env)
+    assert end(result) == (0, BUILT)
+
+
+@pytest.mark.parametrize("name", ["Qt6_DIR", "Qt6_ROOT"])
+@pytest.mark.scenario("build", "Variable without a Qt")
+def test_a_variable_without_a_qt(
+    name: str, tool: Tool, system: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", CORE)
+    folder = tmp_path / "empty"
+    folder.mkdir()
+    env = {PREFIXES: str(system)}
+    result = tool("build", f"-D{name}={folder}", cwd=project, env=env)
+    assert end(result) == (
+        2,
+        f"devflow4qt: -D{name}={folder} leads to no Qt 6; "
+        "name the folder that holds lib/cmake/Qt6 with --qt-path",
+    )
+    assert not (project / "build").exists()
+    # A preset can be meant for another computer.
+    write_presets(project, {"name": "dev", "cacheVariables": {name: str(folder)}})
+    result = tool("build", cwd=project, env=env)
+    assert result.status == 0
+    assert result.last.endswith(f" with Qt 6.4.2 in {system}")
+
+
+def test_a_variable_with_the_wrong_folder_of_a_qt(
+    tool: Tool, old: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", CORE)
+    result = tool("build", f"-DQt6_DIR={old}", cwd=project)
+    assert end(result) == (
+        2,
+        f"devflow4qt: -DQt6_DIR={old} leads to no Qt 6; name one with --qt-path: {old}",
+    )
+
+
+@pytest.mark.parametrize("value", ["", "NOTFOUND", "Qt6_DIR-NOTFOUND"])
+@pytest.mark.parametrize("name", ["Qt6_DIR", "Qt6_ROOT"])
+def test_a_variable_that_names_nothing(
+    name: str, value: str, tool: Tool, system: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", CORE)
+    env = {PREFIXES: str(system)}
+    result = tool("build", f"-D{name}={value}", cwd=project, env=env)
+    assert end(result) == built(system, "6.4.2")
+    assert "Qt6_ROOT=/" not in result.err
+
+
+@pytest.mark.parametrize("where", ["cacheVariables", "environment"])
+@pytest.mark.scenario("build", "Two names for a Qt")
+def test_two_names_for_a_qt(
+    where: str, tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", CORE)
+    variables = {"Qt6_DIR": str(old / "lib/cmake/Qt6")}
+    write_presets(project, {"name": "dev", where: variables})
+    result = tool("build", "--qt-path", str(new), cwd=project)
+    assert end(result) == (
+        2,
+        f"devflow4qt: --qt-path names Qt 6.10.1 in {new}, "
+        f"the preset 'dev' names Qt 6.8.3 in {old}; name only one",
+    )
+    assert not (project / "build").exists()
+
+
+def test_two_options_for_a_qt(tool: Tool, old: Path, new: Path, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", CORE)
+    options = [f"-DQt6_ROOT={old}", f"-DQT_DIR={new}/lib/cmake/Qt6"]
+    result = tool("build", *options, cwd=project)
+    assert end(result) == (
+        2,
+        f"devflow4qt: -DQt6_ROOT names Qt 6.8.3 in {old}, "
+        f"-DQT_DIR names Qt 6.10.1 in {new}; name only one",
+    )
+    # The later value of one variable counts, and names of one Qt agree.
+    agree = [f"-DQt6_ROOT={new}", *options, f"-DQT_DIR={old}/lib/cmake/Qt6"]
+    result = tool("build", *agree, "--qt-path", str(old), cwd=project)
+    assert end(result) == built(old)
+
+
+# Which one CMake takes.
+
+
+@pytest.mark.scenario("build", "Named Qt too old")
+def test_a_named_qt_that_is_too_old(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", NEWER)
+    env = {PREFIXES: str(new)}
+    folder = project / "build/dev"
+    for _ in range(2):
+        result = tool("build", "--qt-path", str(old), cwd=project, env=env)
+        assert end(result) == (
+            1,
+            f"devflow4qt: the project did not accept Qt 6.8.3 in {old} "
+            f"(named by --qt-path): CMake has taken Qt 6.10.1 in {new} for build/dev; "
+            f"{OR_NONE}{old_policy(f'-DQt6_DIR={old}/lib/cmake/Qt6')}",
+        )
+        assert len(cmake_lines(result.err)) == 1
+        assert not (folder / "built").exists()
+        assert read_record(folder) == Record(
+            project,
+            accepted=False,
+            cache_time=(folder / "CMakeCache.txt").stat().st_mtime_ns,
+        )
+    result = tool("build", "--qt-path", str(new), cwd=project)
+    assert end(result) == built(new, "6.10.1")
+
+
+@pytest.mark.scenario("build", "Named Qt that is not needed")
+def test_a_named_qt_that_is_not_needed(tool: Tool, old: Path, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", NEWER_IF_THERE)
+    result = tool("build", "--qt-path", str(old), cwd=project)
+    assert end(result) == (
+        1,
+        f"devflow4qt: the project did not accept Qt 6.8.3 in {old} "
+        "(named by --qt-path): CMake has configured build/dev without Qt 6; "
+        f"{OR_NONE}{old_policy(f'-DQt6_DIR={old}/lib/cmake/Qt6')}",
+    )
+    assert not (project / "build/dev/built").exists()
+    # A refused name does not come back.
+    assert end(tool("build", cwd=project)) == (0, BUILT)
+
+
+@pytest.mark.parametrize(
+    ("option", "by"),
+    [
+        ("-DQt6_DIR={qt}/lib/cmake/Qt6", "-DQt6_DIR"),
+        ("-DQT_ROOT={qt}", "-DQT_ROOT"),
+    ],
+)
+def test_a_refused_variable_does_not_come_back(
+    option: str, by: str, tool: Tool, old: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", NEWER_IF_THERE)
+    options = [option.format(qt=old), "-DDEMO=ON", f"-D{PREFIXES}=/other"]
+    result = tool("build", *options, cwd=project)
+    assert result.status == 1
+    assert f"did not accept Qt 6.8.3 in {old} (named by {by}): " in result.last
+    record = read_record(project / "build/dev")
+    assert record
+    assert record.defines == ("DEMO=ON", f"{PREFIXES}=/other")
+    assert end(tool("build", cwd=project)) == (0, BUILT)
+    assert read_cache(project / "build/dev")["DEMO"] == "ON"
+
+
+def test_a_folder_for_cmake_that_is_not_used(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    """`CMAKE_PREFIX_PATH` is a name too, but a project can do without this Qt."""
+    project = write_project(tmp_path / "demo", NEWER)
+    option = f"-D{PREFIXES}=/other;{old}"
+    env = {PREFIXES: str(new)}
+    result = tool("build", option, cwd=project, env=env)
+    assert end(result) == (
+        1,
+        f"devflow4qt: the project did not accept Qt 6.8.3 in {old} "
+        f"(named by -D{PREFIXES}): CMake has taken Qt 6.10.1 in {new} for build/dev; "
+        f"{OR_NONE}",
+    )
+    assert end(tool("build", cwd=project, env=env)) == built(new, "6.10.1")
+    without = write_project(tmp_path / "without", NEWER_IF_THERE)
+    assert end(tool("build", option, cwd=without)) == (0, BUILT)
+    assert read_record(without / "build/dev") == Record(without, accepted=True)
+
+
+def test_one_of_several_folders_for_cmake(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", NEWER)
+    result = tool("build", f"-D{PREFIXES}={old};{new}", cwd=project)
+    assert end(result) == built(new, "6.10.1")
+    system = fake_qt(tmp_path / "newest", "6.11.0")
+    write_project(project, CORE.replace("Qt6 REQUIRED", "Qt6 6.11 REQUIRED"))
+    (project / "build").rename(tmp_path / "first")
+    options = [f"-D{PREFIXES}={old};{new}"]
+    result = tool("build", *options, cwd=project, env={PREFIXES: str(system)})
+    assert result.status == 1
+    assert (
+        f"did not accept Qt 6.8.3 in {old} (named by -D{PREFIXES}), "
+        f"Qt 6.10.1 in {new} (named by -D{PREFIXES}): "
+    ) in result.last
+
+
+def test_a_failure_with_another_qt(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    """The refusal comes first: the message of CMake is about the wrong Qt."""
+    body = f"{ISOLATED}find_package(Qt6 6.9 REQUIRED COMPONENTS NoSuch)\n"
+    project = write_project(tmp_path / "demo", body)
+    options = ["--qt-path", str(old)]
+    result = tool("build", *options, cwd=project, env={PREFIXES: str(new)})
+    assert result.status == 1
+    assert result.last.startswith(
+        f"devflow4qt: the project did not accept Qt 6.8.3 in {old} "
+        f"(named by --qt-path): CMake has taken Qt 6.10.1 in {new} for build/dev; "
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        BROKEN + CORE,
+        CORE + BROKEN,
+        f"{ISOLATED}find_package(Qt6 REQUIRED COMPONENTS NoSuch)\n",
+    ],
+    ids=["before the search", "after the search", "without a module"],
+)
+def test_a_failure_with_the_named_qt(
+    body: str, tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", body)
+    # A Qt 6 of a preset that is meant for another computer proves nothing.
+    variables = {"Qt6_DIR": "/nowhere/lib/cmake/Qt6"}
+    write_presets(project, {"name": "dev", "cacheVariables": variables})
+    options = ["--qt-path", str(old)]
+    result = tool("build", *options, cwd=project, env={PREFIXES: str(new)})
+    assert end(result) == (1, CONFIGURING_FAILED)
+    record = read_record(project / "build/dev")
+    assert record
+    assert record.qt_path == str(old)
+
+
+@pytest.mark.scenario("build", "Two Qts in one build")
+def test_two_qts_in_one_build(tool: Tool, old: Path, new: Path, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", EITHER)
+    env = {"QT_ROOT": str(old), "Qt6_ROOT": str(new)}
+    result = tool("build", cwd=project, env=env)
+    assert end(result) == (
+        1,
+        f"devflow4qt: CMake has taken Qt 6.8.3 in {old} and Qt 6.10.1 in {new} "
+        "for one build in build/dev; name one of them with --qt-path",
+    )
+    assert not (project / "build/dev/built").exists()
+    result = tool("build", "--qt-path", str(old), cwd=project, env=env)
+    assert end(result) == built(old)
+    assert packages(project) == {old / "lib/cmake"}
+
+
+def test_two_qts_after_a_failure(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", EITHER + BROKEN)
+    env = {"QT_ROOT": str(old), "Qt6_ROOT": str(new)}
+    result = tool("build", cwd=project, env=env)
+    assert result.status == 1
+    # In the cache Qt6_DIR stands before QT_DIR.
+    assert result.last.startswith(
+        f"devflow4qt: CMake has taken Qt 6.10.1 in {new} and Qt 6.8.3 in {old} "
+    )
+
+
+def test_a_module_of_another_qt(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    """The project itself mixes them, so naming one with `--qt-path` does not help."""
+    search = f'find_package(Qt6Gui REQUIRED PATHS "{new}" NO_DEFAULT_PATH)\n'
+    project = write_project(tmp_path / "demo", CORE + search)
+    result = tool("build", "--qt-path", str(old), cwd=project)
+    assert end(result) == (
+        1,
+        f"devflow4qt: CMake has taken Qt 6.8.3 in {old} and Qt 6.10.1 in {new} "
+        "for one build in build/dev; look for what names another one than --qt-path "
+        "does, such as a variable of CMake or a path in CMakeLists.txt"
+        f"{old_policy(f'-DQt6_DIR={old}/lib/cmake/Qt6')}",
+    )
+
+
+def test_tools_of_the_host(tool: Tool, old: Path, new: Path, tmp_path: Path) -> None:
+    fake_qt(new, "6.10.1", ("CoreTools",))
+    search = f'find_package(Qt6CoreTools REQUIRED PATHS "{new}" NO_DEFAULT_PATH)\n'
+    project = write_project(tmp_path / "demo", CORE + search)
+    assert end(tool("build", "--qt-path", str(old), cwd=project)) == built(old)
+
+
+@pytest.mark.parametrize(
+    ("body", "names"),
+    [(CORE, ("Qt6_DIR",)), (EITHER, ("Qt6_DIR", "QT_DIR"))],
+    ids=["Qt6", "QT NAMES"],
+)
+def test_an_old_policy(
+    *,
+    body: str,
+    names: tuple[str, ...],
+    tool: Tool,
+    programs_home: Path,
+    old: Path,
+    new: Path,
+    tmp_path: Path,
+) -> None:
+    project = write_old_project(tmp_path / "demo", body)
+    env = {PREFIXES: str(new)}
+    result = tool("build", "--qt-path", str(old), "-DDEMO=ON", cwd=project, env=env)
+    assert result.status == 1
+    variables = [f"-D{name}={old}/lib/cmake/Qt6" for name in names]
+    options = " ".join(["-DDEMO=ON", *variables])
+    assert result.last.endswith(f"; {OR_NONE}{old_policy(options)}")
+    run_as_user(f"devflow4qt build {options}", project, programs_home, env)
+    assert packages(project) == {old / "lib/cmake"}
+    record = read_record(project / "build/dev")
+    assert record
+    assert record.accepted
+
+
+def test_an_old_policy_and_a_variable(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    """`Qt6_DIR` alone leaves the other search to CMake."""
+    project = write_old_project(tmp_path / "demo", EITHER)
+    given = f"-DQt6_DIR={old}/lib/cmake/Qt6"
+    env = {PREFIXES: str(new)}
+    result = tool("build", given, cwd=project, env=env)
+    assert result.status == 1
+    options = f"{given} -DQT_DIR={old}/lib/cmake/Qt6"
+    assert result.last.endswith(old_policy(options))
+    assert end(tool("build", *options.split(), cwd=project, env=env)) == built(old)
+
+
+# A folder in which a run has failed before.
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--qt-path", "{qt}"],
+        ["-DQt6_ROOT={qt}"],
+        ["-DQT_DIR={qt}/lib/cmake/Qt6"],
+        ["-DCMAKE_PREFIX_PATH={qt}"],
+    ],
+)
+def test_a_name_of_a_failed_run_counts(
+    options: list[str], tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", BROKEN)
+    given = [option.format(qt=old) for option in options]
+    env = {PREFIXES: str(new)}
+    assert tool("build", *given, cwd=project, env=env).status == 1
+    write_project(project, EITHER)
+    result = tool("build", "-DDEMO=ON", cwd=project, env=env)
+    assert end(result) == built(old)
+    assert packages(project) == {old / "lib/cmake"}
+    record = read_record(project / "build/dev")
+    assert record
+    assert record.qt_path == (str(old) if options[0] == "--qt-path" else "")
+
+
+def test_a_name_of_a_failed_run_that_does_not_fit(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", BROKEN)
+    env = {PREFIXES: str(new)}
+    assert tool("build", "--qt-path", str(old), cwd=project, env=env).status == 1
+    write_project(project, NEWER)
+    result = tool("build", cwd=project, env=env)
+    assert result.status == 1
+    named = "(named by --qt-path of a failed run)"
+    assert f"did not accept Qt 6.8.3 in {old} {named}: " in result.last
+    assert end(tool("build", cwd=project, env=env)) == built(new, "6.10.1")
+
+
+def test_a_qt_of_a_failed_run_that_is_gone(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", BROKEN)
+    options = {
+        "--qt-path": f"--qt-path {old} of a failed run",
+        "-DQt6_ROOT": f"-DQt6_ROOT={old} of a failed run",
+    }
+    for option, shown in options.items():
+        assert tool("build", f"{option}={old}", cwd=project).status == 1
+        old.rename(tmp_path / "away")
+        assert end(tool("build", cwd=project)) == (
+            2,
+            f"devflow4qt: {shown} leads to no Qt 6; "
+            "name the folder that holds lib/cmake/Qt6 with --qt-path",
+        )
+        (tmp_path / "away").rename(old)
+    write_project(project, CORE)
+    result = tool("build", "--qt-path", str(new), cwd=project)
+    assert end(result) == built(new, "6.10.1")
+
+
+@pytest.mark.parametrize(
+    "first", ["--qt-path={qt}", "-DQt6_ROOT={qt}", "-DCMAKE_PREFIX_PATH={qt}"]
+)
+@pytest.mark.parametrize("who", ["--qt-path", "-DCMAKE_PREFIX_PATH", "preset"])
+def test_another_name_replaces_that_of_a_failed_run(
+    *, first: str, who: str, tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", BROKEN)
+    presets = {"name": "dev"}
+    write_presets(project, presets)
+    options = [first.format(qt=old), "-DDEMO=ON"]
+    assert tool("build", *options, cwd=project).status == 1
+    write_project(project, CORE)
+    options = [] if who == "preset" else [f"{who}={new}"]
+    if who == "preset":
+        write_presets(project, {**presets, "cacheVariables": {PREFIXES: str(new)}})
+    result = tool("build", *options, cwd=project)
+    assert result.status == 0
+    assert result.last.endswith(f" with Qt 6.10.1 in {new}")
+    assert packages(project) == {new / "lib/cmake"}
+    assert read_cache(project / "build/dev")["DEMO"] == "ON"
+    record = read_record(project / "build/dev")
+    assert record
+    assert record.qt_path == (str(new) if who == "--qt-path" else "")
+
+
+def test_the_folders_of_other_libraries_stay(
+    tool: Tool, old: Path, new: Path, tmp_path: Path
+) -> None:
+    """A direct name wins over them, so nothing of `CMAKE_PREFIX_PATH` has to go."""
+    project = write_project(tmp_path / "demo", BROKEN)
+    prefixes = f"/other;{old}"
+    assert tool("build", f"-D{PREFIXES}={prefixes}", cwd=project).status == 1
+    write_project(project, CORE)
+    result = tool("build", "--qt-path", str(new), cwd=project)
+    assert end(result) == built(new, "6.10.1")
+    assert read_cache(project / "build/dev")[PREFIXES] == prefixes
+
+
+def test_a_name_that_is_taken_back(tool: Tool, old: Path, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", BROKEN)
+    assert tool("build", f"-DQt6_ROOT={old}", cwd=project).status == 1
+    write_project(project, IF_THERE)
+    assert end(tool("build", "-DQt6_ROOT=", cwd=project)) == (0, BUILT)
+
+
+@pytest.mark.parametrize("more", [[], ["-DX=1"]])
+def test_refused_twice(
+    *,
+    more: list[str],
+    tool: Tool,
+    programs: dict[str, Program],
+    old: Path,
+    new: Path,
+    tmp_path: Path,
+) -> None:
+    """Plain CMake changes the cache only when it learns something new."""
+    project = write_project(tmp_path / "demo", NEWER)
+    env = {PREFIXES: str(new)}
+    for _ in range(2):
+        assert tool("build", f"--qt-path={old}", cwd=project, env=env).status == 1
+    assert plain_cmake(programs, project, *more, env=env).returncode == 0
+    result = tool("build", cwd=project, env=env)
+    assert end(result) == built(new, "6.10.1")
+    assert read_cache(project / "build/dev").get("X") == ("1" if more else None)
+
+
+def test_refused_where_plain_cmake_has_failed(
+    tool: Tool, programs: dict[str, Program], old: Path, new: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", BROKEN)
+    env = {PREFIXES: str(new)}
+    options = ("-G", "Ninja", "-DX=1")
+    assert plain_cmake(programs, project, *options).returncode == 1
+    write_project(project, NEWER)
+    result = tool("build", "--qt-path", str(old), cwd=project, env=env)
+    hint = (
+        "; the next run configures build/dev anew, "
+        "so give the variables of plain CMake again with -D"
+    )
+    assert end(result) == (
+        1,
+        f"devflow4qt: the project did not accept Qt 6.8.3 in {old} "
+        f"(named by --qt-path): CMake has taken Qt 6.10.1 in {new} for build/dev; "
+        f"{OR_NONE}{old_policy(f'-DQt6_DIR={old}/lib/cmake/Qt6')}{hint}",
+    )
+    folder = project / "build/dev"
+    cache_time = (folder / "CMakeCache.txt").stat().st_mtime_ns
+    assert read_record(folder) == Record(project, accepted=False, cache_time=cache_time)
+    result = tool("build", cwd=project, env=env)
+    assert end(result) == built(new, "6.10.1")
+    assert " --fresh " in cmake_lines(result.err)[0]
+    assert "X" not in read_cache(folder)
+
+
+def test_a_qt_that_plain_cmake_has_left(
+    tool: Tool, programs: dict[str, Program], old: Path, new: Path, tmp_path: Path
+) -> None:
+    """CMake keeps the Qt of its cache, so the project is not the reason."""
+    project = write_project(tmp_path / "demo", EITHER + BROKEN)
+    options = ["-G", "Ninja", f"-D{PREFIXES}={new}"]
+    assert plain_cmake(programs, project, *options).returncode == 1
+    write_project(project, EITHER)
+    again = (
+        "; run the command again, which configures build/dev anew, "
+        "so give the variables of plain CMake again with -D"
+    )
+    result = tool("build", "--qt-path", str(old), cwd=project)
+    assert end(result) == (
+        1,
+        f"devflow4qt: the project did not accept Qt 6.8.3 in {old} "
+        f"(named by --qt-path): build/dev has Qt 6.10.1 in {new} from plain CMake"
+        f"{again}",
+    )
+    assert end(tool("build", "--qt-path", str(old), cwd=project)) == built(old)
+    assert packages(project) == {old / "lib/cmake"}
+
+
+def test_two_qts_of_which_plain_cmake_has_left_one(
+    tool: Tool, programs: dict[str, Program], old: Path, new: Path, tmp_path: Path
+) -> None:
+    first = f"{ISOLATED}find_package(QT NAMES Qt6 Qt5 REQUIRED)\n"
+    project = write_project(tmp_path / "demo", first + BROKEN)
+    options = ["-G", "Ninja", f"-D{PREFIXES}={new}"]
+    assert plain_cmake(programs, project, *options).returncode == 1
+    write_project(project, EITHER)
+    result = tool("build", "--qt-path", str(old), cwd=project)
+    assert end(result) == (
+        1,
+        f"devflow4qt: CMake has taken Qt 6.10.1 in {new} and Qt 6.8.3 in {old} "
+        "for one build in build/dev; run the command again, which configures "
+        "build/dev anew, so give the variables of plain CMake again with -D",
+    )
+    assert end(tool("build", "--qt-path", str(old), cwd=project)) == built(old)
+
+
+@pytest.mark.parametrize("first", ["--qt-path={qt}", "-DQt6_DIR={qt}/lib/cmake/Qt6"])
+def test_plain_cmake_after_a_failed_run_with_a_name(
+    *,
+    first: str,
+    tool: Tool,
+    programs: dict[str, Program],
+    old: Path,
+    new: Path,
+    tmp_path: Path,
+) -> None:
+    """What the developer did last counts, not the name in the record."""
+    project = write_project(tmp_path / "demo", BROKEN)
+    assert tool("build", first.format(qt=old), cwd=project).status == 1
+    direct = f"-DQt6_DIR={new}/lib/cmake/Qt6"
+    assert plain_cmake(programs, project, direct).returncode == 1
+    write_project(project, CORE)
+    assert end(tool("build", cwd=project)) == built(new, "6.10.1")
+    record = read_record(project / "build/dev")
+    assert record
+    assert record.qt_path == ""
+
+
+def test_a_run_that_is_stopped_keeps_its_name(
+    start: Callable[..., subprocess.Popen[bytes]],
+    tool: Tool,
+    old: Path,
+    new: Path,
+    tmp_path: Path,
+) -> None:
+    wait = 'message(NOTICE "waiting")\nexecute_process(COMMAND sleep 60)\n'
+    project = write_project(tmp_path / "demo", CORE + wait)
+    options = ["--qt-path", str(old)]
+    process = start("build", *options, cwd=project, stderr=subprocess.PIPE)
+    assert process.stderr
+    assert b"waiting\n" in iter(process.stderr.readline, b"")
+    process.terminate()
+    assert process.wait(timeout=30) == 1
+    write_project(project, CORE)
+    result = tool("build", cwd=project, env={PREFIXES: str(new)})
+    assert end(result) == built(old)
+
+
+# A folder that has its Qt already keeps the name.
+
+
+def test_the_record_keeps_the_path(tool: Tool, old: Path, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo", CORE)
+    link = tmp_path / "link"
+    link.symlink_to(old)
+    for options, path in (
+        (["--qt-path", str(old)], old),
+        ([], old),
+        (["--qt-path", str(link)], link),
+        ([f"-DQt6_DIR={old}/lib/cmake/Qt6"], link),
+    ):
+        result = tool("build", *options, cwd=project)
+        assert result.status == 0
+        handed_over = f"env Qt6_ROOT={path} QT_ROOT={path} " in result.err
+        assert handed_over == ("--qt-path" in options)
+        record = read_record(project / "build/dev")
+        assert record
+        assert record.qt_path == str(path)
+
+
+# What the tool says about ~/Qt when nobody has named a Qt.
+
+
+@pytest.mark.parametrize("below", ["", "src"])
+@pytest.mark.scenario("build", "Qt of the system")
+def test_the_qt_of_the_system(
+    *,
+    below: str,
+    tool: Tool,
+    programs_home: Path,
+    home: Path,
+    system: Path,
+    tmp_path: Path,
+) -> None:
+    project = write_project(tmp_path / "a demo", CORE, files={"src/a.txt": ""})
+    kit = fake_qt(home / f"Qt/6.8.3/{KIT}", "6.8.3")
+    env = {PREFIXES: str(system)}
+    here = project / below
+    result = tool("build", "-DDEMO=a b", cwd=here, env=env)
+    assert end(result) == built(system, "6.4.2")
+    folder = f"'{project}/build/dev'" if below else "build/dev"
+    command = f"rm -r {folder} && devflow4qt build --qt-path {kit} '-DDEMO=a b'"
+    said = [f"project: {project}"] if below else []
+    assert notices(result.err) == [
+        *said,
+        f"CMake has taken Qt 6.4.2 in {system} for build/dev, and ~/Qt also has "
+        f"Qt 6.8.3 in {kit}; to build with Qt 6.8.3: {command}",
+    ]
+    assert notices(tool("build", cwd=here, env=env).err) == said
+    run_as_user(command, here, programs_home, env)
+    record = read_record(project / "build/dev")
+    assert record
+    assert record.qt == Qt(kit / "lib/cmake/Qt6", "6.8.3")
+    assert read_cache(project / "build/dev")["DEMO"] == "a b"
+
+
+def test_several_qts_in_the_home_folder(
+    tool: Tool, home: Path, system: Path, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", BROKEN)
+    versions = ("6.10.1", "6.8.3", "6.4.2")
+    kits = [
+        fake_qt(home / "Qt" / version / KIT, version, ("Core", "Gui"))
+        for version in versions
+    ]
+    assert tool("build", "-DDEMO=ON", cwd=project).status == 1
+    write_project(project, CORE)
+    # The one that is taken is not another one, and a failed run has set a variable.
+    link = tmp_path / "link"
+    link.symlink_to(kits[1])
+    result = tool("build", cwd=project, env={PREFIXES: str(link)})
+    assert notices(result.err) == [
+        f"CMake has taken Qt 6.8.3 in {link} for build/dev, and ~/Qt also has "
+        f"Qt 6.10.1 in {kits[0]}, Qt 6.4.2 in {kits[2]}; to build with Qt 6.10.1: "
+        f"rm -r build/dev && devflow4qt build --qt-path {kits[0]} -DDEMO=ON"
+    ]
+
+
+@pytest.mark.parametrize("who", ["--qt-path", "option", "preset", "failed run"])
+def test_no_notice_when_a_qt_was_named(
+    who: str, tool: Tool, home: Path, old: Path, tmp_path: Path
+) -> None:
+    fake_qt(home / f"Qt/6.10.1/{KIT}", "6.10.1")
+    project = write_project(tmp_path / "demo", CORE)
+    options = {"--qt-path": [f"--qt-path={old}"], "option": [f"-D{PREFIXES}={old}"]}
+    if who == "preset":
+        write_presets(project, {"name": "dev", "cacheVariables": {PREFIXES: str(old)}})
+    if who == "failed run":
+        write_project(project, BROKEN)
+        assert tool("build", f"--qt-path={old}", cwd=project).status == 1
+        write_project(project, CORE)
+    result = tool("build", *options.get(who, []), cwd=project)
+    assert (result.status, notices(result.err)) == (0, [])
+
+
+def test_no_notice_without_a_qt(tool: Tool, home: Path, tmp_path: Path) -> None:
+    fake_qt(home / f"Qt/6.10.1/{KIT}", "6.10.1")
+    project = write_project(tmp_path / "demo", STEP)
+    result = tool("build", cwd=project)
+    assert (end(result), notices(result.err)) == ((0, BUILT), [])
+
+
+@pytest.mark.parametrize("more", ["", "/other:"])
+def test_a_preset_that_only_passes_on_the_folders_of_the_caller(
+    more: str, tool: Tool, home: Path, system: Path, tmp_path: Path
+) -> None:
+    """Then nobody has named a Qt, so the notice is there."""
+    fake_qt(home / f"Qt/6.10.1/{KIT}", "6.10.1")
+    project = write_project(tmp_path / "demo", CORE)
+    variables = {PREFIXES: f"{more}$penv{{{PREFIXES}}}"}
+    write_presets(project, {"name": "dev", "environment": variables})
+    result = tool("build", cwd=project, env={PREFIXES: str(system)})
+    assert result.status == 0
+    assert len(notices(result.err)) == 1
+
+
+def test_a_preset_that_adds_a_folder_for_cmake(
+    *, tool: Tool, home: Path, system: Path, new: Path, old: Path, tmp_path: Path
+) -> None:
+    fake_qt(home / f"Qt/6.10.1/{KIT}", "6.10.1")
+    project = write_project(tmp_path / "demo", CORE)
+    variables = {PREFIXES: f"{old}:$penv{{{PREFIXES}}}"}
+    write_presets(project, {"name": "dev", "environment": variables})
+    env = {PREFIXES: str(system)}
+    result = tool("build", cwd=project, env=env)
+    assert (result.status, notices(result.err)) == (0, [])
+    assert result.last.endswith(f" with Qt 6.8.3 in {old}")
+    (project / "build").rename(tmp_path / "first")
+    write_project(project, NEWER)
+    result = tool("build", cwd=project, env={PREFIXES: str(new)})
+    assert result.status == 1
+    assert f"did not accept Qt 6.8.3 in {old} (named by the preset 'dev'): " in (
+        result.last
+    )
+
+
+def test_a_build_folder_that_must_not_be_removed(
+    tool: Tool, home: Path, system: Path, tmp_path: Path
+) -> None:
+    kit = fake_qt(home / f"Qt/6.8.3/{KIT}", "6.8.3")
+    project = write_project(tmp_path / "work/demo", CORE)
+    folder = tmp_path / "work/out"
+    write_presets(project, {"name": "dev", "binaryDir": str(folder)})
+    result = tool("build", cwd=project, env={PREFIXES: str(system)})
+    assert result.status == 0
+    assert notices(result.err) == [
+        f"CMake has taken Qt 6.4.2 in {system} for {folder}, and ~/Qt also has "
+        f"Qt 6.8.3 in {kit}; a new build folder gets one with --qt-path FOLDER"
+    ]
+
+
+def test_the_notice_after_plain_cmake_has_failed(
+    tool: Tool, programs: dict[str, Program], home: Path, system: Path, tmp_path: Path
+) -> None:
+    """Its variables are only in the folder that the command removes."""
+    kit = fake_qt(home / f"Qt/6.8.3/{KIT}", "6.8.3")
+    project = write_project(tmp_path / "demo", BROKEN)
+    assert plain_cmake(programs, project, "-G", "Ninja", "-DX=1").returncode == 1
+    write_project(project, CORE)
+    result = tool("build", cwd=project, env={PREFIXES: str(system)})
+    assert result.status == 0
+    (notice,) = notices(result.err)
+    assert notice.endswith(
+        f"; the variables of plain CMake get lost; to build with Qt 6.8.3: "
+        f"rm -r build/dev && devflow4qt build --qt-path {kit}"
+    )

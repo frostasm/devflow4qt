@@ -8,6 +8,7 @@ import shutil
 from collections.abc import Generator, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Final
 
@@ -32,7 +33,21 @@ from devflow4qt.output import COMMAND, Output, Status, ToolError, shown
 from devflow4qt.presets import Preset, ask_preset, list_presets
 from devflow4qt.process import Command, Value, Variable, ask, run
 from devflow4qt.programs import Program, find_programs
-from devflow4qt.qt import Qt, qts_of_files, real_path
+from devflow4qt.qt import (
+    Qt,
+    installed_qts,
+    qts_of_cache,
+    qts_of_files,
+    real_path,
+)
+from devflow4qt.qt_choice import (
+    Choice,
+    QtRefusedError,
+    check_taken,
+    choice_of_options,
+    choice_with_preset,
+    names_a_qt,
+)
 
 SUMMARY: Final = "configure the project and build it"
 
@@ -58,9 +73,11 @@ folder build/NAME of the project, or in the one that the preset NAME of the
 project names. It configures in every run and prints each command that it
 starts, so plain CMake can work in the same folder. A build folder that is
 already there keeps its settings, also one that plain CMake has made; those of
-a preset count in every run. The Qt is the one that CMake finds. The first run
-installs CMake and Ninja with uv into ~/.local/share/devflow4qt, or below
-XDG_DATA_HOME.
+a preset count in every run. The first run installs CMake and Ninja with uv
+into ~/.local/share/devflow4qt, or below XDG_DATA_HOME.
+
+The Qt of a new build folder is that of --qt-path, else the one that a preset
+or -D names, else the one that CMake finds. The folder keeps it.
 
 Into a pipe or a file, CMake and Ninja are asked to leave out progress and
 status messages; warnings, errors and the output of build steps stay. After a
@@ -79,6 +96,8 @@ examples, in the folder of a project or below it:
       a Debug build in build/asan, to find errors while its programs run
   {COMMAND} build -DBUILD_TESTING=OFF
       set a variable of CMake; it stays in build/dev
+  {COMMAND} build --qt-path ~/Qt/6.8.3/gcc_64
+      build with this Qt in a new build folder
   {COMMAND} build --verbose >build.log 2>&1
       save a complete run, with all that CMake and Ninja print, in build.log
 """
@@ -167,6 +186,21 @@ class _Found:
         """The `-D` of the failed runs."""
         return self.record.defines if self.record else ()
 
+    @property
+    def qt_path(self) -> Path | None:
+        """`--qt-path` of the runs before, unless plain CMake has configured since."""
+        plain = self.content in (Content.PLAIN, Content.PLAIN_FAILED)
+        if plain or self.record is None or not self.record.qt_path:
+            return None
+        return Path(self.record.qt_path)
+
+    @property
+    def left_qts(self) -> list[Qt] | None:
+        """What a failed run of plain CMake has left as the Qt; None without such a run."""
+        if self.content is not Content.PLAIN_FAILED:
+            return None
+        return qts_of_cache(self.cache)
+
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Add the options that only this command has."""
@@ -188,6 +222,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="set a variable of CMake, which stays in the build folder; "
         "can be given several times (default: none)",
     )
+    parser.add_argument(
+        "--qt-path",
+        metavar="FOLDER",
+        type=_folder,
+        help="folder of the Qt for a new build folder, such as ~/Qt/6.8.3/gcc_64 "
+        "(default: the Qt that a preset or -D names, else the one that CMake finds)",
+    )
 
 
 def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
@@ -206,29 +247,49 @@ def build(arguments: argparse.Namespace, project: Path, output: Output) -> str:
         ToolError: A setting is wrong, something is missing, or configuring or building
             has failed.
     """
+    qt_path = arguments.qt_path and arguments.qt_path.absolute()
+    choice = choice_of_options(qt_path, _values(arguments.defines), project)
     programs = find_programs((_CMAKE, _NINJA), project, output)
     cmake, ninja = (str(programs[name].path) for name in (_CMAKE, _NINJA))
     chosen = _choose_build(arguments.preset, project, programs, output)
+    choice = choice_with_preset(choice, chosen.preset, project)
     folder = project / chosen.place
     check_place(folder, project)
     with locked(folder, output) as lock:
         _check_owner(arguments, chosen, project)
-        found = _look_into(folder, project)
+        found, choice = _count_failed_runs(
+            _look_into(folder, project), choice, arguments.defines, project
+        )
         options = _configure_options(chosen, found, arguments.defines, ninja)
         if output.short:
             options.append(_LOG_LEVEL)
-        with _kept_new(folder, found, project, arguments.defines):
+        variables = _configure_variables(chosen, found, options, choice)
+        with _kept_new(folder, found, project, arguments.defines, choice.path):
             request_model(folder)
-            variables = _configure_variables(chosen, found, options)
             command = Command((cmake, *options), project, variables)
-            if run(command, output, lock=lock):
+            failed = run(command, output, lock=lock)
+            model = None if failed else read_model(folder)
+            if found.is_new:
+                check_taken(
+                    choice,
+                    model,
+                    read_cache(folder),
+                    place=shown(chosen.place),
+                    left=found.left_qts,
+                    again=partial(_with_variables, arguments),
+                )
+            if model is None:
                 raise _failure("configuring", chosen)
-        model = read_model(folder)
         if model.several:
             # The folder stays new, so another generator can still be chosen for it.
             raise _several(chosen, model, cmake, project)
         qt = next(iter(qts_of_files(model.files)), None)
-        write_record(folder, Record(project, accepted=True, qt=qt))
+        kept_path = str(choice.path or found.qt_path or "")
+        write_record(folder, Record(project, accepted=True, qt=qt, qt_path=kept_path))
+        if qt and found.is_new and not choice.expected:
+            _name_other_qts(
+                arguments, found, qt, chosen.place, project=project, output=output
+            )
         if chosen.tool_build:
             _report_settings(chosen, model, output)
         options = _build_options(chosen, arguments.jobs)
@@ -256,6 +317,8 @@ def suggest(arguments: argparse.Namespace, **changes: object) -> str:
         words += ["--project", str(options.project)]
     if options.preset != _DEFAULT_BUILD:
         words += ["--preset", options.preset]
+    if options.qt_path is not None:
+        words += ["--qt-path", str(options.qt_path)]
     words += _define_options(options.defines)
     if options.jobs is not None:
         words += ["--jobs", str(options.jobs)]
@@ -338,7 +401,7 @@ def _check_owner(arguments: argparse.Namespace, chosen: _Build, project: Path) -
         case Owner.OURS | Owner.UNUSED:
             return
         case Owner.MOVED:
-            command = _removal(arguments, chosen.place, project)
+            command = _remove_and(chosen.place, project, suggest(arguments))
             helps = f"remove it and build again: {command}" if command else another
             message = (
                 "the project or its build folder was moved or copied: CMake refuses "
@@ -359,26 +422,6 @@ def _check_owner(arguments: argparse.Namespace, chosen: _Build, project: Path) -
     raise ToolError(message, Status.WRONG)
 
 
-def _removal(arguments: argparse.Namespace, place: Path, project: Path) -> str | None:
-    """Return the command that removes a build folder and builds again.
-
-    Args:
-        arguments: The options of the run.
-        place: The build folder as CMake gets it, from the folder of the project.
-        project: The folder of the project.
-
-    Returns:
-        The command for the folder where the user is; None when no command may be shown
-        that removes the folder.
-    """
-    folder = project / place
-    if not is_disposable(folder, project):
-        return None
-    if not Path.cwd().samefile(project):
-        place = folder
-    return f"rm -r {shlex.quote(str(place))} && {suggest(arguments)}"
-
-
 def _look_into(folder: Path, project: Path) -> _Found:
     cache, record = read_cache(folder), read_record(folder)
     # Beside a cache of this project, a record of another one is left from before the
@@ -386,6 +429,44 @@ def _look_into(folder: Path, project: Path) -> _Found:
     if record and real_path(record.project) != real_path(project):
         record = None
     return _Found(find_content(folder, cache, record), cache, record)
+
+
+def _count_failed_runs(
+    found: _Found, choice: Choice, defines: Sequence[str], project: Path
+) -> tuple[_Found, Choice]:
+    """Let the names of a Qt of the failed runs count when this run has none.
+
+    Args:
+        found: What is in the build folder.
+        choice: The names of this run.
+        defines: The `-D` of this run.
+        project: The folder of the project.
+
+    Returns:
+        What was found, without the names of the failed runs when this run has its own,
+        and the names that count.
+
+    Raises:
+        ToolError: A Qt that a failed run was given is gone.
+    """
+    if choice.expected and found.is_new and found.record:
+        # A direct name wins over CMAKE_PREFIX_PATH, so other libraries in it can stay.
+        record = _without_qt(found.record, project, prefixes=not choice.is_direct)
+        return replace(found, record=record), choice
+    if found.is_retry:
+        values = _values([*found.defines, *defines])
+        choice = choice_of_options(found.qt_path, values, project, " of a failed run")
+    return found, choice
+
+
+def _without_qt(record: Record, project: Path, *, prefixes: bool) -> Record:
+    """Return a record without what names a Qt, as `names_a_qt` tells it."""
+    others = [
+        define
+        for define in record.defines
+        if not names_a_qt(*_parts(define), project, prefixes=prefixes)
+    ]
+    return replace(record, qt_path="", defines=tuple(others))
 
 
 def _configure_options(
@@ -408,7 +489,7 @@ def _configure_options(
         # CMake forgets the cache, so it gets the options of the failed runs again.
         options, cache = ["--fresh", *options], {}
         defines = _last_ones([*found.defines, *defines])
-    there = {**cache, **values, **dict(map(_parts, defines))}
+    there = {**cache, **values, **_values(defines)}
     options += _settings(chosen, found, there, ninja)
     return options + _define_options(defines)
 
@@ -443,21 +524,26 @@ def _settings(
 
 
 def _configure_variables(
-    chosen: _Build, found: _Found, options: Sequence[str]
+    chosen: _Build, found: _Found, options: Sequence[str], choice: Choice
 ) -> Mapping[str, Value]:
     """Return the variables that configuring gets besides those of the caller.
 
     CMake reads those of the sanitizers only for what its cache does not have yet, so a
-    folder that is configured as it is does not get them.
+    folder that is configured as it is does not get them. Such a folder has a Qt too, and
+    gets the variables for one only with `--qt-path`.
 
     Args:
         chosen: What is built.
         found: What is in its folder.
         options: The options of CMake for configuring.
+        choice: What names a Qt.
     """
-    if chosen.tool_build != _SANITIZED_BUILD or found.keeps_settings:
-        return chosen.variables
-    return {**chosen.variables, **_sanitizer_variables(options)}
+    variables = dict(chosen.variables)
+    if chosen.tool_build == _SANITIZED_BUILD and not found.keeps_settings:
+        variables |= _sanitizer_variables(options)
+    if found.is_new or choice.path:
+        variables |= choice.variables
+    return variables
 
 
 def _sanitizer_variables(options: Sequence[str]) -> dict[str, Value]:
@@ -562,7 +648,11 @@ def _build_command(
 
 @contextmanager
 def _kept_new(
-    folder: Path, found: _Found, project: Path, defines: Sequence[str]
+    folder: Path,
+    found: _Found,
+    project: Path,
+    defines: Sequence[str],
+    qt_path: Path | None,
 ) -> Generator[None]:
     """Let a new folder stay new, however configuring ends inside.
 
@@ -574,6 +664,7 @@ def _kept_new(
         found: What was in it; one that is not new keeps its record.
         project: The folder of the project.
         defines: The `-D` of this run.
+        qt_path: The `--qt-path` that counts for this run.
     """
     if not found.is_new:
         yield
@@ -581,17 +672,85 @@ def _kept_new(
     tried = Record(
         project,
         accepted=False,
+        qt_path=str(qt_path or ""),
         defines=_last_ones([*found.defines, *defines]),
         cache_time=found.record.cache_time if found.record else 0,
     )
     write_record(folder, tried)
+    # A cache with variables from plain CMake stays one of plain CMake: the next run must
+    # not forget them.
+    is_ours = found.content is not Content.PLAIN_FAILED
     try:
         yield
+    except QtRefusedError:
+        # But neither a refused Qt nor its name may come back.
+        tried, is_ours = _without_qt(tried, project, prefixes=True), True
+        raise
     finally:
-        # A cache with variables from plain CMake stays one of plain CMake: the next run
-        # must not forget them.
-        if found.content is not Content.PLAIN_FAILED:
+        if is_ours:
             write_record(folder, replace(tried, cache_time=_cache_time(folder)))
+
+
+def _with_variables(arguments: argparse.Namespace, variables: Mapping[str, str]) -> str:
+    """Return the command of a run with variables of CMake instead of `--qt-path`."""
+    more = [f"{name}={value}" for name, value in variables.items()]
+    defines = _last_ones([*arguments.defines, *more])
+    return suggest(arguments, qt_path=None, defines=defines)
+
+
+def _name_other_qts(
+    arguments: argparse.Namespace,
+    found: _Found,
+    qt: Qt,
+    place: Path,
+    *,
+    project: Path,
+    output: Output,
+) -> None:
+    """Tell which other Qts are in `~/Qt`, after nobody has named the one that was taken.
+
+    The notice has the command that builds with the newest of them.
+
+    Args:
+        arguments: The options of the run.
+        found: What was in the build folder.
+        qt: The Qt that CMake has taken for it.
+        place: The build folder, from the folder of the project.
+        project: The folder of the project.
+        output: Where the notice goes.
+    """
+    others = [other for other in installed_qts(Path.home()) if not other.is_same(qt)]
+    if not others:
+        return
+    newest = others[0]
+    defines = _last_ones([*found.defines, *arguments.defines])
+    command = suggest(arguments, qt_path=newest.folder, defines=defines)
+    helps = "a new build folder gets one with --qt-path FOLDER"
+    if line := _remove_and(place, project, command):
+        helps = f"to build with Qt {newest.version}: {line}"
+        if found.content is Content.PLAIN_FAILED:
+            helps = f"the variables of plain CMake get lost; {helps}"
+    output.notice(
+        f"CMake has taken {qt} for {shown(place)}, and ~/Qt also has "
+        f"{', '.join(map(str, others))}; {helps}"
+    )
+
+
+def _remove_and(place: Path, project: Path, command: str) -> str | None:
+    """Return the line that removes a build folder and then runs a command.
+
+    Args:
+        place: The build folder, from the folder of the project.
+        project: The folder of the project.
+        command: What follows, for the folder where the user is.
+
+    Returns:
+        The line; None when the tool may not show one that removes this folder.
+    """
+    if not is_disposable(project / place, project):
+        return None
+    folder = place if Path.cwd().samefile(project) else project / place
+    return f"rm -r {shlex.quote(str(folder))} && {command}"
 
 
 def _cache_time(folder: Path) -> int:
@@ -609,6 +768,13 @@ def _define(text: str) -> str:
     raise argparse.ArgumentTypeError(f"it has to be {_DEFINE_FORM}, not {text!r}")
 
 
+def _folder(text: str) -> Path:
+    """Accept the value of `--qt-path`."""
+    if text:
+        return Path(text)
+    raise argparse.ArgumentTypeError("FOLDER must not be empty")
+
+
 def _parts(define: str) -> tuple[str, str]:
     """Return the variable and the value of NAME=VALUE or NAME:TYPE=VALUE."""
     name, _, value = define.partition("=")
@@ -618,6 +784,11 @@ def _parts(define: str) -> tuple[str, str]:
 def _last_ones(defines: Iterable[str]) -> tuple[str, ...]:
     """Return the values that count: the last one for each variable."""
     return tuple({_parts(define)[0]: define for define in defines}.values())
+
+
+def _values(defines: Iterable[str]) -> dict[str, str]:
+    """Return the value of each variable; the last one counts."""
+    return dict(map(_parts, defines))
 
 
 def _define_options(defines: Iterable[str]) -> list[str]:
@@ -644,5 +815,5 @@ def _several(chosen: _Build, model: Model, cmake: str, project: Path) -> ToolErr
 
 def _success(chosen: _Build, model: Model, qt: Qt | None) -> str:
     build_type = model.build_type or "no build type"
-    with_qt = f"with Qt {qt.version} in {shown(qt.folder)}" if qt else "without Qt 6"
+    with_qt = f"with {qt}" if qt else "without Qt 6"
     return f"built {shown(chosen.place)} ({build_type}) {with_qt}"

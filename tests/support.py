@@ -216,13 +216,20 @@ def write_presets(
     _write(folder / file, json.dumps(content))
 
 
-def fake_qt(folder: Path, version: str, modules: Sequence[str] = ("Core",)) -> Path:
+def fake_qt(
+    folder: Path,
+    version: str,
+    modules: Sequence[str] = ("Core",),
+    *,
+    libraries: str = "lib",
+) -> Path:
     """Write a stand-in for a Qt 6 that `find_package()` takes like a real one.
 
     Args:
         folder: The folder of the Qt, as a user names it.
         version: The version of the Qt and of its modules.
         modules: The names of its modules, without `Qt6`.
+        libraries: The folder in it that holds `cmake/`.
 
     Returns:
         The folder of the Qt.
@@ -235,7 +242,7 @@ def fake_qt(folder: Path, version: str, modules: Sequence[str] = ("Core",)) -> P
             "ConfigVersionImpl.cmake": _VERSION_IMPL.replace("@VERSION@", version),
         }
         for name, content in files.items():
-            _write(folder / "lib/cmake" / package / f"{package}{name}", content)
+            _write(folder / libraries / "cmake" / package / f"{package}{name}", content)
     return folder
 
 

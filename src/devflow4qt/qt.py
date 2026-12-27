@@ -6,9 +6,9 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, override
 
-from devflow4qt.output import Status, ToolError, unreadable
+from devflow4qt.output import Status, ToolError, shown, unreadable
 
 _PACKAGE: Final = "Qt6"
 _CONFIG: Final = "Config.cmake"
@@ -18,9 +18,9 @@ _VERSION: Final = re.compile(
 )
 # The variables that name the folder of Qt6Config.cmake, and those that name a
 # folder above it. Both are direct names.
-_FOLDER_VARIABLES: Final = ("Qt6_DIR", "QT_DIR")
-_ROOT_VARIABLES: Final = ("Qt6_ROOT", "QT_ROOT")
-_PREFIX_VARIABLE: Final = "CMAKE_PREFIX_PATH"
+FOLDER_VARIABLES: Final = ("Qt6_DIR", "QT_DIR")
+ROOT_VARIABLES: Final = ("Qt6_ROOT", "QT_ROOT")
+PREFIX_VARIABLE: Final = "CMAKE_PREFIX_PATH"
 # The packages that are libraries although their names end in "Tools"; the others
 # with this end have the programs of the computer that builds.
 _TOOLS_LIBRARIES: Final = tuple(
@@ -59,6 +59,11 @@ class Qt:
         if folder.parent.name == "lib":  # lib/<arch>
             return folder.parent.parent
         return folder
+
+    @override
+    def __str__(self) -> str:
+        """Return the Qt as a message names it."""
+        return f"Qt {self.version} in {shown(self.folder)}"
 
     @property
     def _identity(self) -> tuple[Path, str]:
@@ -156,12 +161,21 @@ def installed_qts(home: Path) -> list[Qt]:
     return sorted(found, key=_numbers, reverse=True)
 
 
+def qts_in(folder: Path) -> list[Qt]:
+    """Return the Qts below the folders in a folder, such as the kits of one version.
+
+    A folder that cannot be read is skipped.
+    """
+    return [qt for entry in sorted(folder.glob("*")) if (qt := _qt_if_readable(entry))]
+
+
 def named_by(
     values: Mapping[str, str],
     by: str,
     *,
     environment: bool,
     skip: Collection[Path] = (),
+    base: Path = Path(),
 ) -> list[Named]:
     """Return the Qts that variables name.
 
@@ -171,7 +185,8 @@ def named_by(
         by: What has set them, as a message says it.
         environment: Whether these are variables of the environment, which CMake
             splits at `:`; it splits those of the cache at `;`.
-        skip: Folders of `CMAKE_PREFIX_PATH` that do not count.
+        skip: Folders of `CMAKE_PREFIX_PATH` that do not count, as the value has them.
+        base: The folder where CMake runs, from which a relative path counts.
 
     Returns:
         The direct names first. A value without a Qt names nothing. Of the folders of
@@ -183,18 +198,18 @@ def named_by(
     """
     separator = ":" if environment else ";"
     direct = [
-        qt_at(Path(value))
-        for name in _FOLDER_VARIABLES
+        qt_at(folder)
+        for name in FOLDER_VARIABLES
         # An empty value would be the current folder.
-        if (value := values.get(name)) and _has_config(Path(value))
+        if (value := values.get(name)) and _has_config(folder := _path_in(base, value))
     ]
-    for name in _ROOT_VARIABLES:
+    for name in ROOT_VARIABLES:
         items = values.get(name, "").split(separator)
-        below = (qt_below(Path(item)) for item in items if item)
+        below = (qt_below(_path_in(base, item)) for item in items if item)
         direct.append(next((qt for qt in below if qt), None))
     prefixes = [
-        _qt_if_readable(Path(item))
-        for item in values.get(_PREFIX_VARIABLE, "").split(separator)
+        _qt_if_readable(_path_in(base, item))
+        for item in values.get(PREFIX_VARIABLE, "").split(separator)
         if item and Path(item) not in skip
     ]
     return [Named(qt, by, direct=True) for qt in direct if qt] + [
@@ -256,7 +271,7 @@ def qts_of_cache(cache: Mapping[str, str]) -> list[Qt]:
         The Qts of `Qt6_DIR` and `QT_DIR` first, then those of the modules.
     """
     qts = [
-        qt_at(Path(value)) for name in _FOLDER_VARIABLES if (value := cache.get(name))
+        qt_at(Path(value)) for name in FOLDER_VARIABLES if (value := cache.get(name))
     ]
     for name, value in cache.items():
         package = name.removesuffix("_DIR")
@@ -282,6 +297,12 @@ def is_module(config: Path) -> bool:
     version = _minor(_version_of(config.parent, package))
     beside = config.parent.parent / _PACKAGE
     return bool(version) and version == _minor(_version_of(beside, _PACKAGE))
+
+
+def _path_in(base: Path, value: str) -> Path:
+    """Return the folder that a variable names; CMake replaces `~` in it too."""
+    # Unlike `Path.expanduser()`, this does not raise for a user who is not there.
+    return base / os.path.expanduser(value)  # noqa: PTH111
 
 
 def _has_config(cmake_folder: Path) -> bool:
@@ -330,4 +351,4 @@ def _different(qts: Iterable[Qt | None]) -> list[Qt]:
 
 
 def _described(name: Named) -> str:
-    return f"{name.by} names Qt {name.qt.version} in {name.qt.folder}"
+    return f"{name.by} names {name.qt}"

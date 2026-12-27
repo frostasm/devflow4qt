@@ -113,6 +113,12 @@ def test_qt_below_the_folder_of_its_config(tmp_path: Path) -> None:
     assert qt_below(cmake_folder) == Qt(cmake_folder, "6.8.3")
 
 
+def test_a_qt_in_a_message() -> None:
+    assert str(Qt(Path("/a b/lib/cmake/Qt6"), "6.8.3")) == "Qt 6.8.3 in /a b"
+    # It stays one line.
+    assert str(Qt(Path("/a\nb/lib/cmake/Qt6"), "6.8.3")) == r"Qt 6.8.3 in '/a\nb'"
+
+
 @pytest.mark.parametrize("machine", ["x86_64", "aarch64"])
 def test_qt_below_for_this_computer(
     machine: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
