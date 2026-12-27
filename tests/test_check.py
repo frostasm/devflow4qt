@@ -4,6 +4,7 @@ import importlib.util
 import json
 import platform
 import re
+import signal
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -13,6 +14,7 @@ from types import ModuleType
 
 import pytest
 
+from tests.processes import requests_heard
 from tests.support import git, not_as_root
 
 SCRIPT = Path(__file__).parents[1] / "scripts/check.py"
@@ -376,6 +378,49 @@ def test_an_interrupted_check_saves_and_removes_nothing(
     with pytest.raises(KeyboardInterrupt):
         check.run()
     assert record(repository).read_bytes() == before
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_the_handlers_are_those_from_before(check: Check, status: int) -> None:
+    requests = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    during: list[object] = []
+    check.steps.during = lambda: during.extend(map(signal.getsignal, requests))
+    check.steps.status = status
+    with requests_heard():
+        before = [signal.getsignal(number) for number in requests]
+        assert check.run()[0] == status
+        assert [signal.getsignal(number) for number in requests] == before
+    # While a step runs, SIGTERM and SIGHUP are heard.
+    assert during[1] != before[1]
+    assert during[2] != before[2]
+
+
+def request_to_stop() -> None:
+    """Call the handler of SIGTERM as the signal would, but send no signal."""
+    handler = signal.getsignal(signal.SIGTERM)
+    assert callable(handler)
+    handler(signal.SIGTERM, None)
+
+
+@pytest.mark.parametrize(
+    ("during", "status"),
+    [(lambda: None, 0), (request_to_stop, 143)],
+    ids=["passed", "stopped"],
+)
+def test_the_handlers_of_the_caller_are_put_back(
+    check: Check, during: Callable[[], object], status: int
+) -> None:
+    def own(number: int, frame: object) -> None:
+        pytest.fail("the check has not taken the signal")
+
+    before = {n: signal.signal(n, own) for n in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        check.steps.during = during
+        assert check.run()[0] == status
+        assert [signal.getsignal(number) for number in before] == [own, own]
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
 
 
 @pytest.mark.parametrize(

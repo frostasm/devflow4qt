@@ -13,9 +13,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import FrameType
 from typing import Final, NamedTuple
 
 COMMAND_TIMEOUT_S: Final = 600
@@ -27,6 +28,8 @@ MOST_TEST_PROCESSES: Final = "8"
 STOP_SIGNALS: Final = (signal.SIGINT, signal.SIGTERM, signal.SIGKILL)
 STOP_WAIT_S: Final = 10
 STOP_POLL_S: Final = 0.1
+# Requests to stop that would end the check at once and leave the step running.
+HEARD_SIGNALS: Final = (signal.SIGTERM, signal.SIGHUP)
 # The passed checks, in the common folder of Git, which all worktrees share.
 RECORD_NAME: Final = "full-check.json"
 FINGERPRINT_KEY: Final = "fingerprint"
@@ -48,6 +51,32 @@ class Look(NamedTuple):
     stamps: dict[str, tuple[int, ...]]
 
 
+class _StopRequest(KeyboardInterrupt):
+    """One of HEARD_SIGNALS; whatever handles Ctrl-C handles it too."""
+
+    def __init__(self, number: int) -> None:
+        super().__init__()
+        self.number = number
+
+
+def _raise_stop_request(number: int, frame: FrameType | None) -> None:
+    raise _StopRequest(number)
+
+
+@contextlib.contextmanager
+def _requests_heard() -> Generator[None]:
+    """Raise _StopRequest for HEARD_SIGNALS, but for none that is ignored."""
+    before = {number: signal.getsignal(number) for number in HEARD_SIGNALS}
+    heard = [number for number in before if before[number] is not signal.SIG_IGN]
+    try:
+        for number in heard:
+            signal.signal(number, _raise_stop_request)
+        yield
+    finally:
+        for number in heard:
+            signal.signal(number, before[number])
+
+
 def _group_alive(process: subprocess.Popen[bytes]) -> bool:
     process.poll()  # reaps the step once it ends, so only live processes keep its group
     try:
@@ -60,7 +89,7 @@ def _group_alive(process: subprocess.Popen[bytes]) -> bool:
 def _stop(process: subprocess.Popen[bytes]) -> None:
     for stop_signal in STOP_SIGNALS:
         deadline = time.monotonic() + STOP_WAIT_S
-        # A repeated Ctrl-C moves on to the next signal.
+        # A repeated request to stop, such as Ctrl-C, moves on to the next signal.
         with contextlib.suppress(KeyboardInterrupt):
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, stop_signal)
@@ -334,7 +363,10 @@ def _forget(root: Path, checked: str) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run checks; return 0 on success, 1 on failure, or 2 for invalid usage."""
+    """Run checks; return 0 on success, 1 on failure, or 2 for invalid usage.
+
+    After SIGTERM or SIGHUP, return 128 plus the number of the signal.
+    """
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         UNLESS_PASSED,
@@ -359,7 +391,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             flush=True,
         )
         return 0
-    status = run_checks(root)
+    try:
+        with _requests_heard():
+            status = run_checks(root)
+    except _StopRequest as request:
+        return 128 + request.number
     if status == 0:
         _remember(root, before)
     elif before:
