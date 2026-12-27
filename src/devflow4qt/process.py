@@ -128,9 +128,9 @@ class _Request:
             raise Stopped(self.signal)
 
     @contextmanager
-    def passed_on(self) -> Generator[int]:
+    def passed_on(self, command: Command) -> Generator[int]:
         """Give the end of the pipe that a keeper reads, unless there was a signal."""
-        reader, writer = os.pipe()
+        reader, writer = _open_pipe(command)
         # The handler closes the pipe, so it has to know it before the keeper starts.
         with os.fdopen(reader), FileIO(writer, "w") as self.pipe:
             self.check()
@@ -202,10 +202,11 @@ def run(
 
     Raises:
         Stopped: A signal has asked the tool to stop, or nobody reads the lines any more.
-            Nothing is running any more.
-        ToolError: The system refuses the folder, the arguments or the variables. When it
-            refuses only the program, the keeper says why, and the status is 127. Or the
-            lines cannot be written, and nothing is running any more.
+            Nothing is running any more, unless the signal has come after a success: what
+            that has left behind stays.
+        ToolError: The system refuses the folder, the arguments, the variables or another
+            open file. When it refuses only the program, the keeper says why, and the
+            status is 127. Or the lines cannot be written, and nothing is running any more.
     """
     _request.check()
     output.command(command.text())
@@ -214,17 +215,13 @@ def run(
     flush()
     grace = GRACE if grace is None else grace
     start = time.monotonic()
-    with _request.passed_on() as pipe:
-        held = [pipe] if lock is None else [pipe, lock]
+    count = 0 if lines is None else 1
+    with _below_keeper(command, grace, lock, count=count) as (keeper, looks):
         if lines is None:
-            keeper = _start_keeper(command, grace, held)
-            keeper.wait()
+            for _ in looks:
+                pass
         else:
-            with _captured(command, grace, held, count=1) as (keeper, looks):
-                _print_lines((data for (data,) in looks), lines)
-    if keeper.returncode < 0:  # killed itself, so it could not end the others
-        end_session(keeper.pid, grace)
-    _request.check()
+            _print_lines((data for (data,) in looks), lines)
     status, seconds = shell_status(keeper.returncode), time.monotonic() - start
     what = what or shown(Path(command.args[0]).name)
     output.detail(f"{what} ended with status {status} after {seconds:.1f} seconds")
@@ -267,8 +264,8 @@ def _start_keeper(
 
 
 @contextmanager
-def _captured(
-    command: Command, grace: float, held: Sequence[int], *, count: int
+def _below_keeper(
+    command: Command, grace: float, lock: int | None, *, count: int
 ) -> Generator[tuple[subprocess.Popen[bytes], Iterator[list[bytes]]]]:
     """Run a command below a keeper, whose end is the end of the block.
 
@@ -278,38 +275,66 @@ def _captured(
     Args:
         command: As for `_start_keeper()`.
         grace: As for `_start_keeper()`.
-        held: As for `_start_keeper()`.
-        count: 1 to capture standard output, 2 for standard error too.
+        lock: As for `run()`.
+        count: 0 to capture nothing, 1 for standard output, 2 for standard error too.
 
     Yields:
-        The keeper, and what the outputs give, as `_looks()` does.
+        The keeper, and what the outputs give, as `_looks()` does. The block has to take
+        it to its end.
     """
-    with ExitStack() as readers:
+    with _request.passed_on(command) as request, ExitStack() as readers:
         with ExitStack() as writers:
-            pipes = [os.pipe() for _ in range(count + 1)]
-            for reader, writer in pipes:
+            pipes = []
+            for _ in range(count + 1):
+                reader, writer = _open_pipe(command)
                 readers.callback(os.close, reader)
                 writers.callback(os.close, writer)
-            # Only the keeper has the last pipe open, so it tells when the keeper has
-            # ended. To ask the system would collect the keeper, and its number could then
-            # belong to another session before `end_session()` gets it.
+                pipes.append((reader, writer))
+            # Only the keeper has the last one open, so it tells when the keeper has ended.
             *outputs, (life, held_for_life) = pipes
-            keeper = _start_keeper(
-                command, grace, [*held, held_for_life], *(end for _, end in outputs)
-            )
+            held = [request, held_for_life, *([] if lock is None else [lock])]
+            keeper = _start_keeper(command, grace, held, *(end for _, end in outputs))
         texts = [text for text, _ in outputs]
+        has_failed = True
         try:
             yield keeper, _looks(life, texts)
-            _request.check()
-        except BaseException:
-            _request.stop_keeper()
-            for _ in _looks(life, texts):
-                pass  # or the program could wait for a reader instead of ending
-            readers.close()  # so could one that the keeper has left
-            end_session(keeper.pid, grace)
-            raise
+            has_failed = False
         finally:
-            keeper.wait()
+            if has_failed:
+                _request.stop_keeper()
+                for _ in _looks(life, texts):
+                    pass  # or the program could wait for a reader instead of ending
+            readers.close()  # so could one that the keeper has left
+            _collect(keeper, grace, has_failed=has_failed)
+    _request.check()
+
+
+def _open_pipe(command: Command) -> tuple[int, int]:
+    """Return the two ends of a pipe that the start of a command needs."""
+    try:
+        return os.pipe()
+    except OSError as error:
+        raise _cannot_start(command, error) from error
+
+
+def _collect(
+    keeper: subprocess.Popen[bytes], grace: float, *, has_failed: bool
+) -> None:
+    """Wait for the end of a keeper, end what a failure has left, and then collect it.
+
+    A success may leave something behind. That stays also when a signal comes only after
+    the look at how the keeper has ended.
+    """
+    if hasattr(os, "waitid"):
+        # Leaves the keeper its number, or `end_session()` could hit another session.
+        ended = os.waitid(os.P_PID, keeper.pid, os.WEXITED | os.WNOWAIT)
+        was_killed = ended is not None and ended.si_code != os.CLD_EXITED
+    else:  # Python 3.12 on macOS
+        was_killed = keeper.wait() < 0
+    # A keeper that was killed could not end the others.
+    if has_failed or was_killed or _request.signal is not None:
+        end_session(keeper.pid, grace)
+    keeper.wait()
 
 
 def _looks(life: int, texts: Sequence[int]) -> Iterator[list[bytes]]:
@@ -421,18 +446,13 @@ def _ask_below_keeper(
     """Do what `ask()` does with a lock."""
     deadline = time.monotonic() + limit
     answer = (bytearray(), bytearray())
-    with (
-        _request.passed_on() as pipe,
-        _captured(command, GRACE, [pipe, lock], count=2) as (keeper, looks),
-    ):
+    with _below_keeper(command, GRACE, lock, count=2) as (keeper, looks):
         for look in looks:
             for text, part in zip(answer, look, strict=True):
                 text.extend(part)
             _request.check()
             if time.monotonic() >= deadline:
                 raise _no_answer(command, limit)
-    if keeper.returncode < 0:  # killed itself, so it could not end the others
-        end_session(keeper.pid, GRACE)
     status = shell_status(keeper.returncode)
     # Read as `subprocess` does it without a lock.
     texts = [
@@ -467,6 +487,8 @@ def _cannot_start(command: Command, error: OSError) -> ToolError:
     what = shown(command.args[0])
     if error.errno == errno.E2BIG:
         helps = "give shorter arguments, or unset long variables of the environment"
+    elif error.errno in (errno.EMFILE, errno.ENFILE):
+        helps = "allow more of them with ulimit -n, or close other programs"
     elif error.filename == command.folder:
         what += f" in {shown(command.folder)}"
         helps = "make sure that this folder is there and can be opened"

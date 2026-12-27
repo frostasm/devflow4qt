@@ -201,7 +201,8 @@ def test_stopped_during_a_test(start: Start, mark: str, tmp_path: Path) -> None:
     folder = project / "build/dev"
     process = start("test", cwd=project, stdout=subprocess.PIPE, stderr=-1)
     wait_until((folder / "ready").exists)
-    assert len(marked(mark)) == 2  # `net` and its server
+    # `net` and its server, which has no arguments to see while it becomes `sleep`.
+    wait_until(lambda: len(marked(mark)) == 2)
     ctest = Path("/proc", (folder / "ctest").read_text(encoding="utf-8").strip())
     assert (ctest / "comm").read_text(encoding="utf-8") == "ctest\n"
     assert stopped(process) == (

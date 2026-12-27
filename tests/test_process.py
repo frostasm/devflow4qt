@@ -2,6 +2,7 @@
 
 import fcntl
 import inspect
+import itertools
 import os
 import re
 import resource
@@ -19,6 +20,7 @@ from typing import NamedTuple, TextIO
 
 import pytest
 
+from devflow4qt import keeper as keeper_module
 from devflow4qt import output, process
 from devflow4qt.output import Output, Status, Stopped, ToolError, limit_writing
 from devflow4qt.process import (
@@ -384,6 +386,36 @@ def test_a_text_that_is_too_long_for_the_system(
 
 
 @STARTS
+def test_too_many_open_files(
+    start: Callable[[Command], object], tmp_path: Path
+) -> None:
+    """Whichever file is one too many, those opened before it are closed again."""
+
+    def open_files() -> list[str]:
+        return sorted(file.name for file in Path("/proc/self/fd").iterdir())
+
+    before = open_files()
+    messages = []
+    allowed, most = resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:
+        for limit in itertools.count(3):
+            resource.setrlimit(resource.RLIMIT_NOFILE, (limit, most))
+            try:
+                start(Command(("true",), tmp_path))
+            except ToolError as error:
+                messages.append(str(error))
+            else:
+                break
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (allowed, most))
+    assert open_files() == before
+    assert set(messages) == {
+        "cannot start true: Too many open files; "
+        "allow more of them with ulimit -n, or close other programs"
+    }
+
+
+@STARTS
 def test_the_folder_of_the_command_is_gone(
     start: Callable[[Command], object], tmp_path: Path
 ) -> None:
@@ -728,6 +760,39 @@ def test_a_request_to_stop_ends_a_write_that_has_waited(
     os.close(reader)
 
 
+@pytest.mark.parametrize("options", [(), ("-u",)], ids=["buffered", "unbuffered"])
+def test_a_slow_reader_gets_all_that_the_tool_writes(
+    options: Arguments, tmp_path: Path
+) -> None:
+    """Without a buffer, a write that is woken takes only a part.
+
+    The command line is a text, and the lines of the program are bytes.
+    """
+    woken_often = "from devflow4qt import output\noutput.PATIENCE = 0.01\n"
+    text = "x" * 100_000
+    program = ("printf", r"%s\377\n", text)
+    received = []
+    with subprocess.Popen(
+        [sys.executable, *options, "-c", woken_often + COMMAND_LINE, "shown", *program],
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        pipesize=4096,
+    ) as process:
+        assert process.stdout is not None
+        while data := os.read(process.stdout.fileno(), 4096):
+            received.append(data)
+            time.sleep(0.02)
+    assert process.returncode == 0
+    assert b"".join(received) == (
+        rf"printf '%s\377\n' {text}".encode()
+        + b"\n"
+        + text.encode()
+        + b"\xff\ndevflow4qt: shown\n"
+    )
+
+
 type StartWithLock = Callable[[Command, int], int]
 
 
@@ -1043,15 +1108,20 @@ def test_a_function_that_has_failed_gets_no_more_lines(tmp_path: Path) -> None:
     assert seen == ["a"]
 
 
-def wait_for_the_end_of(keeper: int) -> None:
-    def has_ended() -> bool:
-        try:
-            stat = Path("/proc", str(keeper), "stat").read_text("utf-8")
-        except FileNotFoundError:
-            return True
-        return stat.rpartition(")")[2].split()[0] == "Z"
+ENDED = "Z"  # the state of a process that waits to be collected
 
-    wait_until(has_ended)
+
+def state_of(process: int) -> str | None:
+    """Return the state of a process, None when there is none with this number."""
+    try:
+        stat = Path("/proc", str(process), "stat").read_text("utf-8")
+    except FileNotFoundError:
+        return None
+    return stat.rpartition(")")[2].split()[0]
+
+
+def wait_for_the_end_of(keeper: int) -> None:
+    wait_until(lambda: state_of(keeper) in (ENDED, None))
 
 
 @FAULTS
@@ -1144,9 +1214,21 @@ def test_all_that_waits_at_the_end_of_the_keeper_is_shown(
             wait_for_the_end_of(int(line))
         return True
 
-    script = 'echo $PPID; sleep 0.2; printf "%050000d\\n" 0'
-    run(Command(("sh", "-c", script), tmp_path), Output(), lines=wait)
-    assert capfd.readouterr().out.splitlines()[1:] == ["0" * 50_000]
+    # As much as the pipe holds, which is not the same on every computer.
+    script = """
+import fcntl, os, time
+
+print(os.getppid(), flush=True)
+time.sleep(0.2)
+size = fcntl.fcntl(1, fcntl.F_GETPIPE_SZ)
+os.write(1, b"0" * (size - 1) + b"\\n")
+os.write(2, str(size).encode())
+"""
+    command = Command((sys.executable, "-c", script), tmp_path)
+    assert run(command, Output(), lines=wait) == 0
+    out, err = capfd.readouterr()
+    size = int(err.splitlines()[-1])
+    assert out.splitlines()[1:] == ["0" * (size - 1)]
 
 
 def test_what_a_success_has_left_gets_the_grace_of_the_run(
@@ -1176,9 +1258,12 @@ until [ -e one ] && [ -e two ]; do sleep 0.01; done; echo $PPID
     assert 0.5 <= time.monotonic() - begin < 15
 
 
-def test_waiting_for_a_program_takes_next_to_nothing(tmp_path: Path) -> None:
+@pytest.mark.parametrize("lines", [None, bool], ids=["itself", "lines"])
+def test_waiting_for_a_program_takes_next_to_nothing(
+    lines: Lines | None, tmp_path: Path
+) -> None:
     before = resource.getrusage(resource.RUSAGE_SELF).ru_nvcsw
-    run(Command(("sleep", "1"), tmp_path), Output(), lines=bool)
+    run(Command(("sleep", "1"), tmp_path), Output(), lines=lines)
     # Ten looks a second; a wait without a rest would wake about a thousand times.
     assert resource.getrusage(resource.RUSAGE_SELF).ru_nvcsw - before < 300
 
@@ -1282,14 +1367,85 @@ def test_an_answer_after_the_limit_is_too_late(ask: Ask, tmp_path: Path) -> None
     assert str(error.value) == "sh gave no answer within 0.2 seconds; try it again"
 
 
-@pytest.mark.parametrize(
+BELOW_KEEPER = pytest.mark.parametrize(
     "start",
     [
+        lambda command: run(command, Output()),
         lambda command: run(command, Output(), lines=bool),
         ask_with_lock,
     ],
-    ids=["lines", "question"],
+    ids=["itself", "lines", "question"],
 )
+# Python 3.12 has no `os.waitid()` on macOS.
+WITH_AND_WITHOUT_WAITID = pytest.mark.parametrize(
+    "has_waitid", [True, False], ids=["waitid", "no waitid"]
+)
+
+
+@WITH_AND_WITHOUT_WAITID
+@BELOW_KEEPER
+def test_a_request_to_stop_when_the_keeper_has_ended(
+    start: Callable[[Command], object],
+    has_waitid: bool,
+    mark: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Until somebody has looked how it has ended, what a success has left ends too."""
+    look, wait = os.waitid, subprocess.Popen.wait
+
+    def stop_after(keeper: int) -> None:
+        wait_for_the_end_of(keeper)
+        signal.raise_signal(signal.SIGTERM)
+
+    def late_look(kind: int, keeper: int, options: int) -> os.waitid_result | None:
+        stop_after(keeper)
+        return look(kind, keeper, options)
+
+    def late_wait(keeper: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        stop_after(keeper.pid)
+        return wait(keeper, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", late_wait)
+    if has_waitid:
+        monkeypatch.setattr(os, "waitid", late_look)
+    else:
+        monkeypatch.delattr(os, "waitid")
+    command = Command(("bash", "-c", 'sleep "$0" &', mark), tmp_path)
+    with pytest.raises(Stopped) as stopped, stop_by_signals():
+        start(command)
+    assert marked(mark) == []
+    assert stopped.value.signal == signal.SIGTERM
+
+
+@WITH_AND_WITHOUT_WAITID
+@BELOW_KEEPER
+def test_a_killed_keeper_has_its_number_until_its_session_has_ended(
+    start: Callable[[Command], object],
+    has_waitid: bool,
+    mark: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Afterwards another session could have it, and would be ended too."""
+    keepers: list[tuple[int, str | None]] = []
+
+    def end_session(keeper: int, grace: float) -> None:
+        keepers.append((keeper, state_of(keeper)))
+        keeper_module.end_session(keeper, grace)
+
+    monkeypatch.setattr(process, "end_session", end_session)
+    if not has_waitid:
+        monkeypatch.delattr(os, "waitid")
+    script = 'kill -KILL $PPID; sleep "$0"'
+    start(Command(("bash", "-c", script, mark), tmp_path))
+    assert marked(mark) == []
+    ((number, state),) = keepers
+    assert state == (ENDED if has_waitid else None)
+    assert state_of(number) is None  # it has been collected
+
+
+@BELOW_KEEPER
 def test_a_request_to_stop_that_does_not_interrupt_the_wait(
     start: Callable[[Command], object], mark: str, tmp_path: Path
 ) -> None:
@@ -1490,6 +1646,7 @@ def shown(arguments, project, output):
         run(Command(PROGRAM, project), output, grace=0.3, lines=note)
     except Stopped as stopped:
         raise Stopped(stopped.signal, f"; the last line was {seen[-1]}")
+    return "shown"
 
 
 def interrupted(arguments, project, output):
@@ -1572,11 +1729,12 @@ def test_nobody_reads_the_lines_after_a_request_to_stop(
     ],
     ids=["program", "stubborn"],
 )
+@pytest.mark.parametrize("options", [(), ("-u",)], ids=["buffered", "unbuffered"])
 def test_a_request_to_stop_while_the_reader_takes_nothing(
-    script: str, mark: str, tmp_path: Path
+    options: Arguments, script: str, mark: str, tmp_path: Path
 ) -> None:
-    arguments = (sys.executable, "-c", COMMAND_LINE, "shown", "bash", "-c", script)
-    with started(*arguments, mark, cwd=tmp_path) as process:
+    tool = (sys.executable, *options, "-c", COMMAND_LINE, "shown")
+    with started(*tool, "bash", "-c", script, mark, cwd=tmp_path) as process:
         assert process.stdout is not None
         assert process.stderr is not None
         # The end that writes, to see when it takes no more.
@@ -1620,7 +1778,7 @@ class Interrupted(TextIOWrapper):
         signal.raise_signal(signal.SIGTERM)
 
 
-sys.stderr = Interrupted(sys.stderr.detach(), encoding="utf-8")
+sys.stderr = Interrupted(open(2, "wb", closefd=False), encoding="utf-8")
 cli.COMMANDS = {"build": lambda arguments, project, output: output.notice("a") or "b"}
 cli.find_project = lambda start, named: start
 raise SystemExit(cli.main(["build"]))

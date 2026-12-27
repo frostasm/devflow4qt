@@ -9,7 +9,7 @@ from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
-from io import TextIOWrapper
+from io import RawIOBase, TextIOWrapper
 from pathlib import Path
 from signal import Signals
 from types import FrameType
@@ -161,13 +161,27 @@ def open_streams() -> None:
         if stream is None:
             os.dup2(null, number)
     os.close(null)
-    if sys.stdout is None:
-        sys.stdout = open(1, "w", encoding="utf-8", closefd=False)  # noqa: SIM115
-    if sys.stderr is None:
-        sys.stderr = open(2, "w", encoding="utf-8", closefd=False)  # noqa: SIM115
-    for stream in (sys.stdout, sys.stderr):
-        if isinstance(stream, TextIOWrapper):
-            stream.reconfigure(errors=_KEEP_BYTES)
+    sys.stdout = _prepared(sys.stdout, 1)
+    sys.stderr = _prepared(sys.stderr, 2)
+
+
+def _prepared(stream: TextIO | None, number: int) -> TextIO:
+    """Return a standard stream to which `write()` can write everything.
+
+    Args:
+        stream: The one of Python, None when the caller has closed it.
+        number: Its number.
+    """
+    if stream is None:
+        stream = open(number, "w", encoding="utf-8", closefd=False)  # noqa: SIM115
+    elif isinstance(stream, TextIOWrapper) and isinstance(stream.buffer, RawIOBase):
+        # As with `python -u`. Without a buffer a write that is woken takes only a part,
+        # and Python does not say so.
+        number, encoding = stream.fileno(), stream.encoding
+        stream = open(number, "w", encoding=encoding, closefd=False)  # noqa: SIM115
+    if isinstance(stream, TextIOWrapper):
+        stream.reconfigure(errors=_KEEP_BYTES)
+    return stream
 
 
 class _StuckError(Exception):
@@ -227,6 +241,10 @@ def write(stream: TextIO, text: str | bytes) -> None:
 
     After a request to stop, a stream that does not take the text within `PATIENCE`, or
     that nobody reads any more, leads to nothing from then on.
+
+    Args:
+        stream: Has a buffer, as `open_streams()` leaves the standard ones.
+        text: What to write.
 
     Raises:
         Stopped: Nobody reads the output any more.

@@ -262,7 +262,8 @@ def test_streams_that_the_caller_has_closed(
     assert (tmp_path / "open").read_text("utf-8") == "[0, 1, 2] 0"
 
 
-def test_the_bytes_of_a_path(tmp_path: Path) -> None:
+@pytest.mark.parametrize("options", [(), ("-u",)], ids=["buffered", "unbuffered"])
+def test_the_bytes_of_a_path(options: tuple[str, ...], tmp_path: Path) -> None:
     """They are written as they are; a letter without an encoding is escaped."""
     # A name with a byte that is no text, and a letter that ASCII does not have.
     script = """
@@ -273,7 +274,7 @@ Output().command("errors \\udcff \\xfc")
 Output(dry_run=True).command("output \\udcff \\xfc")
 """
     result = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, *options, "-c", script],
         cwd=tmp_path,
         env={**os.environ, "PYTHONIOENCODING": "ascii"},
         capture_output=True,
