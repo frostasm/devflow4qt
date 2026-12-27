@@ -27,7 +27,8 @@ hold until the tests have ended.
 - **THEN** the log of CTest in the build folder has the output of all three, and `ctest --rerun-failed` there runs the failed one again
 
 ### Requirement: CTest of the build
-CTest SHALL come from the CMake that has configured the build, and get the variables, the build type and the number of jobs of the build, also when the tool only asks it which tests there are.
+CTest SHALL come from the CMake that has configured the build, and get the variables, the build type and the number of jobs of the build, also when the tool only asks it which tests there are. The
+command of this question SHALL be printed only when it fails: the run that is printed asks the same again.
 
 #### Scenario: Another build
 - **WHEN** a preset names a folder outside of `build/` and sets a variable in its `environment`, without which a file in `TEST_INCLUDE_FILES` registers no test, and
@@ -67,7 +68,7 @@ The tool SHALL end with 2 before it configures when CMake is older than 3.21, wh
 line SHALL say what helps.
 
 #### Scenario: Too many names
-- **WHEN** 3000 names of tests are given to `devflow4qt test`
+- **WHEN** 3000 different names of 20 letters are given to `devflow4qt test`
 - **THEN** nothing is configured, no test runs, the exit status is 2, and the last line advises `--label`
 
 #### Scenario: Older CMake of a project
@@ -114,8 +115,8 @@ the build folder, it SHALL have the command that switches it on, for a project t
 - **THEN** no test runs, the exit status is 2, and the command of the last line runs the tests
 
 ### Requirement: Tests of an earlier run
-When testing is switched off for a folder of the project, CMake leaves the list of its tests in the build folder, and CTest goes on running them. When the tool finds such a list in a folder below the build folder, it SHALL
-neither build nor start a test, end with 2, name the folder, and offer the line that removes this file.
+When testing is switched off for a folder of the project, CMake leaves the list of its tests in the build folder, and CTest goes on running them. When the tool finds such lists in folders below the build folder, it SHALL
+neither build nor start a test, end with 2, name the first folder, and offer the line that removes these files.
 
 #### Scenario: Folder that has switched its tests off
 - **WHEN** a folder of a project calls `enable_testing()` for its own tests only with the option `CHILD_TESTS`, the project has other tests, `devflow4qt test` has passed, and `devflow4qt test -DCHILD_TESTS=OFF` runs
