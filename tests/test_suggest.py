@@ -83,7 +83,8 @@ def test_a_suggested_command(given: list[str], text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("command", "samples"), [("build", SAMPLES), ("test", SAMPLES_OF_TEST)]
+    ("command", "samples"),
+    [("build", SAMPLES), ("test", SAMPLES_OF_TEST), ("run", SAMPLES)],
 )
 def test_every_option_is_repeated(
     command: str, samples: Mapping[str, str | None]
@@ -128,6 +129,33 @@ def test_every_option_is_repeated(
 )
 def test_names_and_labels_are_repeated(arguments: Arguments, text: str) -> None:
     assert suggest(arguments) == f"devflow4qt test{text}"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "text"),
+    [
+        (Arguments("run", names=["app"]), " app"),
+        (Arguments("run", behind=["notes.txt"]), " -- notes.txt"),
+        (
+            Arguments("run", names=["app"], behind=["--", "a b", ""]),
+            " app -- -- 'a b' ''",
+        ),
+        (
+            Arguments(
+                *("run", None, "release"),
+                jobs=2,
+                verbose=True,
+                names=["app"],
+                behind=["--verbose", "app"],
+            ),
+            " --preset release --jobs 2 --verbose app -- --verbose app",
+        ),
+    ],
+)
+def test_the_arguments_of_a_program_are_repeated(
+    arguments: Arguments, text: str
+) -> None:
+    assert suggest(arguments) == f"devflow4qt run{text}"
 
 
 def test_a_command_without_the_options_of_build() -> None:
@@ -375,6 +403,24 @@ def test_a_qt_path_of_a_user_in_the_build_folder(
     assert line == (
         f"cd {project} && rm -rf {folder} && devflow4qt build --qt-path {qt_path}"
     )
+
+
+@pytest.mark.parametrize("below", ["", "build/dev"])
+def test_a_line_that_removes_a_folder_starts_no_program(
+    below: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The program could need a file that is removed."""
+    project = write_project(tmp_path / "demo")
+    folder = project / "build/dev"
+    folder.mkdir(parents=True)
+    write_record(folder, Record(project, accepted=False))
+    monkeypatch.chdir(project / below)
+    arguments = Arguments(
+        "run", preset="release", jobs=2, names=["app"], behind=["build/dev/notes.txt"]
+    )
+    line = remove_and(Build(project, Path("build/dev")), arguments)
+    assert line is not None
+    assert line.endswith("build/dev && devflow4qt build --preset release --jobs 2")
 
 
 def test_a_user_in_the_folder_to_which_a_link_leads(

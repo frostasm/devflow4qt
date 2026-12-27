@@ -89,7 +89,7 @@ def test_nothing_is_left_out(
 ) -> None:
     said = descriptions(tool(*command, "--help", cwd=tmp_path).out)
     for action in parser_of(command)._actions:
-        names = action.option_strings or [str(action.metavar)]
+        names = action.option_strings or str(action.metavar).split()
         for name in names:
             assert name in said, f"{name} is not described"
             text = said[name]

@@ -105,6 +105,14 @@ function(noted_test name)
 endfunction()
 """
 
+# The source of a program for a project that tells how it was started, for `told_start()`.
+TELLS: Final = (
+    Path(__file__)
+    .with_name("data")
+    .joinpath("tell_start.c")
+    .read_text(encoding="utf-8")
+)
+
 
 class Result(NamedTuple):
     """How a run of the tool has ended and what it has printed."""

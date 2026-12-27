@@ -39,6 +39,8 @@ class Arguments:
         verbose: Whether there is `--verbose`.
         names: What the command works on, such as the names of tests.
         labels: Each `--label`.
+        behind: The arguments of the program that the command starts, which stand
+            behind `--`.
     """
 
     command: str
@@ -50,6 +52,7 @@ class Arguments:
     verbose: bool = False
     names: Sequence[str] = ()
     labels: Sequence[str] = ()
+    behind: Sequence[str] = ()
 
     @classmethod
     def of(cls, options: argparse.Namespace) -> Self:
@@ -82,7 +85,10 @@ def suggest(arguments: Arguments) -> str:
         words += _option("--label", label)
     if any(name.startswith("-") for name in arguments.names):
         words.append("--")
-    return shlex.join([*words, *arguments.names])
+    words += arguments.names
+    if arguments.behind:
+        words += ["--", *arguments.behind]
+    return shlex.join(words)
 
 
 def offered(line: str) -> str:
@@ -101,7 +107,8 @@ def offered(line: str) -> str:
 def remove_and(chosen: Build, arguments: Arguments) -> str | None:
     """Return the line that removes a build folder and then runs the tool.
 
-    When the user is in this folder, the line first changes into that of the project.
+    When the user is in this folder, the line first changes into that of the project. In
+    the place of `run` it only builds: the program could need a file that is removed.
 
     Args:
         chosen: What is built, and in which folder.
@@ -111,6 +118,8 @@ def remove_and(chosen: Build, arguments: Arguments) -> str | None:
         The line; None when the tool may not show one that removes this folder, or when
         the run that follows needs what is in it or cannot start.
     """
+    if arguments.command == "run":
+        arguments = replace(arguments, command="build", names=(), behind=())
     here, folder, project = Path.cwd(), chosen.folder, chosen.project
     change, name = "", folder
     if here.is_relative_to(real_path(folder)):

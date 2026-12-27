@@ -18,10 +18,10 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 3. The command
 
-- [ ] 3.1 `running.py` with the options of `build` starts the only program of a project. Scenarios: Only program, Another name of the file, Program outside of the default target, Plugin of the project, Error in the code, Status
-- [ ] 3.2 The choice and its messages. Scenarios: Several programs, Misspelled name, Only a library
-- [ ] 3.3 What stands after `--`, and offered commands. Scenarios: Arguments, Arguments without a name, Forgotten dashes, Another Qt
-- [ ] 3.4 The printed line, in the folder of the project and in another one, and the details. Scenario of `cli`: Status and duration, for the program
+- [x] 3.1 `running.py` with the options of `build` starts the only program of a project. Scenarios: Only program, Another name of the file, Program outside of the default target, Plugin of the project, Error in the code, Status
+- [x] 3.2 The choice and its messages. Scenarios: Several programs, Misspelled name, Only a library
+- [x] 3.3 What stands after `--`, and offered commands. Scenarios: Arguments, Arguments without a name, Forgotten dashes, Another Qt
+- [x] 3.4 The printed line, in the folder of the project and in another one, and the details. Scenario of `cli`: Status and duration, for the program
 - [ ] 3.5 The dry run, also before CMake is installed. Scenarios: Known program, New clone
 - [ ] 3.6 The help and its examples. Scenario: Help
 

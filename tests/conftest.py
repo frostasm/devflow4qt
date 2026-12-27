@@ -112,19 +112,29 @@ def tool(
 ) -> Callable[..., Result]:
     """Run the tool in this process, as `tool("build", "-DX=1", cwd=project, env={})`.
 
-    It has its programs, an empty HOME and no terminal.
+    It has its programs, an empty HOME and no terminal. `run` keeps standard output for a
+    program, so this gets its place back after each run. A run that starts the program
+    fails: it needs `alone`.
     """
+
+    def become(path: bytes, *_: object) -> None:
+        pytest.fail(f"it starts a program in the process of the tests: {path!r}")
 
     def run(*arguments: str, cwd: Path, env: Mapping[str, str] = {}) -> Result:
         with monkeypatch.context() as patch:
             patch.chdir(cwd)
+            patch.setattr(os, "execve", become)
             for name, value in {"XDG_DATA_HOME": str(programs_home), **env}.items():
                 patch.setenv(name, value)
             capfd.readouterr()  # what the test itself has printed
+            output = os.dup(1)
             try:
                 status = main(arguments)
             except SystemExit as end:
                 status = cast("int", end.code)
+            finally:
+                os.dup2(output, 1)
+                os.close(output)
         return Result(status, *capfd.readouterr())
 
     return run
