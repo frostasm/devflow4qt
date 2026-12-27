@@ -15,6 +15,7 @@ from devflow4qt.formatters import (
     Refusal,
     Result,
     at_once,
+    no_room,
     read_all,
     wrong_settings,
 )
@@ -156,7 +157,7 @@ class Gersemi:
             self._output.failure(command.text(), answer.stderr)
             raise wrong_settings(settings, self._program)
         if answer.returncode != 0:
-            raise self._does_not_work(command, answer)
+            raise self._does_not_work(command.text(), answer)
         found: dict[str, Any] = json.loads(answer.stdout)
         return found
 
@@ -168,13 +169,14 @@ class Gersemi:
         """
         command = self._command(("--config", str(folder / _SETTINGS), "-"), folder)
         answer = self._ask(command)
+        own, theirs = str(folder / _SETTINGS), str(group.settings.resolve())
+        answer.stderr = answer.stderr.replace(own, theirs)
+        line = self._line_for(group.files[0])  # the settings of the tool do not stay
         if answer.returncode not in (0, _WRONG):
-            raise self._does_not_work(command, answer)
+            raise self._does_not_work(line, answer)
         message = _CONFLICT.sub("", answer.stderr).strip()
         if message or answer.returncode != 0:
-            own, theirs = str(folder / _SETTINGS), str(group.settings.resolve())
-            line = self._line_for(group.files[0])
-            self._output.failure(line, message.replace(own, theirs))
+            self._output.failure(line, message)
             raise wrong_settings(group.settings, self._program)
         return {name.lower() for name in _CONFLICT.findall(answer.stderr)}
 
@@ -251,11 +253,14 @@ class Gersemi:
         cache = {"XDG_CACHE_HOME": (str(self._work / "cache"),)}
         return replace(command, changes={**command.changes, **cache})
 
-    def _does_not_work(
-        self, command: Command, answer: CompletedProcess[str]
-    ) -> ToolError:
-        """Return the end of a run whose gersemi has failed for a reason of its own."""
-        self._output.failure(command.text(), answer.stderr)
+    def _does_not_work(self, line: str, answer: CompletedProcess[str]) -> ToolError:
+        """Return the end of a run whose gersemi has failed for a reason of its own.
+
+        Args:
+            line: A command that shows it again, also when the temporary folder is gone.
+            answer: The one of gersemi, or of the reader of its settings.
+        """
+        self._output.failure(line, answer.stderr)
         folder = self._program.path.parents[1]
         return ToolError(
             f"{GERSEMI} {self._program.version} does not work, it ended with status "
@@ -272,10 +277,7 @@ class Gersemi:
             raise self._no_room(str(error.strerror)) from error
 
     def _no_room(self, reason: str) -> ToolError:
-        return ToolError(
-            f"cannot write into the temporary folder {shown(self._work)}: {reason}; "
-            "make room there, or set TMPDIR to another folder"
-        )
+        return no_room(self._work, reason)
 
 
 def _no_answer() -> str:
@@ -304,6 +306,5 @@ def _notice(unknown: Collection[str]) -> str:
     return (
         f"{GERSEMI} does not know the command{'' if one else 's'} {listed(names)}, and "
         f"leaves {'its' if one else 'their'} arguments as they are; to teach it, list the "
-        f".cmake files that define {'it' if one else 'them'} under definitions in "
-        ".gersemirc"
+        f"files that define {'it' if one else 'them'} under definitions in .gersemirc"
     )

@@ -13,7 +13,7 @@ import sysconfig
 import time
 import tomllib
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import Any, Final, override
@@ -51,6 +51,8 @@ _GROUP: Final = "dev"
 _NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _UV_ADDRESS: Final = "https://docs.astral.sh/uv/getting-started/installation/"
 _LEFT_OVER_AGE: Final = 24 * 60 * 60  # seconds
+# Stands for a version in the path of a program when nobody knows it.
+_UNKNOWN: Final = "VERSION"
 
 
 @dataclass(frozen=True)
@@ -62,7 +64,8 @@ class Program:
         version: Its version; empty when a dry run cannot know it.
         path: The program itself, which a dry run may not have installed. For gersemi
             the module `gersemi/__main__.py`, which cannot be started alone; see
-            `gersemi_command()`.
+            `gersemi_command()`. It is never there when a dry run has no uv to ask for
+            the version that the project fixes.
         origin: Who has named the version: `devflow4qt` or `uv.lock`.
     """
 
@@ -85,7 +88,8 @@ class _Installation(Command):
     """`uv pip install` into a temporary folder.
 
     Its line also does what the tool does itself before and after: it makes the folder
-    of data and gives the temporary folder its final name.
+    of data and gives the temporary folder its final name. It writes no `.gitignore`,
+    which only helps when somebody has this folder in a repository.
     """
 
     temporary: Path
@@ -106,6 +110,11 @@ def data_folder() -> Path:
     if not base.is_absolute():
         base = Path.home() / ".local/share"
     return base / COMMAND
+
+
+def programs_folder() -> Path:
+    """Return the folder of the installed programs, which may not be there yet."""
+    return data_folder() / "programs"
 
 
 def find_programs(
@@ -140,11 +149,11 @@ def find_programs(
                     f"no line of {shown(locked.lock)} for {name} is for this "
                     "computer; the version of the tool is used"
                 )
-        program = program or _program_of_the_tool(name, project, output)
-        if name in fixed and locked is None:
-            program = replace(program, version="", origin=_LOCK_FILE)
-        programs[name] = program
-        output.detail(_described(program))
+        elif name in fixed:
+            path = programs_folder() / f"{name}-{_UNKNOWN}" / _PLACES[name][-1]
+            program = Program(name, "", path, _LOCK_FILE)
+        programs[name] = program or _program_of_the_tool(name, project, output)
+        output.detail(_described(programs[name]))
     return programs
 
 
@@ -171,11 +180,12 @@ def gersemi_command(
 
 
 def _described(program: Program) -> str:
-    title = " ".join(filter(None, (program.name, program.version)))
-    place = f" at {shown(program.path)}"
-    if not program.path.exists():
-        place = ", not installed yet"
-    return f"{title}{place} (the version of {program.origin})"
+    if not program.version:
+        return f"{program.name}, whose version is not known yet ({program.origin} fixes it)"
+    place = ", not installed yet"
+    if program.path.exists():
+        place = f" at {shown(program.path)}"
+    return f"{program.name} {program.version}{place} (the version of {program.origin})"
 
 
 def _versions_of_the_tool() -> dict[str, str]:
@@ -270,7 +280,7 @@ def _provide(
     # The version of a program does not tell those of the packages that it needs.
     is_alone = version and len(requirements) == 1
     choice = version if is_alone else _digest(requirements)
-    folder = data_folder() / "programs" / f"{name}-{choice}"
+    folder = programs_folder() / f"{name}-{choice}"
     try:
         there = folder.exists()
     except OSError as error:
@@ -311,11 +321,9 @@ def _install(
     if uv is None:
         if not output.dry_run:
             raise _no_uv()
-        output.notice(
-            f"uv is not there, and a real run needs it to install {name}: {_UV_ADDRESS}"
-        )
+        _tell_no_uv(f"install {name}", output)
         uv = "uv"
-    data = folder.parents[1]
+    programs, data = folder.parents[:2]
     temporary = _temporary(folder)
     command = _Installation(
         (
@@ -328,14 +336,18 @@ def _install(
         final=folder,
     )
     if not output.dry_run:
-        _remove_left_overs(folder.parent)
+        _remove_left_overs(programs)
         shutil.rmtree(temporary, ignore_errors=True)
         try:
-            data.mkdir(parents=True, exist_ok=True)
+            programs.mkdir(parents=True, exist_ok=True)
             # A CI can want the folder in the project; its files are not those of this one.
-            (data / _IGNORED).write_text("*\n", encoding="utf-8")
+            with (
+                contextlib.suppress(FileExistsError),
+                (programs / _IGNORED).open("x", encoding="utf-8") as file,
+            ):
+                file.write("*\n")
         except OSError as error:
-            raise _cannot_make(data, error) from error
+            raise _cannot_make(programs, error) from error
     wanted = " ".join(requirements)
     if run(command, output, what=f"installing {wanted} with uv") != 0:
         shutil.rmtree(temporary, ignore_errors=True)
@@ -419,6 +431,11 @@ def _find_uv() -> str | None:
     return str(Path(found).absolute()) if found else None
 
 
+def _tell_no_uv(task: str, output: Output) -> None:
+    """Say in a dry run for what a real run needs uv, and where to get it."""
+    output.notice(f"uv is not there, and a real run needs it to {task}: {_UV_ADDRESS}")
+
+
 def _no_uv() -> ToolError:
     return ToolError(f"uv is not there; install it: {_UV_ADDRESS}", Status.MISSING)
 
@@ -448,6 +465,7 @@ def _locked_requirements(
         if not output.dry_run:
             raise _no_uv()
         output.unknown(f"which versions {shown(lock)} fixes, because uv is not there")
+        _tell_no_uv(f"read {shown(lock)}", output)
         return dict.fromkeys(wanted)
     lines = _export(uv, lock, project, output)
     packages = {name: (name, *_NEEDS.get(name, ())) for name in wanted}

@@ -1,0 +1,36 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "fix: correct format after a second review of its code"
+note: >-
+  Tried for it: with an inherited settings file, clang-format 14, 18 and 23 say "Configuration file(s) do(es) not support" instead of "Unsuitable"; git 2.43.0 warns "unable to access" and ends with 0 for an ignore file that it cannot read; clang-format gives the same for a file and for its bytes at standard input in 342 comparisons.
+  Three rejections of the first review are taken back: gpt-6.3-astra I4 (the warning can be told from others when git speaks English), the deep path of I6, and the part of I11 about a gersemi that does not work.
+findings: 36
+taken_over: all others
+same:
+  - [claude-opus-5-6 I1, gpt-6.3-astra I3]
+  - [claude-opus-5-6 I2 and M2, gpt-6.3-astra I2 and M1]
+  - [claude-opus-5-6 I3, gpt-6.3-astra C1]
+  - [claude-opus-5-6 M3, gpt-6.3-astra M5]
+  - [claude-opus-5-6 M6, gpt-6.3-astra I4, in part]
+  - [claude-opus-5-6 M7, gpt-6.3-astra I5, in part]
+  - [claude-opus-5-6 M8, gpt-6.3-astra I6]
+  - [claude-opus-5-6 M9, gpt-6.3-astra M9]
+rejected:
+  - finding: claude-opus-5-6 M11
+    reason: >-
+      The code of one test came a commit later than the test. Both commits are in the same branch and are merged together, so nobody starts between them.
+  - finding: gpt-6.3-astra I1, in part
+    reason: >-
+      Settings that switch the formatter off for C++ and on for Objective-C. Nothing is changed then, and the output names the files that were left out.
+  - finding: gpt-6.3-astra I7, in part
+    reason: >-
+      A link with the name `.gitignore` gives the same warning, but git never follows one in the work tree. Its files are ignored for nobody, so this stays a notice.
+  - finding: gpt-6.3-astra I8, in part
+    reason: >-
+      The printed `gersemi --check` reads the settings of the project when it is pasted. Whoever pastes it starts gersemi in their own project.
+  - finding: gpt-6.3-astra M4
+    reason: >-
+      `null` is an empty document for gersemi too.
+  - finding: gpt-6.3-astra M6
+    reason: >-
+      The error of git stands on the screen, and the example in the help stays short.

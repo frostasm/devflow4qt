@@ -15,6 +15,7 @@ import pytest
 
 from devflow4qt import output
 from devflow4qt.output import (
+    LostOutputError,
     Output,
     Status,
     Stopped,
@@ -344,6 +345,34 @@ def test_a_reader_that_is_gone_stops_the_tool(
     assert [os.fstat(stream.fileno()).st_rdev for stream in streams] == [NULL, NULL]
     for stream in streams:
         stream.close()
+
+
+@pytest.mark.parametrize("open_stream", [pipe, terminal])
+def test_a_reader_that_is_gone_and_that_nobody_needs(
+    open_stream: Callable[[], tuple[int, TextIO]],
+) -> None:
+    reader, stream = open_stream()
+    os.close(reader)
+    write(stream, "a\n", needs_reader=False)
+    assert os.fstat(stream.fileno()).st_rdev == NULL
+    stream.close()
+
+
+@pytest.mark.parametrize("needs_reader", [True, False])
+def test_an_error_of_the_disk_is_no_reader_that_is_gone(
+    needs_reader: bool,
+) -> None:
+    """The system has the same number for both. The memory of a process gives it too.
+
+    Nothing is at the beginning of this memory, so nothing is written.
+    """
+    with Path("/proc/self/mem").open("w", encoding="utf-8") as stream:
+        with pytest.raises(LostOutputError) as error:
+            write(stream, "a\n", needs_reader=needs_reader)
+        assert str(error.value) == (
+            "cannot write to standard output: Input/output error; make room, or lead it "
+            "to another place"
+        )
 
 
 def test_a_reader_that_is_gone_after_a_request_to_stop(

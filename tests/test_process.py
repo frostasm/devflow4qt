@@ -1403,6 +1403,15 @@ def test_an_answer_in_bytes(capfd: pytest.CaptureFixture[str], tmp_path: Path) -
     assert capfd.readouterr() == ("", "")
 
 
+def test_a_question_about_a_file(tmp_path: Path) -> None:
+    """More than a pipe holds, for a program that begins to read only after a while."""
+    text = b"a\xff\r\n\0" * 200_000
+    (tmp_path / "text").write_bytes(text)
+    command = Command(("sh", "-c", "sleep 0.3; cat"), tmp_path)
+    with (tmp_path / "text").open("rb") as file:
+        assert ask_bytes(command, stdin=file).stdout == text
+
+
 @pytest.mark.parametrize("script", [JOBS, STUBBORN], ids=["jobs", "stubborn"])
 def test_a_question_in_bytes_without_an_answer(
     script: str, mark: str, tmp_path: Path

@@ -152,6 +152,11 @@ def test_data_of_the_tool_in_the_project(alone: Tool, tmp_path: Path) -> None:
     last = "devflow4qt: 1 file is formatted already"
     assert (*end(result), result.out) == (0, last, "")
     assert notices(result.err) == []
+    # Pasted lines, or a cache of an older version, have no ignore file there.
+    (data / "devflow4qt/programs/.gitignore").unlink()
+    assert module in git_says(project, "ls-files", "--others", ".cache").decode()
+    result = alone("format", cwd=project, env=env)
+    assert (*end(result), result.out, notices(result.err)) == (0, last, "", [])
     assert read(data, module) == {module: CMAKE}
 
 
@@ -605,7 +610,7 @@ def test_a_kind_without_settings(
         "left out: CMakeLists.txt, cmake/a.cmake: no .gersemirc for CMake in the "
         f"folder or above it, up to {project}"
     ]
-    installed = [path.name for path in (data / "devflow4qt/programs").iterdir()]
+    installed = [path.name for path in (data / "devflow4qt/programs").glob("[!.]*")]
     assert installed == [f"clang-format-{programs[CLANG_FORMAT].version}"]
 
 

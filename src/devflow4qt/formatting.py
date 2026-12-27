@@ -12,11 +12,17 @@ from devflow4qt.clang_format import ClangFormat
 from devflow4qt.formatters import Formatter, Result
 from devflow4qt.gersemi import Gersemi
 from devflow4qt.names import MOST_LISTED, some
-from devflow4qt.output import COMMAND, Output, ToolError, shown
+from devflow4qt.output import COMMAND, Output, PassingError, ToolError, shown
 from devflow4qt.process import stop_if_asked
 from devflow4qt.programs import CLANG_FORMAT, GERSEMI, Program, find_programs
 from devflow4qt.replacing import replace, why_not
-from devflow4qt.sources import Group, Language, Selection, select
+from devflow4qt.sources import (
+    Group,
+    Language,
+    Selection,
+    select,
+    settings_around,
+)
 from devflow4qt.temporary import private_folder
 
 SUMMARY: Final = "format the C, C++ and CMake files of the project"
@@ -48,7 +54,8 @@ definitions: [cmake/functions.cmake]
 Files of others count too, when git tracks them. To leave a folder out, put a
 .clang-format with "DisableFormat: true" and a .gersemirc with
 "disable_formatting: true" into it. To leave out single C and C++ files,
-name them in a .clang-format-ignore beside your .clang-format.
+name them in a .clang-format-ignore beside your .clang-format; clang-format
+knows it from version 18 on.
 
 Only files that change are written, each as a whole. Do not edit files
 meanwhile: a save in the moment of the replacement is lost.
@@ -116,11 +123,13 @@ def format_sources(arguments: argparse.Namespace, project: Path, output: Output)
     if arguments.paths is not None and not arguments.paths:
         return "no file is named, so there is nothing to format"
     selection = select(project, arguments.paths, output)
+    settings = settings_around(selection.groups)
     groups = _by_formatter(selection.groups)
     # Without a file that counts, not even the settings for their versions are read.
     needed = find_programs(tuple(groups), project, output) if groups else {}
     programs = [program for program in needed.values() if _is_there(program, output)]
     checked, results = _ask(programs, groups, output)
+    _check_settings(settings, settings_around(selection.groups))
     _tell_refusals(results, output)
     replaced, stayed = _replace_all(results, output)
     _tell_left_out((selection, *checked, *results), output)
@@ -191,6 +200,20 @@ def _formatter(program: Program, work: Path, output: Output) -> Formatter:
     if program.name == GERSEMI:
         return Gersemi(program, work, output)
     return ClangFormat(program, output)
+
+
+def _check_settings(
+    before: Mapping[Path, bytes | str], now: Mapping[Path, bytes | str]
+) -> None:
+    """End a run whose settings have changed, such as by a switch of the branch.
+
+    Some files would have the old form otherwise, or one that they should not have.
+    """
+    changed = [path for path, content in before.items() if now[path] != content]
+    if changed:
+        raise PassingError(
+            f"{shown(min(changed))} has changed meanwhile; run the command again"
+        )
 
 
 def _tell_refusals(results: Iterable[Result], output: Output) -> None:

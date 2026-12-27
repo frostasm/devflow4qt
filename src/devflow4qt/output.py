@@ -4,6 +4,7 @@ import codecs
 import errno
 import os
 import signal
+import stat
 import sys
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
@@ -45,6 +46,10 @@ class ToolError(Exception):
         """
         super().__init__(message)
         self.status = status
+
+
+class PassingError(ToolError):
+    """What stood in the way can be gone in the next run, so it tells nothing about it."""
 
 
 class LostOutputError(ToolError):
@@ -220,12 +225,12 @@ def keep_output() -> None:
     also when standard error cannot be written.
 
     Raises:
-        ToolError: No more files can be open.
+        LostOutputError: No more files can be open.
     """
     try:
         _Kept.number = os.dup(_STDOUT)
     except OSError as error:
-        raise ToolError(
+        raise LostOutputError(
             f"cannot keep standard output: {error.strerror}; "
             "allow more of them with ulimit -n, or close other programs"
         ) from error
@@ -334,7 +339,7 @@ def write(stream: TextIO, text: str | bytes, *, needs_reader: bool = True) -> No
 
     Raises:
         Stopped: Nobody reads the output any more.
-        ToolError: The stream cannot be written for another reason, such as a full disk.
+        LostOutputError: It cannot be written for another reason, such as a full disk.
             From then on standard error leads to where it can still be told, or to
             nothing, see `allow_fallback()`.
     """
@@ -348,7 +353,7 @@ def write(stream: TextIO, text: str | bytes, *, needs_reader: bool = True) -> No
     except _StuckError:
         _discard(stream)
     except OSError as error:
-        if error.errno in (errno.EPIPE, errno.EIO):
+        if _has_no_reader(stream, error):
             # Ctrl-C ends `tee` too, and the last line may still reach a terminal.
             if _Patience.is_limited or not needs_reader:
                 _discard(stream)
@@ -366,6 +371,16 @@ def write(stream: TextIO, text: str | bytes, *, needs_reader: bool = True) -> No
             f"cannot write to {title}: {error.strerror}; "
             "make room, or lead it to another place"
         ) from error
+
+
+def _has_no_reader(stream: TextIO, error: OSError) -> bool:
+    """Whether a write has failed because of a closed pipe or a terminal that is gone.
+
+    For a file the number of the second one means an error of the disk.
+    """
+    if error.errno == errno.EIO:
+        return stat.S_ISCHR(os.fstat(stream.fileno()).st_mode)
+    return error.errno == errno.EPIPE
 
 
 def _discard(*streams: TextIO) -> None:

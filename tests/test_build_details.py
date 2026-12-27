@@ -321,7 +321,9 @@ def test_a_version_that_only_uv_can_choose(tool: Tool, tmp_path: Path) -> None:
     lock(project)
     env = {"XDG_DATA_HOME": str(tmp_path / "data")}
     dry = tool("build", "--dry-run", "--verbose", cwd=project, env=env)
-    assert details(dry.err)[2] == "ninja, not installed yet (the version of uv.lock)"
+    assert details(dry.err)[2] == (
+        "ninja, whose version is not known yet (uv.lock fixes it)"
+    )
 
 
 @pytest.mark.scenario("cli", "Secret in the environment")

@@ -145,7 +145,7 @@ def test_the_first_build_on_a_computer(tool: Tool, tmp_path: Path) -> None:
         0,
         f"devflow4qt: built build/dev (Debug) with Qt 6.8.3 in {qt}",
     )
-    assert names(programs) == ["cmake-4.4.5", "ninja-1.13.0"]
+    assert names(programs) == [".gitignore", "cmake-4.4.5", "ninja-1.13.0"]
     assert programs_of(project / "build/dev") == installed(programs)
     assert subprocess.run([project / "build/dev/demo"], check=False).returncode == 0
     assert names(project) == ["CMakeLists.txt", "build", "main.cpp"]  # no .venv
@@ -241,7 +241,7 @@ def test_two_installations_at_the_same_time(start: Start, tmp_path: Path) -> Non
         assert (process.returncode, err.splitlines()[-1]) == (0, BUILT)
         assert (project / "build/dev/built").exists()
     assert len(names(installing)) == 2  # both have installed CMake
-    assert names(programs) == ["cmake-4.4.5", "ninja-1.13.0"]
+    assert names(programs) == [".gitignore", "cmake-4.4.5", "ninja-1.13.0"]
 
 
 @pytest.mark.scenario("cli", "Version of the project")
@@ -359,7 +359,7 @@ def test_programs_that_cannot_be_downloaded(tool: Tool, tmp_path: Path) -> None:
         "and run the command again when the reason is gone",
     )
     assert "Failed to fetch: `http://127.0.0.1:9/simple/cmake/`" in result.err
-    assert names(programs) == []
+    assert names(programs) == [".gitignore"]
     assert not (project / "build").exists()
 
 

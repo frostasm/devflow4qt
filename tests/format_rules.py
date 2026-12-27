@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 
+from tests.processes import LIMIT_S
 from tests.rules import check_output, check_unchanged, check_wrong
 from tests.support import Result
 
@@ -73,6 +74,7 @@ class Case:
         installs: The programs that a real run installs, beside those that are there.
         output: Where the outputs go: `pipes`, `file`, `errors`, `both` or `closed`.
         verbose: Whether `--verbose` is given.
+        names: The paths of all files below `root`, as standard output would have them.
     """
 
     run: Callable[[Sequence[str]], Result]
@@ -85,6 +87,7 @@ class Case:
     installs: set[str]
     output: str
     verbose: bool
+    names: frozenset[str]
 
 
 def snapshot(root: Path) -> Snapshot:
@@ -196,7 +199,7 @@ def _check_result(
     printed = [
         line
         for line in result.out.split("\n")
-        if line and (not merged or line in expected.printed)
+        if line and (not merged or line in case.names)
     ]
     assert printed == list(expected.printed), (
         f"{kind} prints {printed}, not {list(expected.printed)}: {result.err}"
@@ -253,6 +256,7 @@ def _check_pasted(case: Case, first: Result, after: Snapshot) -> None:
             cwd=case.project,
             env={**os.environ, "TMPDIR": str(case.temporary)},
             capture_output=True,
+            timeout=LIMIT_S,
             check=False,
         )
         shown = os.fsdecode(pasted.stdout + pasted.stderr)

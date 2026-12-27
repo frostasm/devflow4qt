@@ -76,8 +76,8 @@ A path that is empty, that is outside of the project and of its git work tree, o
 - **THEN** no file is changed, and the exit status is 2
 
 ### Requirement: Without a list of git
-Named files that exist SHALL be formatted without git. A folder is in a repository when it or one above it has `.git`. When a run needs the files of a folder, the tool SHALL end with 2 outside of a repository and say that files can be named, with 3 when git is not installed, and with 1 below the message of git
-when git refuses the repository. It SHALL then change no file of the project.
+Named files that exist SHALL be formatted without git. A folder is in a repository when it or one above it has `.git`. When a run needs the files of a folder, the tool SHALL end with 2 outside of a repository and say that files can be named, with 3 when git is not installed, and with 1 when git refuses the
+repository or cannot read a file with names to ignore. It SHALL then name what git says, and change no file of the project.
 
 #### Scenario: Archive without git
 - **WHEN** a project was unpacked from an archive, and `devflow4qt format` and `devflow4qt format src/a.cpp` run outside of any repository
@@ -172,7 +172,7 @@ A file that would change SHALL count as one that cannot be formatted when the us
 - **THEN** the file has the content of the editor, the output names it, and the exit status is 1
 
 ### Requirement: Nothing but the format
-The tool itself SHALL change no byte: line ends, a byte order mark and bytes that are not UTF-8 SHALL stay, whatever the language of the caller is, unless the settings of the project ask for something else. In a file with both kinds of line ends the formatter decides. When a formatter gives nothing for a file that is not empty, the file SHALL stay as it is and count
+The tool itself SHALL change no byte: the line ends `\n` and `\r\n`, a byte order mark and bytes that are not UTF-8 SHALL stay, whatever the language of the caller is, unless the settings of the project ask for something else. In a file with both of these line ends or another one the formatter decides. When a formatter gives nothing for a file that is not empty, the file SHALL stay as it is and count
 as left out.
 
 #### Scenario: Files from Windows
@@ -196,7 +196,7 @@ last line SHALL name at most ten such files.
 - **THEN** the same message is shown, and no file is changed
 
 ### Requirement: Result
-Standard output SHALL have the path of every file that was replaced, one in each line, as it is reached from the current folder, in the order of the paths in the project; a name with a line break is quoted. Standard error SHALL say for each formatter that was used its version, how many files it has looked at, and how many
+Standard output SHALL have the path of every file that was replaced, or that somebody else has given the same content meanwhile, one in each line, as it is reached from the current folder, in the order of the paths in the project; a name with a line break is quoted. Standard error SHALL say for each formatter that was used its version, how many files it has looked at, and how many
 of them have changed.
 
 #### Scenario: Reader that has seen enough

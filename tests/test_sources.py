@@ -250,6 +250,27 @@ def test_other_repositories(demo: Path, tmp_path: Path) -> None:
     assert left_out(selection, demo) == {FOREIGN: ["both/c.cpp"]}
 
 
+def test_repositories_that_cannot_be_looked_at(demo: Path, tmp_path: Path) -> None:
+    """Their `.git` leads to a closed place or to nothing, and their files are theirs."""
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    write(demo, "x/a.cpp", "y/a.cpp")
+    (demo / "x/.git").symlink_to(closed / "git")
+    (demo / "y/.git").symlink_to("nothing")
+    names = ["x/a.cpp", "y/a.cpp"]
+    closed.chmod(0)
+    try:
+        selection = select(demo, names, Output())
+        # As a project each of them has its own root, and no settings below it.
+        alone = [select(demo / name, [f"{name}/a.cpp"], Output()) for name in "xy"]
+    finally:
+        closed.chmod(0o700)
+    assert (selection.groups, left_out(selection, demo)) == ((), {FOREIGN: names})
+    assert [left_out(selection, demo) for selection in alone] == [
+        {without_c(demo / name): [f"{name}/a.cpp"]} for name in "xy"
+    ]
+
+
 def test_a_submodule_as_the_project(demo: Path, tmp_path: Path) -> None:
     """Its root is its own, so the settings of the outer project do not count."""
     add_submodule(demo, "sub", tmp_path / "library")
@@ -323,6 +344,37 @@ def test_a_build_in_a_folder_of_the_sources(place: str, tmp_path: Path) -> None:
         (".gersemirc", CMAKE): ["apps/editor/CMakeLists.txt"]
     }
     assert left_out(selection, root) == {GENERATED: ["apps/editor/new.cpp"]}
+
+
+# --- The programs of the tool in the project
+
+
+@pytest.mark.parametrize("place", [".cache", "../link/.cache"])
+def test_the_programs_of_the_tool_in_the_project(
+    place: str, demo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also without a `.gitignore` in them, and when git tracks some."""
+    (tmp_path / "link").symlink_to(demo)
+    monkeypatch.setenv("XDG_DATA_HOME", f"{demo}/{place}")
+    programs = ".cache/devflow4qt/programs"
+    write(demo, f"{programs}/cmake-3/tracked.cmake")
+    git(demo, "add", "--all")
+    module = f"{programs}/cmake-4/Modules/FindQt.cmake"
+    write(demo, module, ".cache/devflow4qt/a.cmake", ".cache/devflow4qt/programs.cmake")
+    selection = select(demo, None, Output())
+    assert files(selection, demo) == {
+        (".gersemirc", CMAKE): [
+            ".cache/devflow4qt/a.cmake",
+            ".cache/devflow4qt/programs.cmake",
+            "CMakeLists.txt",
+        ],
+        (".clang-format", CXX): ["src/a.cpp"],
+    }
+    assert selection.left_out == ()
+    # As in a build folder, what the user names counts by its name.
+    assert files(select(demo, [module], Output()), demo) == {
+        (".gersemirc", CMAKE): [module]
+    }
 
 
 # --- Named files and folders
@@ -508,6 +560,41 @@ def test_the_project_by_a_link(
     # One that leads elsewhere in the project is left out or outside, as before.
     (tmp_path / "below").symlink_to(demo / "src")
     assert failure(demo, [str(tmp_path / "below")])[0] == Status.WRONG
+
+
+@pytest.mark.parametrize("target", ["app", "."])
+def test_the_project_by_a_link_in_its_repository(
+    target: str, larger: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such as `"$PWD"` in a folder of the repository that is a link to the project."""
+    (larger / "link").symlink_to(target)
+    monkeypatch.chdir(larger / "link")
+    everything = select(larger / "app", None, Output())
+    assert select(larger / "app", [str(larger / "link")], Output()) == everything
+    # One below the project is a link as any other.
+    (larger / "app/self").symlink_to(".")
+    selection = select(larger / "app", [str(larger / "app/self")], Output())
+    assert left_out(selection, larger) == {LINK: ["app/self"]}
+
+
+def test_a_missing_folder_before_a_link_to_the_project(
+    demo: Path, tmp_path: Path
+) -> None:
+    """The system finds nothing there, so it is not `"$PWD"` in a folder behind a link."""
+    (tmp_path / "alias").symlink_to(demo)
+    name = "../missing/../alias"
+    assert failure(demo, [name]) == (
+        Status.WRONG,
+        f"{name} is outside of the project {demo}: it is {tmp_path / 'alias'}; name "
+        "files of the project, or choose another one with --project",
+    )
+
+
+@pytest.mark.parametrize("depth", [1010, 2040])
+def test_a_long_path_that_is_not_there(depth: int, demo: Path) -> None:
+    """The second one is too long for the system when it begins at the root."""
+    name = f"{'x/' * depth}a.cpp"
+    assert failure(demo, [name]) == (Status.WRONG, f"{name} {CORRECT_IT}")
 
 
 @pytest.mark.parametrize("name", ["external/a.cpp", "../other/a.cpp", "..", "../gone"])
@@ -701,7 +788,75 @@ def test_a_folder_that_cannot_be_read(
     assert sorted(capsys.readouterr().err.splitlines()) == told
 
 
+@not_as_root
+@pytest.mark.parametrize("name", [".gitignore", "src/.gitignore", "../excludes"])
+def test_ignored_files_that_git_does_not_know(
+    name: str,
+    demo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """It only warns, and names what this file would leave out."""
+    monkeypatch.setenv("LC_ALL", "")
+    git(demo, "config", "core.excludesFile", str(demo.parent / "excludes"))
+    write(demo, "src/generated.cpp")
+    (demo / name).write_text("generated.cpp\n", encoding="utf-8")
+    (demo / name).chmod(0)
+    said = str(demo.parent / "excludes") if name.startswith("..") else name
+    try:
+        for names in (None, ["src"]):
+            assert failure(demo, names) == (
+                Status.FAILED,
+                f"git cannot read what it has to ignore: warning: unable to access "
+                f"'{said}': Permission denied; correct this, or name only files that are "
+                "there",
+            )
+        # What the user names needs no such list.
+        assert files(select(demo, ["src/a.cpp"], Output()), demo) == {
+            (".clang-format", CXX): ["src/a.cpp"]
+        }
+    finally:
+        (demo / name).chmod(0o644)
+    assert capsys.readouterr() == ("", "")
+    selection = select(demo, None, Output())
+    assert files(selection, demo)[".clang-format", CXX] == ["src/a.cpp"]
+
+
+def test_a_link_that_says_what_to_ignore(
+    demo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Git does not follow it, so its files are ignored for nobody, and that stays so."""
+    write(demo, "src/generated.cpp")
+    (demo / "ignored").write_text("generated.cpp\n", encoding="utf-8")
+    (demo / ".gitignore").unlink(missing_ok=True)
+    (demo / ".gitignore").symlink_to("ignored")
+    selection = select(demo, None, Output())
+    assert files(selection, demo)[".clang-format", CXX] == [
+        "src/a.cpp",
+        "src/generated.cpp",
+    ]
+    assert capsys.readouterr().err == (
+        "devflow4qt: notice: git says: warning: unable to access '.gitignore': "
+        "Too many levels of symbolic links\n"
+    )
+
+
 # --- How git is asked
+
+
+def test_the_language_of_git(demo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its warnings are read, so they may not be in that of the caller."""
+    for name in ("LC_ALL", "LANG", "LANGUAGE"):
+        monkeypatch.setenv(name, "de")
+    languages = []
+
+    def ask(command: Command, *, helps: str) -> subprocess.CompletedProcess[bytes]:
+        languages.append(command.environment(os.environ)["LC_ALL"])
+        return ask_bytes(command, helps=helps)
+
+    monkeypatch.setattr(sources, "ask_bytes", ask)
+    select(demo, None, Output())
+    assert languages == ["C", "C"]
 
 
 def test_a_hook_in_a_linked_worktree(

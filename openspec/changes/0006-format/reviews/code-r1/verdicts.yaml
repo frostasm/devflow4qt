@@ -4,7 +4,7 @@ corrected_in:
 note: >-
   Tried for it: clang-format 14 and 23 take the settings of a home folder for a header with `@interface` when the nearest ones are only for C++, and leave it alone with `--style=file:PATH`; 13 does not know this form. gersemi 0.28.0 and 0.30.0 read a file of definitions without a suffix.
   Each correction has a test that failed before it. The test with a pipe in the place of a source waited for ever.
-findings: 34
+findings: 35
 taken_over: all others
 same:
   - [claude-opus-5-6 I1, gpt-6.3-astra I9]

@@ -559,6 +559,39 @@ def test_a_dry_run_on_a_new_computer(
     assert snapshot(place.root) == before
 
 
+def test_a_cmake_of_the_project_and_no_uv(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The CMake of the tool is there, but nobody knows whether it is the right one."""
+    started = place.root / "started"
+    folder = place.data / "programs/cmake-4.4.5"
+    folder.unlink()
+    program = folder / "cmake/data/bin/cmake"
+    program.parent.mkdir(parents=True)
+    program.write_text(f"#!/bin/sh\ntouch '{started}'\nexit 1\n", encoding="utf-8")
+    program.chmod(0o755)
+    write_pyproject(place.project, '"cmake==3.28.3"')
+    (place.project / "uv.lock").touch()
+    write_presets(place.project, {"name": "one"})
+    monkeypatch.delenv("UV", raising=False)
+    place.env["PATH"] = str(place.root / "no programs")
+    before = snapshot(place.root)
+    dry = place.run("--verbose", DRY)
+    assert end(dry) == would_build()
+    assert not started.exists()
+    assert snapshot(place.root) == before
+    cmake = f"{place.data}/programs/cmake-VERSION/cmake/data/bin/cmake"
+    configure, build = dry.out.splitlines()
+    assert configure.startswith(f"{cmake} -B build/dev -G Ninja ")
+    assert build == f"{cmake} --build build/dev"
+    lock_file = f"{place.project}/uv.lock"
+    assert notices(dry.err)[:2] == [
+        f"{ONLY}which versions {lock_file} fixes, because uv is not there",
+        f"uv is not there, and a real run needs it to read {lock_file}: {UV_ADDRESS}",
+    ]
+    assert "4.4.5" not in dry.out + dry.err
+
+
 def test_a_broken_installation(place: Place) -> None:
     """A real run ends there, so the dry run says it, and still prints the lines."""
     folder = place.data / "programs/cmake-4.4.5"
@@ -782,7 +815,7 @@ def which_folder(
     changed = f"env CMAKE_GENERATOR=Ninja CMAKE_PROGRAM_PATH={ninja} {variables}"
     return (
         f"{ONLY}whether the project has a preset {name!r} for this computer, and its "
-        "folder and variables, because CMake is not installed yet; with this folder "
+        "folder and variables, because this dry run has no CMake to ask; with this folder "
         "in the place of "
         f"FOLDER, a real run then starts: {changed}{cmake} --preset {name} -B FOLDER"
         f"{options} && {cmake} --build FOLDER{jobs}"
@@ -883,8 +916,8 @@ def test_a_build_of_the_tool_beside_presets_without_cmake(place: Place) -> None:
         assert end(dry) == would_build(f"build/{name}")
         assert notices(dry.err) == [
             f"{ONLY}whether an included file has a preset {name!r} for this computer, "
-            "which would count instead of the build that the tool defines, because CMake "
-            "is not installed yet",
+            "which would count instead of the build that the tool defines, because this "
+            "dry run has no CMake to ask",
             which_qt(f"build/{name}"),
         ]
         assert f" -B build/{name} -G Ninja " in dry.out

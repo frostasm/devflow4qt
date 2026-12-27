@@ -152,6 +152,19 @@ def read_all(paths: Iterable[Path]) -> tuple[list[Original], list[Refusal]]:
     return originals, refusals
 
 
+def no_room(folder: Path, reason: str) -> ToolError:
+    """Return the end of a run that cannot write or read a temporary file.
+
+    Args:
+        folder: Where it stands.
+        reason: What the system says.
+    """
+    return ToolError(
+        f"cannot write into the temporary folder {shown(folder)}: {reason}; make room "
+        "there, or set TMPDIR to another folder"
+    )
+
+
 def wrong_settings(settings: Path, program: Program) -> ToolError:
     """Return the end of a run whose settings a formatter does not accept.
 

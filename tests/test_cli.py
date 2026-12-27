@@ -1,4 +1,5 @@
 import argparse
+import errno
 import os
 import pty
 import runpy
@@ -13,7 +14,15 @@ import pytest
 
 from devflow4qt import cli
 from devflow4qt.cli import Handler, main
-from devflow4qt.output import Output, Status, Stopped, ToolError
+from devflow4qt.output import (
+    LostOutputError,
+    Output,
+    PassingError,
+    Status,
+    Stopped,
+    ToolError,
+)
+from devflow4qt.process import NoAnswerError
 from tests.support import Result, end, write_project
 
 DISTRIBUTION = "devflow4qt"
@@ -402,6 +411,65 @@ def test_a_failure_ends_with_its_status(
     put_command(monkeypatch, command)
     assert main(["build"]) == status
     assert capsys.readouterr() == ("", "devflow4qt: no Qt; install one\n")
+
+
+@pytest.mark.parametrize(
+    ("error", "status", "last"),
+    [
+        (ToolError("no Qt", Status.MISSING), 0, "a real run would fail: no Qt"),
+        (ToolError("no Qt"), 0, "a real run would fail: no Qt"),
+        (
+            PassingError("a file has changed"),
+            0,
+            "this dry run could not find out what a real run does: a file has changed",
+        ),
+        (
+            NoAnswerError("no answer"),
+            0,
+            "this dry run could not find out what a real run does: no answer",
+        ),
+        (ToolError("wrong", Status.WRONG), 2, "wrong"),
+        (LostOutputError("no room"), 1, "no room"),
+    ],
+    ids=["missing", "failed", "passing", "no answer", "wrong", "output"],
+)
+def test_a_dry_run_that_cannot_go_on(
+    error: ToolError,
+    status: int,
+    last: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def command(arguments: argparse.Namespace, project: Path, output: Output) -> str:
+        raise error
+
+    put_command(monkeypatch, command)
+    assert main(["build", "--dry-run"]) == status
+    assert capsys.readouterr() == ("", f"devflow4qt: {last}\n")
+
+
+@pytest.mark.parametrize("options", [[], ["--dry-run"]], ids=["real", "dry run"])
+def test_standard_output_that_cannot_be_kept(
+    options: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A dry run cannot give its own answer then."""
+
+    def no_more(number: int) -> int:
+        raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+
+    monkeypatch.chdir(write_project(tmp_path / "demo"))
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "dup", no_more)
+        status = main(["format", *options, "--"])
+    assert (status, *capsys.readouterr()) == (
+        1,
+        "",
+        "devflow4qt: cannot keep standard output: Too many open files; allow more of "
+        "them with ulimit -n, or close other programs\n",
+    )
 
 
 def stopped(arguments: argparse.Namespace, project: Path, output: Output) -> str:

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
@@ -18,7 +19,7 @@ from devflow4qt.formatters import Change, Refusal, wrong_settings
 from devflow4qt.formatters import Result as Formatted
 from devflow4qt.gersemi import Gersemi
 from devflow4qt.output import Output, Status, ToolError
-from devflow4qt.process import QUESTION_LIMIT, Command, ask
+from devflow4qt.process import QUESTION_LIMIT, Command, NoAnswerError, ask
 from devflow4qt.programs import Program, gersemi_command
 from devflow4qt.replacing import read
 from devflow4qt.sources import Group, Language, LeftOut, Selection
@@ -58,7 +59,7 @@ from pathlib import Path
 
 names = [name for name in sys.argv if name.isdecimal()]
 texts = [Path(name).read_text() for name in names]
-if any("SLEEP" in text for text in texts):
+if "SLEEP" in os.environ or any("SLEEP" in text for text in texts):
     time.sleep(600)
 if any("VANISH" in text for text in texts):
     Path(names[0]).write_text("")
@@ -537,14 +538,17 @@ def test_no_answer_in_time(
 
 
 def test_no_answer_about_the_settings(
-    gersemi: Gersemi, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    stand_in: Program, work: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The message names gersemi, and not the Python that runs it."""
     group = group_of(write(tmp_path / "demo", {SETTINGS: "", "a.cmake": MESSY}))
-    monkeypatch.setattr(module, "QUESTION_LIMIT", 0)
-    with pytest.raises(ToolError) as error:
-        gersemi.check([group])
-    assert str(error.value) == "gersemi gave no answer within 0 seconds; try it again"
+    monkeypatch.setenv("SLEEP", "1")
+    monkeypatch.setattr(module, "QUESTION_LIMIT", 0.5)
+    with pytest.raises(NoAnswerError) as error:
+        Gersemi(stand_in, work, Output()).check([group])
+    assert str(error.value) == (
+        "gersemi gave no answer within 0.5 seconds; try it again"
+    )
 
 
 @pytest.mark.parametrize(
@@ -631,8 +635,10 @@ def test_a_gersemi_that_dies_at_the_settings(
     stand_in: Program,
     work: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
+    """The printed command does the same when the temporary folder is gone."""
     monkeypatch.setenv("DIE", "1")
     group = group_of(write(tmp_path / "demo", {SETTINGS: "", "a.cmake": MESSY}))
     with pytest.raises(
@@ -640,6 +646,34 @@ def test_a_gersemi_that_dies_at_the_settings(
     ) as error:
         Gersemi(stand_in, work, Output()).check([group])
     assert error.value.status == Status.FAILED
+    out, line = capfd.readouterr()
+    assert (out, str(work) in line) == ("", False)
+    shutil.rmtree(work)
+    again = subprocess.run(["sh", "-c", f"{line.rstrip()}; exit $?"], check=False)
+    assert again.returncode == 128 + signal.SIGKILL
+
+
+def test_a_gersemi_that_fails_at_the_settings(
+    program: Program, work: Path, capfd: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """What it says names the settings of the project, and not those of the tool."""
+    real = program.path.parents[1]
+    path = tmp_path / "broken/gersemi/__main__.py"
+    write(
+        path.parent,
+        {
+            path.name: "import sys\nprint('bad', *sys.argv, file=sys.stderr)\nsys.exit(9)\n"
+        },
+    )
+    for package in ("yaml", "_yaml"):
+        (path.parents[1] / package).symlink_to(real / package)
+    group = group_of(write(tmp_path / "demo", {SETTINGS: "", "a.cmake": MESSY}))
+    broken = Gersemi(replace(program, path=path), work, Output())
+    error, line, message = refuse(broken, group, capfd)
+    assert "does not work, it ended with status 9; see above" in str(error)
+    assert str(work) not in line + message
+    assert str(group.settings) in message
+    assert pasted(line, tmp_path).startswith("bad ")
 
 
 # --- No room
@@ -735,8 +769,8 @@ def test_unknown_commands(gersemi: Gersemi, tmp_path: Path) -> None:
     )
     assert result.notices == (
         "gersemi does not know the commands a_command and my_command, and leaves their "
-        "arguments as they are; to teach it, list the .cmake files that define them "
-        "under definitions in .gersemirc",
+        "arguments as they are; to teach it, list the files that define them under "
+        "definitions in .gersemirc",
     )
 
 

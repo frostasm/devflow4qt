@@ -1,5 +1,6 @@
 """Which files a run of `format` is about, and which settings count for them."""
 
+import errno
 import os
 import shutil
 import stat
@@ -15,6 +16,7 @@ from devflow4qt.cmake import CACHE
 from devflow4qt.folder import HOOK_VARIABLES, REPOSITORY
 from devflow4qt.output import Output, Status, ToolError, shown
 from devflow4qt.process import Command, ask_bytes, stop_if_asked
+from devflow4qt.programs import programs_folder
 from devflow4qt.qt import real_path
 
 
@@ -87,6 +89,13 @@ _SETTINGS: Final = {
     Language.CXX: _CLANG_FORMAT_SETTINGS,
     Language.CMAKE: _GERSEMI_SETTINGS,
 }
+_READ_BY_CLANG_FORMAT: Final = (*_CLANG_FORMAT_SETTINGS, ".clang-format-ignore")
+# All that a formatter reads in the folder of a file and in those above it.
+_READ: Final = {
+    Language.C: _READ_BY_CLANG_FORMAT,
+    Language.CXX: _READ_BY_CLANG_FORMAT,
+    Language.CMAKE: _GERSEMI_SETTINGS,
+}
 
 # Why something is left out. Each stands behind one name or behind several.
 _OUTSIDE: Final = "outside of the project"
@@ -102,6 +111,12 @@ _GENERATED: Final = (
 )
 
 _NAME_FILES: Final = "name only files that are there"  # which needs no git
+# In a warning of git about a file that says what to ignore: git then names all that this
+# file would leave out.
+_NOT_READ: Final = "unable to access '"
+# The end of this warning for a link. Git never follows one in the work tree, so the files
+# are not ignored for anybody.
+_IS_LINK: Final = f": {os.strerror(errno.ELOOP)}"
 
 
 def select(project: Path, names: Sequence[str] | None, output: Output) -> Selection:
@@ -140,6 +155,32 @@ def select(project: Path, names: Sequence[str] | None, output: Output) -> Select
     return Selection(groups, tuple(left_out))
 
 
+def settings_around(groups: Iterable[Group]) -> dict[Path, bytes | str]:
+    """Read all settings that can count for some files, to see later whether they change.
+
+    They are looked for up to the root of the disk, because those of clang-format can
+    inherit from there. What `definitions` of a `.gersemirc` names is not among them.
+
+    Returns:
+        The content of each place where a settings file can stand. When none is there that
+        can be read, what the system says instead.
+    """
+    return {
+        folder / name: _content(folder / name)
+        for group in groups
+        for folder in _with_parents({file.parent for file in group.files})
+        for name in _READ[group.language]
+    }
+
+
+def _content(path: Path) -> bytes | str:
+    try:
+        # Only a file: reading a pipe with this name could wait for ever.
+        return path.read_bytes() if path.is_file() else os.strerror(errno.ENOENT)
+    except OSError as error:
+        return str(error.strerror)
+
+
 def _language(path: Path) -> Language | None:
     """Return the language of a file by its name; None when it does not count."""
     if path.name == _CMAKE_LISTS:
@@ -169,6 +210,7 @@ class _Folder(NamedTuple):
         is_link: It is reached through a link below the root.
         is_foreign: It is in another repository than the root.
         is_build: CMake has configured a build in it or above it.
+        is_of_the_tool: It is that of the installed programs of the tool, or below it.
         settings: The nearest settings file of a formatter, by the names of such files.
     """
 
@@ -176,11 +218,17 @@ class _Folder(NamedTuple):
     is_link: bool
     is_foreign: bool
     is_build: bool
+    is_of_the_tool: bool
     settings: Mapping[tuple[str, ...], Path]
 
 
 _ABOVE_THE_ROOT: Final = _Folder(
-    is_outside=True, is_link=False, is_foreign=False, is_build=False, settings={}
+    is_outside=True,
+    is_link=False,
+    is_foreign=False,
+    is_build=False,
+    is_of_the_tool=False,
+    settings={},
 )
 
 
@@ -191,21 +239,42 @@ class _Folders(dict[Path, _Folder]):
         super().__init__()
         self._root = root
         self._project = project
+        self._programs = real_path(programs_folder())
 
     def __missing__(self, folder: Path) -> _Folder:
-        is_root = folder == self._root
-        found = _ABOVE_THE_ROOT if is_root else self[folder.parent]
+        """Look at a folder of the work tree, and before at those above it.
+
+        A path that is not there can have more folders than Python has levels of calls.
+        """
+        waiting = [folder]
+        for above in folder.parents:
+            if waiting[-1] == self._root or above in self:
+                break
+            waiting.append(above)
+        for each in reversed(waiting):
+            self[each] = self._look_at(each)
+        return self[folder]
+
+    def _look_at(self, folder: Path) -> _Folder:
+        found = self.get(folder.parent, _ABOVE_THE_ROOT)
+        is_inner = folder != self._root
         if folder == self._project:
             found = found._replace(is_outside=False)
-        has_repository = _is_seen((folder / REPOSITORY).exists) and not is_root
-        found = found._replace(
+        return found._replace(
             is_link=found.is_link or _is_seen(folder.is_symlink),
-            is_foreign=found.is_foreign or has_repository,
+            is_foreign=found.is_foreign or (is_inner and _has_repository(folder)),
             is_build=found.is_build or _is_seen((folder / CACHE).is_file),
+            is_of_the_tool=found.is_of_the_tool or folder == self._programs,
             settings={**found.settings, **_settings_in(folder)},
         )
-        self[folder] = found
-        return found
+
+
+def _has_repository(folder: Path) -> bool:
+    """Whether a folder has `.git`, also as a link to a closed place or to nothing.
+
+    For a folder that nobody may enter the answer is no: reading a file in it fails.
+    """
+    return os.path.lexists(folder / REPOSITORY)
 
 
 def _is_seen(question: Callable[[], bool]) -> bool:
@@ -246,9 +315,7 @@ class _Run:
 
     def __init__(self, project: Path, output: Output) -> None:
         """Look for the repository of a project, in whose path is no link."""
-        repository = next(
-            (f for f in (project, *project.parents) if (f / REPOSITORY).exists()), None
-        )
+        repository = next(filter(_has_repository, (project, *project.parents)), None)
         self._project = project
         self._root = repository or project
         self._git = _Git(project, output, _find_git()) if repository else None
@@ -305,9 +372,11 @@ class _Run:
             path = real_path(name)
         else:
             path = real_path(folder) / last
-            if not path.is_relative_to(self._root) and real_path(name) in self._holders:
-                path = real_path(name)  # such as `"$PWD"` in a folder behind a link
-                mode = path.stat().st_mode
+            is_link = mode is not None and stat.S_ISLNK(mode)
+            if is_link and not path.is_relative_to(self._project):
+                target = real_path(name)
+                if target in self._holders:  # as `"$PWD"` in a folder behind a link
+                    path, mode = target, target.stat().st_mode
         if not path.is_relative_to(self._root):
             raise ToolError(
                 f"{shown(name)} is outside of the project {shown(self._project)}: it is "
@@ -335,8 +404,7 @@ class _Run:
         questions = [
             path
             for path in missing
-            if not path.exists(follow_symlinks=False)
-            and not self._folders[path.parent].is_foreign
+            if not os.path.lexists(path) and not self._folders[path.parent].is_foreign
         ]
         known = set[Path]()
         if questions and self._git and self._git.program:
@@ -372,7 +440,9 @@ class _Run:
         for path in tracked | self._git.untracked(folders):
             stop_if_asked()
             language, around = _language(path), self._folders[path.parent]
-            if language is None or around.is_link or not _is_file(path):
+            if language is None or around.is_link or around.is_of_the_tool:
+                continue
+            if not _is_file(path):
                 continue
             not_empty.add(path.parent)
             if around.is_foreign:
@@ -459,7 +529,8 @@ class _Git:
         return Command(
             (*start, *question, *(("--", *names) if names else ())),
             self.project,
-            dict.fromkeys(HOOK_VARIABLES),
+            # Its warnings are read, so nobody may have translated them.
+            {**dict.fromkeys(HOOK_VARIABLES), "LC_ALL": ("C",)},
         )
 
     def _ask(self, command: Command) -> subprocess.CompletedProcess[bytes]:
@@ -468,7 +539,12 @@ class _Git:
     def _names(
         self, command: Command, answer: subprocess.CompletedProcess[bytes]
     ) -> set[Path]:
-        """Return the names in an answer, and show the message of one that has failed."""
+        """Return the names in an answer, and pass on what git says besides.
+
+        Raises:
+            ToolError: Git has failed, below its message, or it names files that it would
+                ignore if it could read what says so.
+        """
         errors = os.fsdecode(answer.stderr)
         if answer.returncode != 0:
             self.output.failure(command.text(), errors)
@@ -477,6 +553,11 @@ class _Git:
                 f"message above, or {_NAME_FILES}"
             )
         for line in errors.splitlines():
+            if _NOT_READ in line and not line.endswith(_IS_LINK):
+                raise ToolError(
+                    f"git cannot read what it has to ignore: {shown(line)}; correct this, "
+                    f"or {_NAME_FILES}"
+                )
             self.output.notice(f"git says: {shown(line)}")
         return {
             Path(os.path.normpath(self.project / os.fsdecode(name)))

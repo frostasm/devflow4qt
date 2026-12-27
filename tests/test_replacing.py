@@ -192,22 +192,34 @@ def test_a_folder_that_has_become_a_link(source: Path, tmp_path: Path) -> None:
         read(source)
 
 
-def test_a_pipe_with_the_name_of_a_source(source: Path) -> None:
-    """Opening one can wait for ever, also after a request to stop."""
-    source.unlink()
-    os.mkfifo(source)
+@contextmanager
+def nobody_waits_for_a_pipe(path: Path) -> Generator[None]:
+    """Fail when the block waits for somebody who writes into a pipe with this name.
+
+    Opening one can wait for ever, also after a request to stop. So somebody comes in the
+    end, and the test does not hang.
+    """
 
     def let_it_go_on() -> None:
-        os.close(os.open(source, os.O_WRONLY | os.O_NONBLOCK))
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
 
     rescue = threading.Timer(LIMIT_S, let_it_go_on)
     rescue.start()
     try:
-        with pytest.raises(OSError, match="it is no regular file"):
-            read(source)
+        yield
         assert rescue.is_alive()
     finally:
         rescue.cancel()
+
+
+def test_a_pipe_with_the_name_of_a_source(source: Path) -> None:
+    source.unlink()
+    os.mkfifo(source)
+    with (
+        nobody_waits_for_a_pipe(source),
+        pytest.raises(OSError, match="it is no regular file"),
+    ):
+        read(source)
 
 
 # --- Why not
@@ -698,11 +710,12 @@ def test_a_file_that_has_changed_since_it_was_read(
     original = read_before(source)
     change(source)
     before = tree(tmp_path)
-    assert replace(original, NEW) == reason
-    assert tree(tmp_path) == before
-    assert left_overs(tmp_path) == []
-    # A dry run does not know the new content.
-    assert why_not(original) == (reason or CHANGED)
+    with nobody_waits_for_a_pipe(source):
+        assert replace(original, NEW) == reason
+        assert tree(tmp_path) == before
+        assert left_overs(tmp_path) == []
+        # A dry run does not know the new content.
+        assert why_not(original) == (reason or CHANGED)
     assert tree(tmp_path) == before
 
 
@@ -751,7 +764,10 @@ def test_a_file_that_changes_at_the_last_moment(
         before.update(tree(tmp_path))
 
     original = read_before(source)
-    with just_before_the_last_look(source, monkeypatch, change_it):
+    with (
+        just_before_the_last_look(source, monkeypatch, change_it),
+        nobody_waits_for_a_pipe(source),
+    ):
         assert replace(original, NEW) == reason
     assert tree(tmp_path) == before
     # The tool looks for its new file where it has made it, and finds no renamed folder.
@@ -812,6 +828,7 @@ def test_a_change_that_the_status_does_not_tell(
     mine = b"x" * len(OLD)
     source.write_bytes(mine)
     monkeypatch.setattr(os, "lstat", lambda _: original.status)
+    assert why_not(original) == CHANGED
     assert replace(original, NEW) == CHANGED
     assert source.read_bytes() == mine
     assert names(source.parent) == ["a.cpp"]
@@ -1069,11 +1086,13 @@ def test_killed_at_a_step(
 
 
 # Reads after how many seconds it has to kill a process of its own that replaces files, and
-# says how this one has ended.
+# says how this one has ended. With CERTAIN in the place of a number, the process stops when
+# it has made its first temporary file, and is killed then.
 KILLED_OFTEN: Final = """
 import os
 import signal
 import sys
+import tempfile
 import time
 from itertools import cycle, islice
 from pathlib import Path
@@ -1081,6 +1100,14 @@ from pathlib import Path
 from devflow4qt.replacing import read, replace
 
 size, files = int(sys.argv[1]), [Path(name) for name in sys.argv[2:]]
+reader, writer = os.pipe()
+make = tempfile.mkstemp
+
+
+def make_and_stop(*arguments, **options):
+    make(*arguments, **options)
+    os.write(writer, b"made")
+    signal.pause()
 
 
 def replace_often():
@@ -1092,11 +1119,17 @@ def replace_often():
 
 
 for line in sys.stdin:
+    is_certain = line.strip() == "CERTAIN"
     process = os.fork()
     if not process:
+        if is_certain:
+            tempfile.mkstemp = make_and_stop
         replace_often()
         sys.exit("nobody has killed it")
-    time.sleep(float(line))
+    if is_certain:
+        os.read(reader, 4)
+    else:
+        time.sleep(float(line))
     os.kill(process, signal.SIGKILL)
     print(os.waitstatus_to_exitcode(os.waitpid(process, 0)[1]), flush=True)
 """
@@ -1114,19 +1147,17 @@ def test_killed_at_any_moment(tmp_path: Path) -> None:
     with started(*script, cwd=tmp_path, stdin=subprocess.PIPE) as process:
         assert process.stdin is not None
         assert process.stdout is not None
-        in_the_middle = 0
-        for number in range(100):
-            process.stdin.write(f"{number * 0.000_17}\n")
+        moments = [str(number * 0.000_17) for number in range(100)]
+        for moment in ("CERTAIN", *moments):
+            process.stdin.write(f"{moment}\n")
             process.stdin.flush()
             assert select.select([process.stdout], [], [], LIMIT_S)[0]
             assert process.stdout.readline() == f"{-signal.SIGKILL}\n"
             assert all(file.read_bytes() in contents for file in files)
             left = {*folder.iterdir()} - {*files}
-            assert len(left) <= 1
-            in_the_middle += len(left)
+            assert len(left) == 1 if moment == "CERTAIN" else len(left) <= 1
             for path in left:
                 assert LEFT_OVER.fullmatch(path.name)
                 path.unlink()
         assert process.communicate(timeout=LIMIT_S) == ("", "")
     assert process.returncode == 0
-    assert in_the_middle  # so some were killed while they replaced a file

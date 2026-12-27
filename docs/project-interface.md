@@ -25,7 +25,8 @@ whole project; files that are named are formatted without it.
 | tests and their labels | CTest: the tests that are registered in the build folder, for which the `CMakeLists.txt` of the project folder has to call `enable_testing()` or `include(CTest)`. Some, such as those of `gtest_discover_tests()`, are known only after the build. A label is one of the property `LABELS`, and the other properties count as for CTest too. When there is no test, the tool looks at `BUILD_TESTING` in the build folder for its advice. Only the default target is built, so a test whose program is not part of it, or that needs an installation, has to see to this itself. Test presets are not used, also not their file of resources | names and labels for `test` |
 
 `format` changes files with these names below the folder of the project that git tracks or would add, and those that the user names. Links, submodules and
-other git repositories do not count. What git does not track below a folder with a `CMakeCache.txt` counts only when the user names the file:
+other git repositories do not count. What git does not track below a folder with a `CMakeCache.txt` counts only when the user names the file. The same
+holds for the installed programs of the tool, when its folder of data is in the project:
 
 | Kind | Names | Program | Settings that switch it on |
 |---|---|---|---|
@@ -33,8 +34,9 @@ other git repositories do not count. What git does not track below a folder with
 | CMake | `CMakeLists.txt`, `.cmake` | gersemi | `.gersemirc`, which can be empty |
 
 The settings count for the files in their folder and below it, up to those of the next settings file. They can also stand above the project, up to the root of the git work tree; outside of a repository, up to the folder of the project.
-A file without settings is left out, also when its `.clang-format` has no section for its language: only the nearest one counts. So is a file that its
-settings leave out, with `DisableFormat: true` or `disable_formatting: true`, or with a
+A file without settings is left out, also when its `.clang-format` has no section for its language: from clang-format 14 on only the nearest one counts,
+and an older version goes on upwards to the next one. So is a file that its
+settings leave out, with `DisableFormat: true` or `disable_formatting: true`, or, from clang-format 18 on, with a
 `.clang-format-ignore`. CMake files whose `.gersemirc` names `extensions` are left out too, because gersemi would run these as programs. Templates such as
 `config.h.in` are no valid code before CMake has filled them in, so they do not count, and QML does not yet.
 

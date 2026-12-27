@@ -5,7 +5,7 @@ import shlex
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Final
+from typing import IO, Final
 
 import pytest
 
@@ -27,6 +27,7 @@ BOTH_LANGUAGES: Final = (
 )
 UNFORMATTED: Final = b"int   a ;\n"
 FORMATTED: Final = b"int a;\n"
+CHANGED: Final = "it has changed meanwhile; run the command again"
 NO_SECTION: Final = (
     "clang-format sees a language in it for which its .clang-format has no section, such "
     "as Objective-C in a header"
@@ -69,13 +70,15 @@ def changed(result: Result) -> dict[Path, bytes]:
 def stand_in(tmp_path: Path, script: str, version: str = "23.1.8") -> ClangFormat:
     """Return a formatter whose program is this shell script.
 
-    It gets the path of a file as `$file`, and accepts all settings.
+    It gets the path of a file as `$file`, also when it reads the content at its input, and
+    accepts all settings.
     """
     program = write(
         tmp_path / "stand-in/clang-format",
         "#!/bin/sh\n"
         'case "$*" in *--dump-config*) exit ;; esac\n'
         "for file; do :; done\n"
+        "file=${file#--assume-filename=}\n"
         f"{script}\n",
     )
     program.chmod(0o755)
@@ -218,6 +221,47 @@ def test_a_language_without_settings(formatter: ClangFormat, project: Path) -> N
     assert changed(result) == {c: FORMATTED}
 
 
+@pytest.mark.parametrize(
+    ("name", "text", "language"),
+    [
+        ("a.h", "@interface A\n@end\n", "Cpp"),
+        ("a.cpp", "int   a ;\n", "ObjC"),
+    ],
+    ids=["header", "whole group"],
+)
+def test_a_language_that_inherited_settings_do_not_have(
+    name: str, text: str, language: str, formatter: ClangFormat, project: Path
+) -> None:
+    """clang-format says it in other words then, and names those that it has read."""
+    write(project / ".clang-format", f"Language: {language}\n")
+    settings = write(
+        project / "mac/.clang-format",
+        "BasedOnStyle: InheritParentConfig\nColumnLimit: 120\n",
+    )
+    source = write(project / "mac" / name, text)
+    result = run(formatter, group(settings, source))
+    assert result == Result(0, left_out=(LeftOut(NO_SECTION, (source,)),))
+
+
+@pytest.mark.parametrize("step", ["check", "format"])
+def test_a_language_that_an_old_version_does_not_find(
+    step: str, tmp_path: Path, project: Path
+) -> None:
+    """It looks for the settings itself, and has these words for it, as version 11 does."""
+    settings = project / ".clang-format"
+    message = "Configuration file(s) do(es) not support Objective-C: "
+    formatter = stand_in(
+        tmp_path, f"echo '{message}{settings}' >&2; exit 1", "13.0.1.1"
+    )
+    if step == "check":
+        program = tmp_path / "stand-in/clang-format"
+        text = program.read_text(encoding="utf-8")
+        write(program, text.replace("*--dump-config*", "none"))
+    header = write(project / "a.h", "@interface A\n@end\n")
+    result = run(formatter, group(settings, header))
+    assert result == Result(0, left_out=(LeftOut(NO_SECTION, (header,)),))
+
+
 def test_settings_above_those_of_the_project(
     formatter: ClangFormat, project: Path
 ) -> None:
@@ -236,46 +280,16 @@ def test_settings_above_those_of_the_project(
 def test_versions_that_can_be_told_the_settings(
     version: str, is_named: bool, tmp_path: Path, project: Path
 ) -> None:
-    formatter = stand_in(tmp_path, 'echo "$*"', version)
+    log = tmp_path / "log"
+    formatter = stand_in(tmp_path, f'echo "$*" >>"{log}"; echo new', version)
     source = write(project / "a.cpp", UNFORMATTED)
     settings = project / ".clang-format"
     style = f"--style=file:{settings} " if is_named else ""
-    assert changed(run(formatter, group(settings, source))) == {
-        source: f"{style}-- {source}\n".encode()
-    }
-
-
-@pytest.mark.parametrize("name", ["src/.clang-format", ".clang-format"])
-def test_settings_that_change_meanwhile(
-    name: str, formatter: ClangFormat, project: Path
-) -> None:
-    """Its own ones, or those that they inherit: some files have the old form then."""
-    write(project / ".clang-format", "IndentWidth: 8\n")
-    inherited = "BasedOnStyle: InheritParentConfig\n"
-    settings = write(project / "src/.clang-format", inherited)
-    source = write(project / "src/a.cpp", UNFORMATTED)
-    groups = formatter.check((group(settings, source),)).groups
-    write(project / name, "IndentWidth: 3\n")
-    with pytest.raises(ToolError) as error:
-        formatter.format(groups)
-    assert (error.value.status, str(error.value)) == (
-        Status.FAILED,
-        f"{settings}, or a file whose settings it inherits, has changed meanwhile; run "
-        "the command again",
-    )
-
-
-def test_settings_that_are_removed_meanwhile(
-    formatter: ClangFormat, project: Path
-) -> None:
-    """Such as by a switch to a branch without them."""
-    settings = write(project / ".clang-format", LLVM)
-    source = write(project / "a.cpp", UNFORMATTED)
-    groups = formatter.check((group(settings, source),)).groups
-    settings.unlink()
-    with pytest.raises(ToolError) as error:
-        formatter.format(groups)
-    assert error.value.status == Status.WRONG
+    assert changed(run(formatter, group(settings, source))) == {source: b"new\n"}
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        f"{style}-- {source}",
+        f"{style}--assume-filename={source}",
+    ]
 
 
 # --- Results
@@ -322,8 +336,49 @@ def test_a_file_that_is_emptied_meanwhile(tmp_path: Path, project: Path) -> None
     formatter = stand_in(tmp_path, ': > "$file"')
     source = write(project / "a.cpp", UNFORMATTED)
     result = run(formatter, group(project / ".clang-format", source))
-    message = "it has changed meanwhile; run the command again"
-    assert result == Result(1, refusals=(Refusal(source, message),))
+    assert result == Result(1, refusals=(Refusal(source, CHANGED),))
+
+
+def test_another_file_that_was_there_for_a_moment(
+    programs: Mapping[str, Program], tmp_path: Path, project: Path
+) -> None:
+    """Such as by two switches of the branch: its content may not get into this one.
+
+    Nothing of the file itself tells it, because only its folder was moved.
+    """
+    src, others, aside = (project / name for name in ("src", "others", "aside"))
+    formatter = stand_in(
+        tmp_path,
+        f"mv '{src}' '{aside}' && mv '{others}' '{src}'\n"
+        f"'{programs[CLANG_FORMAT].path}' \"$@\"\n"
+        f"mv '{src}' '{others}' && mv '{aside}' '{src}'",
+    )
+    settings = write(project / ".clang-format", LLVM)
+    source = write(src / "a.cpp", UNFORMATTED)
+    write(others / "a.cpp", "int   of_others ;\n")
+    result = run(formatter, group(settings, source))
+    assert result == Result(1, refusals=(Refusal(source, CHANGED),))
+    assert source.read_bytes() == UNFORMATTED
+
+
+def test_no_room_for_a_copy(
+    formatter: ClangFormat,
+    tmp_path: Path,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = write(project / ".clang-format", LLVM)
+    ours = group(settings, write(project / "a.cpp", UNFORMATTED))
+    groups = formatter.check((ours,)).groups
+    with monkeypatch.context() as patch:  # pytest needs such a place too
+        patch.setattr("tempfile.tempdir", str(tmp_path / "none"))
+        with pytest.raises(ToolError) as error:
+            formatter.format(groups)
+    assert (error.value.status, str(error.value)) == (
+        Status.FAILED,
+        f"cannot write into the temporary folder {tmp_path}/none: No such file or "
+        "directory; make room there, or set TMPDIR to another folder",
+    )
 
 
 def test_line_ends_and_bytes_stay(
@@ -426,26 +481,32 @@ def test_a_program_that_is_killed(tmp_path: Path, project: Path) -> None:
     assert result == Result(1, refusals=(Refusal(source, message, line),))
 
 
+@pytest.mark.parametrize("option", ["", "--assume-filename="], ids=["file", "copy"])
 def test_a_program_that_gives_no_answer(
+    option: str,
     programs: Mapping[str, Program],
     tmp_path: Path,
     project: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    real = shlex.quote(str(programs[CLANG_FORMAT].path))
-    formatter = stand_in(
-        tmp_path,
-        f'case "$file" in */slow.cpp) exec sleep 600 ;; esac\nexec {real} "$@"',
-    )
     settings = write(project / ".clang-format", LLVM)
     slow = write(project / "slow.cpp", UNFORMATTED)
     other = write(project / "other.cpp", UNFORMATTED)
+    real = shlex.quote(str(programs[CLANG_FORMAT].path))
+    formatter = stand_in(
+        tmp_path,
+        f"for last; do :; done\n[ \"$last\" = '{option}{slow}' ] && exec sleep 600\n"
+        f'exec {real} "$@"',
+    )
 
-    def ask(command: Command, *, limit: float) -> subprocess.CompletedProcess[bytes]:
+    def ask(
+        command: Command, *, limit: float, stdin: IO[bytes] | int = subprocess.DEVNULL
+    ) -> subprocess.CompletedProcess[bytes]:
         """Wait less for the slow file: the real program can need longer than that."""
         assert limit == QUESTION_LIMIT
-        is_slow = command.args[-1] == str(slow)
-        return ask_bytes(command, limit=SHORT_LIMIT if is_slow else limit)
+        is_slow = command.args[-1] == f"{option}{slow}"
+        limit = SHORT_LIMIT if is_slow else limit
+        return ask_bytes(command, limit=limit, stdin=stdin)
 
     monkeypatch.setattr(clang_format, "ask_bytes", ask)
     result = run(formatter, group(settings, slow, other))

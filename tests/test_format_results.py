@@ -483,6 +483,7 @@ def with_an_editor(real: Program, data: Path, save: str) -> Path:
         f'"{real.path}" "$@" || exit\n'
         'case "$*" in *--dump-config*) exit 0 ;; esac\n'
         "for last; do :; done\n"
+        "last=${last#--assume-filename=}\n"
         f'case "$last" in */src/a.cpp) {save} ;; esac\n'
     )
     write(path.parent, {path.name: script})
@@ -553,8 +554,8 @@ def test_a_switch_of_the_branch_at_the_same_time(
     result = tool("format", cwd=project, env={"XDG_DATA_HOME": str(tmp_path / "data")})
     assert (*end(result), result.out) == (
         1,
-        f"devflow4qt: {project}/.clang-format, or a file whose settings it inherits, "
-        "has changed meanwhile; run the command again",
+        f"devflow4qt: {project}/.clang-format has changed meanwhile; run the command "
+        "again",
         "",
     )
     assert read(project, *before) == before

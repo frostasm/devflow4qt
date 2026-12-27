@@ -17,6 +17,7 @@ from devflow4qt.output import (
     COMMAND,
     LostOutputError,
     Output,
+    PassingError,
     Status,
     Stopped,
     ToolError,
@@ -402,7 +403,10 @@ def _run(argv: Sequence[str]) -> Status:
         # What ends a real run too is an answer of a dry run, and no failure of its own.
         is_own = status is Status.WRONG or isinstance(error, LostOutputError)
         if output.dry_run and not is_own:
-            last, status = f"a real run would fail: {error}", Status.DONE
+            what = "a real run would fail"
+            if isinstance(error, PassingError):
+                what = "this dry run could not find out what a real run does"
+            last, status = f"{what}: {error}", Status.DONE
     stop_if_asked()  # what the user has asked for wins over both
     output.last(last)
     return status

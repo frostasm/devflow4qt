@@ -5,6 +5,7 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 from subprocess import CompletedProcess
+from tempfile import TemporaryFile, gettempdir
 from typing import Final
 
 from devflow4qt.formatters import (
@@ -12,14 +13,15 @@ from devflow4qt.formatters import (
     Refusal,
     Result,
     at_once,
+    no_room,
     read_all,
     wrong_settings,
 )
 from devflow4qt.keeper import shell_status
-from devflow4qt.output import Output, ToolError, shown
+from devflow4qt.output import Output
 from devflow4qt.process import QUESTION_LIMIT, Command, NoAnswerError, ask_bytes
 from devflow4qt.programs import CLANG_FORMAT, Program
-from devflow4qt.replacing import Original, change_of
+from devflow4qt.replacing import CHANGED, Original, change_of
 from devflow4qt.sources import Group, Language, LeftOut, Selection
 
 _LIMIT: Final = QUESTION_LIMIT  # seconds for one run of clang-format
@@ -32,8 +34,12 @@ _SWITCHED_OFF: Final = re.compile(rb"^DisableFormat:\s+true$", re.MULTILINE)
 # The first version that can be told which settings file counts. An older one looks for it
 # itself, also above the root of the work tree, when the nearest lacks a language.
 _IS_TOLD: Final = 14
-# The end of what it says then about a file in a language that the settings do not have.
-_UNSUITABLE: Final = b": Unsuitable"
+# What it says about a file in a language that the settings do not have: the first about the
+# settings file that it was told, the second about those that it has looked for itself, also
+# because the first one inherits them.
+_UNSUITABLE: Final = re.compile(
+    rb": Unsuitable\s*\Z|^Configuration file\(s\) do\(es\) not support ", re.MULTILINE
+)
 _NO_SECTION: Final = (
     "clang-format sees a language in it for which its {name} has no section, such as "
     "Objective-C in a header"
@@ -56,19 +62,15 @@ class ClangFormat:
         """
         self._program = program
         self._output = output
-        # What clang-format has made of the settings, by their file and the language.
-        self._seen: dict[tuple[Path, Language], bytes] = {}
 
     def check(self, groups: Sequence[Group]) -> Selection:
         """Look at the settings, as `Formatter` says it."""
         kept, left_out = [], []
         for group in groups:
-            configuration = self._configuration(group)
-            if _SWITCHED_OFF.search(configuration):
+            if _SWITCHED_OFF.search(self._configuration(group)):
                 reason = f"its {group.settings.name} has DisableFormat: true"
                 left_out.append(LeftOut(reason, group.files))
             else:
-                self._seen[group.settings, group.language] = configuration
                 kept.append(group)
         return Selection(tuple(kept), tuple(left_out))
 
@@ -89,12 +91,6 @@ class ClangFormat:
                     left_out.append(answer)
                 case content if content != original.content:
                     changes.append(Change(original, content))
-        for group in groups:
-            if self._configuration(group) != self._seen[group.settings, group.language]:
-                raise ToolError(
-                    f"{shown(group.settings)}, or a file whose settings it inherits, has "
-                    "changed meanwhile; run the command again"
-                )
         looked_at = len(settings) - len(left_out)
         return Result(looked_at, tuple(changes), tuple(refusals), tuple(left_out))
 
@@ -134,11 +130,11 @@ class ClangFormat:
         command = self._command(settings, "--", str(path), folder=path.parent)
         try:
             answer = ask_bytes(command, limit=_LIMIT)
+            if answer.returncode == 0 and (answer.stdout or not original.content):
+                return self._checked(answer.stdout, original, settings)
         except NoAnswerError as error:
             return Refusal(path, str(error), command.text())
         if answer.returncode == 0:
-            if answer.stdout or not original.content:
-                return answer.stdout
             # An editor can empty a file before it writes, and nobody ignores this one.
             if change := change_of(original):
                 return Refusal(path, change)
@@ -151,6 +147,29 @@ class ClangFormat:
         )
         return Refusal(path, message, command.text())
 
+    def _checked(
+        self, content: bytes, original: Original, settings: Path
+    ) -> bytes | Refusal:
+        """Return a new content only when it comes from the bytes that the tool has read.
+
+        clang-format has opened the file itself, and another one can have stood there for
+        a moment. The bytes alone are not enough: only for a file every version knows
+        whether it is ignored.
+        """
+        if content == original.content:
+            return content
+        path = original.path
+        name = f"--assume-filename={path}"
+        command = self._command(settings, name, folder=path.parent)
+        try:
+            with TemporaryFile() as file:
+                file.write(original.content)
+                file.seek(0)
+                answer = ask_bytes(command, limit=_LIMIT, stdin=file)
+        except OSError as error:
+            raise no_room(Path(gettempdir()), str(error.strerror)) from error
+        return content if answer.stdout == content else Refusal(path, CHANGED)
+
     def _command(self, settings: Path, *arguments: str, folder: Path) -> Command:
         is_told = int(self._program.version.partition(".")[0]) >= _IS_TOLD
         style = (f"--style=file:{settings}",) if is_told else ()
@@ -158,4 +177,4 @@ class ClangFormat:
 
 
 def _is_unsuitable(answer: CompletedProcess[bytes]) -> bool:
-    return answer.returncode != 0 and answer.stderr.rstrip().endswith(_UNSUITABLE)
+    return answer.returncode != 0 and bool(_UNSUITABLE.search(answer.stderr))

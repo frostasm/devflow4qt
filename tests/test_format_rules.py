@@ -21,7 +21,7 @@ import pytest
 
 from devflow4qt.output import COMMAND, shown
 from devflow4qt.programs import CLANG_FORMAT, GERSEMI, Program
-from tests.format_rules import Case, Expected, check_rules
+from tests.format_rules import Case, Expected, _check_result, check_rules
 from tests.processes import LIMIT_S
 from tests.rules import SECRET, SECRET_NAME, VERBOSE
 from tests.samples import CYRILLIC
@@ -30,6 +30,7 @@ from tests.support import Result, git
 type Row = Mapping[str, str]
 
 TABLE: Final = Path(__file__).parent / "data/format.tsv"
+VALUES: Final = TABLE.with_suffix(".pict")
 NOT_GIVEN: Final = "-"
 CXX: Final = "CXX"
 CMAKE: Final = "CMAKE"
@@ -508,7 +509,12 @@ def formatter(programs: Mapping[str, Program], kind: str, path: Path) -> bytes |
         env["PYTHONPATH"] = str(program.parents[1])
         command = [sys.executable, "-P", "-m", "gersemi", "--no-cache", "-i", str(path)]
     done = subprocess.run(
-        command, cwd=path.parent, env=env, capture_output=True, check=False
+        command,
+        cwd=path.parent,
+        env=env,
+        capture_output=True,
+        timeout=LIMIT_S,
+        check=False,
     )
     if done.returncode:
         return None
@@ -745,14 +751,78 @@ def runner(
     return run
 
 
+def rows() -> list[Row]:
+    """Return the rows of the table."""
+    with TABLE.open(encoding="utf-8", newline="") as file:
+        return list(csv.DictReader(file, delimiter="\t", quoting=csv.QUOTE_NONE))
+
+
 def cases() -> list[pytest.ParameterSet]:
     """Return the rows of the table, each with its values as its name."""
-    with TABLE.open(encoding="utf-8", newline="") as file:
-        rows = list(csv.DictReader(file, delimiter="\t", quoting=csv.QUOTE_NONE))
     return [
         pytest.param(row, id=f"{number:02}-{row['NAMED']}-{row[CXX]}-{row[CMAKE]}")
-        for number, row in enumerate(rows, 1)
+        for number, row in enumerate(rows(), 1)
     ]
+
+
+def test_what_the_rows_reach() -> None:
+    """A value proves nothing in a row that ends before, or that does not name its file."""
+    states = {"cxx": CXX, "cmake": CMAKE}
+    wanted: set[tuple[str, str]] = set()
+    for line in VALUES.read_text(encoding="utf-8").splitlines():
+        name, _, values = line.partition(": ")
+        if name.removesuffix("SET") in states.values():
+            wanted.update((name, value) for value in values.split(", "))
+    for kind in states.values():
+        # No formatter sees such a file, or one without settings.
+        wanted -= {(kind, state) for state in ("link", "removed", "foreign", "behind")}
+        wanted.remove((f"{kind}SET", "none"))
+    reached: set[tuple[str, str]] = set()
+    for row in rows():
+        model = Model(Path("/row"), row)
+        counted = choose(model).counted
+        is_refused = any(model.value_of(file) in WRONG_SETTINGS for file in counted)
+        for key, kind in states.items():
+            settings = row[f"{kind}SET"]
+            if model.files[key] not in counted:
+                continue
+            if settings in WRONG_SETTINGS or not is_refused:
+                reached.add((f"{kind}SET", settings))
+            if settings not in SWITCHED_OFF and not is_refused:
+                reached.add((kind, row[kind]))
+    assert wanted - reached == set()
+
+
+@pytest.mark.parametrize("output", ["pipes", "both"])
+def test_a_path_too_many_is_noticed(output: str, tmp_path: Path) -> None:
+    """The rules see it also between the lines of the tool."""
+    expected = Expected(0, printed=("a.cpp",), counts={CLANG_FORMAT: (2, 1)})
+    case = Case(
+        run=lambda _: pytest.fail("nothing is started"),
+        root=tmp_path,
+        project=tmp_path,
+        temporary=tmp_path,
+        installed=set,
+        dry=expected,
+        real=expected,
+        installs=set(),
+        output=output,
+        verbose=False,
+        names=frozenset({"a.cpp", "b.cpp"}),
+    )
+
+    def check(paths: str) -> None:
+        told = (
+            "devflow4qt: clang-format 23.1.8: 2 files, 1 changed\n"
+            "devflow4qt: formatted 1 of 2 files; 1 was formatted already\n"
+        )
+        texts = (paths, told) if output == "pipes" else (paths + told,) * 2
+        _check_result(case, Result(0, *texts), expected, is_dry=False)
+
+    check("a.cpp\n")
+    for paths in ("", "a.cpp\nb.cpp\n", "a.cpp\na.cpp\n"):
+        with pytest.raises(AssertionError):
+            check(paths)
 
 
 @pytest.mark.parametrize("row", cases())
@@ -782,7 +852,7 @@ def test_the_rules_of_format(
 
     def installed() -> set[str]:
         there = tmp_path / "data" / COMMAND / "programs"
-        return {one.name.rpartition("-")[0] for one in there.iterdir()}
+        return {one.name.rpartition("-")[0] for one in there.glob("*-*")}
 
     choice = choose(model)
     before = installed()
@@ -801,6 +871,11 @@ def test_the_rules_of_format(
         installs=groups - before,
         output=row["OUTPUT"],
         verbose=row["VERBOSE"] == "on",
+        names=frozenset(
+            shown(os.path.relpath(path, model.cwd()))
+            for path in root.rglob("*")
+            if not path.is_dir()
+        ),
     )
     try:
         check_rules(case)

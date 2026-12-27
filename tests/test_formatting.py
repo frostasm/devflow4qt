@@ -9,7 +9,7 @@ import shutil
 import signal
 import stat
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -68,10 +68,11 @@ class StandIn:
     What it returns stands in the wrong order, because no formatter promises one.
     """
 
-    def __init__(self, program: Program, output: Output, asked: list[str]) -> None:
+    def __init__(self, program: Program, output: Output, stage: "Stage") -> None:
         self._program = program
         self._output = output
-        self._asked = asked
+        self._asked = stage.asked
+        self._stage = stage
 
     def check(self, groups: Sequence[Group]) -> Selection:
         self._asked.append(f"check {self._program.name}")
@@ -108,6 +109,7 @@ class StandIn:
             if EDITED in text:
                 path.write_text("of the editor", encoding="utf-8")
         left_out = (LeftOut("gives nothing", tuple(ignored[::-1])),) if ignored else ()
+        self._stage.meanwhile()
         return Result(
             looked_at=len(files) - len(ignored),
             changes=tuple(changes[::-1]),
@@ -123,21 +125,23 @@ class Stage:
     Attributes:
         asked: What was asked for, one after the other, with the replaced files.
         work: The temporary folder that gersemi has got.
+        meanwhile: What somebody does while a formatter looks at the files.
     """
 
     def __init__(self) -> None:
         self.asked: list[str] = []
         self.work: Path | None = None
+        self.meanwhile: Callable[[], None] = lambda: None
 
     def clang_format(self, program: Program, output: Output) -> StandIn:
-        return StandIn(program, output, self.asked)
+        return StandIn(program, output, self)
 
     def gersemi(self, program: Program, work: Path, output: Output) -> StandIn:
         assert stat.S_IMODE(work.stat().st_mode) == 0o700
         assert list(work.iterdir()) == []
         (work / "0001").touch()
         self.work = work
-        return StandIn(program, output, self.asked)
+        return StandIn(program, output, self)
 
     def replace(self, original: Original, content: bytes) -> str | None:
         self.asked.append(f"replace {original.path.name}")
@@ -274,6 +278,83 @@ def test_no_file_that_counts_needs_no_formatter(
     assert not (tmp_path / "data").exists()
 
 
+# --- Settings that change meanwhile
+
+
+def write_later(name: str, text: str = "new\n") -> Callable[[Path], None]:
+    return lambda project: write(project, {name: text})
+
+
+def remove_later(name: str) -> Callable[[Path], None]:
+    return lambda project: (project / name).unlink(missing_ok=True)
+
+
+def close_later(name: str) -> Callable[[Path], None]:
+    return lambda project: (project / name).chmod(0)
+
+
+def replace_by_a_folder(name: str) -> Callable[[Path], None]:
+    def step(project: Path) -> None:
+        if (project / name).is_file():
+            (project / name).unlink()
+            (project / name).mkdir()
+
+    return step
+
+
+@pytest.mark.parametrize("options", [(), ("--dry-run",)], ids=["real", "dry run"])
+@pytest.mark.parametrize(
+    ("step", "name"),
+    [
+        pytest.param(write_later(CPP), CPP, id="another content"),
+        pytest.param(write_later(f"src/{CPP}"), f"src/{CPP}", id="nearer settings"),
+        pytest.param(write_later("src/_clang-format"), "src/_clang-format", id="name"),
+        pytest.param(remove_later(CPP), CPP, id="removed settings"),
+        pytest.param(close_later(CPP), CPP, id="closed", marks=not_as_root),
+        pytest.param(replace_by_a_folder(CPP), CPP, id="a folder"),
+        pytest.param(
+            write_later(".clang-format-ignore"), ".clang-format-ignore", id="ignored"
+        ),
+        # Settings of clang-format can inherit those above, also out of the repository.
+        pytest.param(write_later(f"../{CPP}"), f"../{CPP}", id="above the project"),
+        pytest.param(write_later(CMAKE), CMAKE, id="gersemi"),
+        pytest.param(write_later(f"cmake/{CMAKE}"), f"cmake/{CMAKE}", id="its nearer"),
+    ],
+)
+def test_settings_that_change_meanwhile(
+    *,
+    step: Callable[[Path], None],
+    name: str,
+    options: tuple[str, ...],
+    stage: Stage,
+    tool: Tool,
+    tmp_path: Path,
+) -> None:
+    """Some files would have the old form, or a form that they should not have."""
+    files = {"src/a.cpp": UNFORMATTED, "cmake/a.cmake": UNFORMATTED}
+    project = git_project(tmp_path / "demo", {**SETTINGS, **files})
+    stage.meanwhile = lambda: step(project)
+    result = tool("format", *options, cwd=project)
+    changed = f"{Path(os.path.normpath(project / name))} has changed meanwhile; run"
+    status, last = 1, f"devflow4qt: {changed} the command again"
+    if options:
+        what = "this dry run could not find out what a real run does"
+        status, last = 0, f"devflow4qt: {what}: {changed} the command again"
+    assert (*end(result), result.out) == (status, last, "")
+    assert texts(project, list(files)) == files
+    assert stage.asked[-1] == "format gersemi"
+
+
+def test_changes_that_do_no_harm(stage: Stage, tool: Tool, tmp_path: Path) -> None:
+    """Settings that no file of the run has, and the same content once more."""
+    files = {"src/a.cpp": UNFORMATTED, "b/b.cpp": UNFORMATTED}
+    project = git_project(tmp_path / "demo", {CPP: "", **files})
+    others = {CMAKE: "new\n", f"b/{CPP}": "new\n", CPP: ""}
+    stage.meanwhile = lambda: write(project, others)
+    result = tool("format", "src/a.cpp", cwd=project)
+    assert (result.status, result.out) == (0, "src/a.cpp\n")
+
+
 # --- The paths of the result
 
 
@@ -381,6 +462,8 @@ def test_a_dry_run_that_cannot_know_the_versions(
     assert notices(result.err) == [
         f"only a real run can find out which versions {project}/uv.lock fixes, because "
         "uv is not there",
+        f"uv is not there, and a real run needs it to read {project}/uv.lock: "
+        "https://docs.astral.sh/uv/getting-started/installation/",
         "only a real run can find out which C and C++ files clang-format would change, "
         "because its version is not known",
     ]

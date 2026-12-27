@@ -23,7 +23,7 @@ _ANYBODY_WRITES: Final = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
 # every file system has such a time, so the others count too. For the content they are only
 # the quick look: see `_last_look()`.
 _state: Final = attrgetter("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-_CHANGED: Final = "it has changed meanwhile; run the command again"
+CHANGED: Final = "it has changed meanwhile; run the command again"
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +77,7 @@ def why_not(original: Original) -> str | None:
     """
     path, status = original.path, original.status
     groups = {os.getegid(), *os.getgroups()}
-    reason = change_of(original) or _cannot_give(status, os.geteuid(), groups)
+    reason = _last_look(original) or _cannot_give(status, os.geteuid(), groups)
     if reason:
         return reason
     # The system lets root write everything, but who takes the right away means it.
@@ -99,7 +99,7 @@ def change_of(original: Original) -> str | None:
         now = os.lstat(original.path)
     except OSError as error:
         return f"it cannot be found any more: {error.strerror}"
-    return None if _state(now) == _state(original.status) else _CHANGED
+    return None if _state(now) == _state(original.status) else CHANGED
 
 
 def _last_look(original: Original) -> str | None:
@@ -111,7 +111,7 @@ def _last_look(original: Original) -> str | None:
     if change := change_of(original):
         return change
     if not _has(original.path, original.content):
-        return _CHANGED
+        return CHANGED
     return change_of(original)  # reading has taken a while
 
 

@@ -278,7 +278,10 @@ def test_what_the_help_of_format_says(tool: Tool, tmp_path: Path) -> None:
     assert '"clang-format==18.1.8", and run uv lock' in said
     assert "Without a PATH the whole project counts" in said
     assert "definitions: [cmake/functions.cmake]" in said
-    assert "name them in a .clang-format-ignore" in said  # from clang-format 18 on
+    assert (
+        "name them in a .clang-format-ignore beside your .clang-format; clang-format knows "
+        "it from version 18 on."
+    ) in said
     assert "Do not edit files meanwhile" in said
     assert "format does not check the code" in said
     assert (

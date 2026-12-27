@@ -177,6 +177,7 @@ def test_install(
         install_line(data, "ninja-1.13.0", "ninja==1.13.0", uv_path()),
     ]
     assert sorted(path.name for path in (data / "programs").iterdir()) == [
+        ".gitignore",
         "cmake-4.4.5",
         "ninja-1.13.0",
     ]
@@ -194,12 +195,32 @@ def test_install(
     assert contents(project) == {}
 
 
+def test_an_ignore_file_that_is_there(
+    data: Path, project: Path, tmp_path: Path
+) -> None:
+    """The folder of data can be one of the user, such as a checkout of this project."""
+    of_the_user, elsewhere = data / ".gitignore", tmp_path / "rules"
+    (data / "programs").mkdir(parents=True)
+    for path in (of_the_user, elsewhere):
+        path.write_text("/build/\n", encoding="utf-8")
+    find_programs(("ninja",), project, Output())
+    ours = data / "programs/.gitignore"
+    assert ours.read_text(encoding="utf-8") == "*\n"
+    # Nor does the next installation change it, or what it leads to.
+    ours.unlink()
+    ours.symlink_to(elsewhere)
+    find_programs(("cmake",), project, Output())
+    assert ours.readlink() == elsewhere
+    assert of_the_user.read_text(encoding="utf-8") == "/build/\n"
+    assert elsewhere.read_text(encoding="utf-8") == "/build/\n"
+
+
 def test_install_the_formatters(
     data: Path, project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The folder of gersemi does not have its version alone: more is in it."""
     programs = find_programs((CLANG_FORMAT, GERSEMI), project, Output())
-    folders = sorted(path.name for path in (data / "programs").iterdir())
+    folders = sorted(path.name for path in (data / "programs").glob("[!.]*"))
     assert folders[0] == "clang-format-23.1.8"
     assert re.fullmatch(r"gersemi-[0-9a-f]{16}", folders[1])
     assert len(folders) == 2
@@ -267,6 +288,8 @@ def test_the_start_of_gersemi(
     programs: Mapping[str, Program], project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No file of the project and no package of the user takes the place of its own."""
+    for name in [name for name in os.environ if name.startswith("PYTHON")]:
+        monkeypatch.delenv(name)
     for folder in (project, project / "of the user"):
         folder.mkdir(exist_ok=True)
         (folder / "yaml.py").write_text("raise SystemExit(9)\n", encoding="utf-8")
@@ -322,7 +345,7 @@ def test_left_overs(data: Path, project: Path) -> None:
             os.utime(folder, (day_ago, day_ago))
     find_programs(("ninja",), project, Output())
     left = {path.name for path in (data / "programs").iterdir()}
-    assert left == {new, *of_others, "ninja-1.13.0"}
+    assert left == {new, *of_others, "ninja-1.13.0", ".gitignore"}
 
 
 def test_a_left_over_of_the_same_process_is_not_used(data: Path, project: Path) -> None:
@@ -345,7 +368,7 @@ def test_two_at_the_same_time(
     ninja = find_programs(("ninja",), project, Output())["ninja"]
     assert_runs(ninja)
     programs = data / "programs"
-    assert [path.name for path in programs.iterdir()] == ["ninja-1.13.0"]
+    assert {path.name for path in programs.iterdir()} == {".gitignore", "ninja-1.13.0"}
     assert (programs / "ninja-1.13.0/first").exists()
 
 
@@ -402,7 +425,7 @@ def test_a_package_without_the_program(
         f"the package {package} has no program {name} at the known places; "
         "report this to devflow4qt"
     )
-    assert list((data / "programs").iterdir()) == []
+    assert [path.name for path in (data / "programs").iterdir()] == [".gitignore"]
 
 
 def test_a_folder_of_data_that_cannot_be_made(
@@ -414,7 +437,7 @@ def test_a_folder_of_data_that_cannot_be_made(
         find_programs(("ninja",), project, Output())
     assert error.value.status == Status.FAILED
     assert str(error.value) == (
-        f"cannot make {tmp_path}/file/devflow4qt: Not a directory; "
+        f"cannot make {tmp_path}/file/devflow4qt/programs: Not a directory; "
         "allow writing there or set XDG_DATA_HOME"
     )
 
@@ -500,7 +523,7 @@ def test_no_network(
         "and run the command again when the reason is gone"
     )
     assert "network was disabled" in capfd.readouterr().err
-    assert list((data / "programs").iterdir()) == []
+    assert [path.name for path in (data / "programs").iterdir()] == [".gitignore"]
 
 
 # --- A dry run
@@ -552,27 +575,35 @@ def test_a_dry_run_names_the_formatters(
     assert not data.parent.exists()
 
 
+@pytest.mark.parametrize("is_there", [False, True], ids=["empty", "full"])
+@pytest.mark.usefixtures("data")
 def test_a_dry_run_without_uv(
-    data: Path,
+    *,
+    is_there: bool,
+    programs_home: Path,
     project: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """Nobody knows the version, so that of the tool is neither installed nor asked."""
+    if is_there:
+        monkeypatch.setenv("XDG_DATA_HOME", str(programs_home))
     write_pyproject(project, '"ninja==1.11.1.4"')
     (project / "uv.lock").touch()
     hide_uv(tmp_path, monkeypatch)
-    ninja = find_programs(("ninja",), project, Output(dry_run=True))["ninja"]
-    # Nobody knows the version, so nobody may ask this one instead.
-    assert ninja == Program(
-        "ninja", "", data / "programs/ninja-1.13.0" / NINJA_PLACE, "uv.lock"
-    )
+    output = Output(dry_run=True, verbose=True)
+    ninja = find_programs(("ninja",), project, output)["ninja"]
+    place = data_folder() / "programs/ninja-VERSION" / NINJA_PLACE
+    assert ninja == Program("ninja", "", place, "uv.lock")
+    assert not place.exists()
     assert capsys.readouterr() == (
-        f"{install_line(data, 'ninja-1.13.0', 'ninja==1.13.0', 'uv')}\n",
+        "",
         "devflow4qt: notice: only a real run can find out which versions "
         f"{project}/uv.lock fixes, because uv is not there\n"
-        "devflow4qt: notice: uv is not there, and a real run needs it to install "
-        f"ninja: {UV_ADDRESS}\n",
+        "devflow4qt: notice: uv is not there, and a real run needs it to read "
+        f"{project}/uv.lock: {UV_ADDRESS}\n"
+        "devflow4qt: detail: ninja, whose version is not known yet (uv.lock fixes it)\n",
     )
 
 

@@ -15,11 +15,12 @@ from io import BytesIO, FileIO, TextIOWrapper
 from pathlib import Path
 from signal import Signals
 from types import FrameType
-from typing import Final, NoReturn
+from typing import IO, Final, NoReturn
 
 from devflow4qt.keeper import PROC, REQUESTS, end_session, shell_status
 from devflow4qt.output import (
     Output,
+    PassingError,
     Stopped,
     ToolError,
     flush,
@@ -38,7 +39,7 @@ _KEEPER: Final = Path(__file__).with_name("keeper.py")
 _IGNORED_BY_PYTHON: Final = (signal.SIGPIPE, signal.SIGXFSZ)
 
 
-class NoAnswerError(ToolError):
+class NoAnswerError(PassingError):
     """A program has given no answer in time."""
 
 
@@ -526,12 +527,17 @@ def ask(
 
 
 def ask_bytes(
-    command: Command, *, limit: float = QUESTION_LIMIT, helps: str = "try it again"
+    command: Command,
+    *,
+    limit: float = QUESTION_LIMIT,
+    helps: str = "try it again",
+    stdin: IO[bytes] | int = subprocess.DEVNULL,
 ) -> subprocess.CompletedProcess[bytes]:
     """Do what `ask()` does without a lock, and leave the answer as it is.
 
     Nothing is decoded, and the ends of the lines stay. The arguments and the errors are
-    those of `ask()`. Several threads can ask at the same time.
+    those of `ask()`; besides, `stdin` can be an open file that the program reads. Several
+    threads can ask at the same time.
     """
     _request.check()
     try:
@@ -539,7 +545,7 @@ def ask_bytes(
             command.args,
             cwd=command.folder,
             env=command.environment(os.environ),
-            stdin=subprocess.DEVNULL,
+            stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
