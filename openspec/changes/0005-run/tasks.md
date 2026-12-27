@@ -34,6 +34,6 @@ In every task the tests come first and fail before their code is there. Each sce
 ## 5. Documents and wider tests
 
 - [x] 5.1 `docs/project-interface.md`, `README.md`, `CHANGELOG.md`
-- [ ] 5.2 A table of PICT with all options, and the general rules with a program that has started
+- [x] 5.2 A table of PICT with all options, and the general rules with a program that has started
 - [x] 5.3 A sample project in the CI whose program is started, one with a window
-- [ ] 5.4 Every scenario has its test, the coverage of lines and branches is above 95 %
+- [x] 5.4 Every scenario has its test, the coverage of lines and branches is above 95 %

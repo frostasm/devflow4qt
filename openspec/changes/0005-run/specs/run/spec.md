@@ -32,12 +32,15 @@ A program whose name begins with a dash SHALL be refused with 2 and with this re
 - **WHEN** the target `gui` has the `OUTPUT_NAME` `My Player` and a `RUNTIME_OUTPUT_DIRECTORY` of its own, and `devflow4qt run gui` runs
 - **THEN** this file is started
 
+### Requirement: File of another build
+When the file of the program is outside of the build folder, a notice before the start SHALL say that another build can have written it.
+
 #### Scenario: File of two builds
-- **WHEN** the file of the program is outside of the build folder, so that the builds `dev` and `release` write the same one, the folder was configured by plain CMake for Unix Makefiles, and `devflow4qt run` runs
+- **WHEN** the file of the program is outside of the build folder, so that the builds `dev` and `release` write the same one, and `devflow4qt run` runs
 - **THEN** a notice before the start says that another build can have written this file
 
 ### Requirement: No such program
-When no program has the given name, or without a name there is none or more than one, the tool SHALL end with 2 after configuring and before building. The last line SHALL name at most ten programs, similar ones to a wrong name, otherwise first those that the project installs, and have the command for the first one.
+When no program has the given name, or without a name there is none or more than one, the tool SHALL end with 2 after configuring and before building. The last line SHALL name at most ten programs, similar ones to a wrong name, otherwise first those that the project installs, and have the command for the first one that can be started.
 It SHALL say that arguments of the program stand after `--` when a name is wrong, and that an option of the project can switch programs on when there is none.
 
 #### Scenario: Several programs
@@ -90,6 +93,10 @@ After a request to stop, the tool SHALL NOT start the program.
 - **WHEN** a program reads its standard input and asks whether it is a terminal, and `devflow4qt run` runs in a terminal and with a pipe
 - **THEN** it gets the lines that are typed or piped, also when a build step reads its input, and the true answer
 
+#### Scenario: Stopped before the start
+- **WHEN** the tool gets `SIGTERM` during the last build step
+- **THEN** the program is not started, and the exit status is 1
+
 ### Requirement: Process of the program
 The process of the tool SHALL become the program, with the signals as the caller has set them. Those that Python ignores itself, such as `SIGPIPE`, SHALL get their default.
 
@@ -104,10 +111,6 @@ The process of the tool SHALL become the program, with the signals as the caller
 #### Scenario: Reader that has gone
 - **WHEN** a program that changes no signal writes lines without an end, and `devflow4qt run | head -n 1` runs
 - **THEN** the program ends by `SIGPIPE`, as it does without the tool
-
-#### Scenario: Stopped before the start
-- **WHEN** the tool gets `SIGTERM` during the last build step
-- **THEN** the program is not started, and the exit status is 1
 
 #### Scenario: Build beside the program
 - **WHEN** the program of `devflow4qt run` is running, a developer changes its source, and `devflow4qt build` runs for the same folder
@@ -142,7 +145,7 @@ The last line of `build` SHALL stand before the printed command of the program.
 - **THEN** `build.log` has no line for each file
 
 ### Requirement: Dry run of the program
-A dry run SHALL print the commands that build the default target and the program, and then the command of the program, when the last configuring of the folder tells which program it is and the run has no `-D`. Otherwise it SHALL say
+A dry run SHALL print the commands that build the default target and the program, and then the command of the program, when the last configuring of the folder tells which program it is and the run has no `-D`. It knows the project only as this configuring has left it. Otherwise it SHALL say
 that only a real run can find out the program, and the last line SHALL NOT promise that a program starts.
 
 #### Scenario: Known program
