@@ -73,7 +73,7 @@ The third question is asked only when the preset changes a variable. When a cond
 **One environment.** The list, the questions and configuring all have the same: that of the caller, with `CMAKE_GENERATOR=Ninja` when the caller has none, and the folder of Ninja in front of `CMAKE_PROGRAM_PATH`. It is the same for a new and an existing folder, where CMake keeps the generator of the cache
 (tried), so a preset that uses these variables always means the same folder. Only `Qt6_ROOT` and `QT_ROOT` are added for configuring; a preset that builds its folder from them is not supported.
 
-`ask.cmake` adds all variables of the cache, which are those that the preset sets, except the internal ones of CMake itself, such as `CMAKE_ROOT`, to its environment, by number, so that no name can disturb. Then it starts `answer.py`, which writes all of it as JSON into a temporary file. This file is the proof that CMake has answered: with `-N` its status is 0 also after an
+`ask.cmake` adds all variables of the cache, which are those that the preset sets and a few of CMake itself, such as `CMAKE_ROOT`, to its environment, by number, so that no name can disturb. Then it starts `answer.py`, which writes all of it as JSON into a temporary file. This file is the proof that CMake has answered: with `-N` its status is 0 also after an
 error in `ask.cmake` (tried). So no character needs quoting. Where the file is and which Python writes it, CMake gets with `-D`, which wins over a preset that sets the same variables (tried with CMake 3.22 to 4.4). In the environment a preset could change them, and lead the answer into a file of the user. When `answer.py` cannot write, it says so on standard error, and the run ends with 1 and a message about the temporary folder. The options `-D` of this run are not part of
 a question; they are names of their own. The variables that the preset changes count for the build too, because `cmake --build` alone does not know the preset.
 
@@ -117,7 +117,7 @@ failed run of plain CMake can hold variables that the tool does not know, so it 
 - `tried`: `--qt-path` and the `-D` of the failed runs, the later one for the same name, and the time of change of the `CMakeCache.txt` that the tool has left. When it differs, somebody else has configured since.
   In a folder where plain CMake has failed the time is never written: the variables of plain CMake would get lost with the next `--fresh`.
 
-When a Qt was refused (6), the options that name one are not written down. So a name that does not fit does not come back.
+When a Qt was refused (6), the options that name one are not written down; a `CMAKE_PREFIX_PATH` keeps its folders without a Qt. So a name that does not fit does not come back.
 
 The options of failed runs count only as long as nobody else has configured the folder, and never for a variable that the preset sets, because a preset sets its own values again in every run. A notice names those that count again: whoever has stopped a run because of a wrong option would be surprised otherwise.
 
@@ -190,7 +190,7 @@ After a refusal, after a required search that finds no Qt (8), and also when a r
 
 - **A new folder** stays new: the record says `tried` and has the time of the cache.
 - **A folder that has a Qt** gets its `CMakeCache.txt` back, which the tool has kept in memory before configuring; when it had none, the new one is removed. The record stays. The same command then ends in the same way again, and when the reason is gone, such as after a change of the branch, the folder works
-  again without compiling everything (tried). The message says that `-D` of this run was not kept. When an accepted folder had no cache, every failure removes the new one, because it would hide that the settings of a new folder are still due. After a failure that is no refusal its `-D` go into the record.
+  again without compiling everything (tried). The message says that `-D` of this run was not kept. When an accepted folder had no cache, every failure removes the new one, because it would hide that the settings of a new folder are still due. The record gets the `-D` of the run before CMake starts, so they count again after a failure or a stop, but not after a refusal.
 - **A folder in which plain CMake has failed** gets its `CMakeCache.txt` back only after a refusal, with all that a developer has set there. After a stop or another failure the new one stays, which has these variables too. `CMakeFiles/TargetDirectories.txt` of the refused run is removed: with it the folder would look like one that plain CMake has configured.
 
 A `CMAKE_PREFIX_PATH` is weaker than `Qt6_ROOT` of the caller. When this variable has led CMake to the other Qt, and no search has ruled the named one out, the message names the variable instead of saying that the project did not accept the Qt, and offers `--qt-path`, which wins over it. The same when only one of the two searches of `find_package(QT NAMES …)` follows this variable, so that CMake has taken two Qts.
@@ -249,8 +249,10 @@ absolute unless the user is in the folder of the project. When the user is in th
 - is in the project, and looks like a build: it has a record or `CMakeFiles/`;
 - holds no other build folder. Only a cache below `_deps/` or `CMakeFiles/` is a part of the build itself. Any other one counts as another build, also that of an `ExternalProject`: where its sources are does not prove whose it is;
 - holds no folder that the tool keeps for itself, such as `build/install`;
-- holds no repository outside of `_deps/`, and no file that git knows. Without git or a repository around it this is not asked. When git gives no answer, the command is not shown. The question leaves out the variables with which git tells its hooks another repository;
-- holds nothing that the next run needs: the Python of the tool, `--project`, `--qt-path`, a path in a `-D`, or the file of the tool chain that the cache names, which Conan writes into the build folder.
+- holds no repository outside of `_deps/`, and no file that git knows. Without a repository around it this is not asked. When git gives no answer, also because it is not on the computer, the command is not shown. The question leaves out the variables with which git tells its hooks another repository;
+- holds nothing that the next run needs: the Python of the tool, `--project`, `--qt-path`, a path in a `-D` or in a variable of the preset, or the file of the tool chain that the cache names, which Conan writes into the build folder.
+
+Files of the user in it that git does not know cannot be told from those of a build step, so each message says that everything in the folder is removed.
 
 `~/Qt` is searched for `*/gcc_64`, on arm64 `*/gcc_arm64`, with a Qt 6 in it, the newest first.
 
@@ -277,4 +279,4 @@ A build of the tool gets a notice when its build type is another one. `asan` als
 - In a project without any target CMake warns that this variable was not used, although the user never set it.
 - A project that looks for Qt 6 only if it is there, with a module that is missing, goes on without Qt 6. CMake has read `Qt6Config.cmake` all the same, and neither its files nor its log show the difference (tried), so the last line names this Qt.
 - When a wrong Qt was refused after CMake had generated the build, its rules stay until the next configuring. Plain `cmake --build` configures first, because the cache is newer; a project with `CMAKE_SUPPRESS_REGENERATION` switches that off.
-- A retry needs `--fresh`, which CMake has since 3.24. With an older one that a project names, a run after a failed one ends with 2 before CMake is started, with the command that removes the folder.
+- A retry needs `--fresh`, which CMake has since 3.24. With an older one that a project names, a run after one that has failed and left a cache ends with 2 before CMake is started, with the command that removes the folder.

@@ -60,6 +60,10 @@ of the preset, or `build/NAME` when it names none. A preset without a generator 
 - **WHEN** a preset sets `API_TOKEN` to `$penv{CI_TOKEN}` in its `environment`, and `devflow4qt build` runs with it and with CMake 4 or newer
 - **THEN** a build step gets the token, the printed command names `$CI_TOKEN`, and the token is not in the output
 
+#### Scenario: Uncertain variable of a preset
+- **WHEN** a preset is for `CI=true` only and sets `KIND` to `$penv{CI}!` in its `environment`, and `devflow4qt build` runs with it
+- **THEN** a build step gets the value, the printed command for building leaves `KIND` out, and a notice names it
+
 #### Scenario: Question about a preset
 - **WHEN** a preset sets, in its `environment` or as variables of CMake, the names by which the tool asks for it, to the path of a file, also with `--dry-run`
 - **THEN** the file is unchanged
@@ -123,8 +127,8 @@ tool are missing, for whatever reason, a notice SHALL say so. A preset of the pr
 
 ### Requirement: Variables of CMake
 `-D NAME=VALUE`, also `-DNAME=VALUE` and with a type, SHALL be handed over to CMake, as often as it is given. As with CMake, the value stays in the build
-folder, except that a preset sets its own values again in the next run. When the options of a run that did not finish configuring count again, a notice
-SHALL name them.
+folder, except that a preset sets its own values again in the next run. When a folder is configured anew after a run that did not finish, the options
+of that run count again, and a notice SHALL name them.
 
 #### Scenario: Option of a project
 - **WHEN** a project builds its example only with `-DDEMO_BUILD_EXAMPLES=ON`, `devflow4qt build -DDEMO_BUILD_EXAMPLES=ON` runs, and then `devflow4qt build`
@@ -325,7 +329,7 @@ only other build folders of the project. The tool SHALL change nothing in any ot
 
 ### Requirement: Commands that remove a folder
 The tool SHALL NOT remove a build folder itself. It SHALL show a command that does so only for a folder in the project that is a build of this project and holds
-no other build folder, no folder that the tool keeps for itself, no file that git knows, and nothing that the command itself needs.
+no other build folder, no folder that the tool keeps for itself, no file that git knows, and nothing that the command itself needs. The message SHALL say that everything in the folder is removed.
 
 #### Scenario: Folder around other builds
 - **WHEN** there is `build/dev`, a preset names the folder `build/` itself, and it is built with Qt 6.8.3 and then with `--qt-path` for 6.10.1
