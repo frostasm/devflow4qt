@@ -61,8 +61,10 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
   model says how to make its table anew. There are two kinds. `build.tsv`, `test.tsv` and `run.tsv` have the
   options of a command and the states of a project, and no result: every row has to keep the general rules of
   `tests/rules.py`, which hold for any command; a program that `run` starts is compared with the same program started
-  alone. `qt.tsv` has parameters that act on each other, here build folder, named Qt and project, and the expected
-  results in it are written by hand.
+  alone. `format.tsv` has the arguments of `format` and the states of its files and settings, with the rules of
+  `tests/format_rules.py`; what a formatter makes of a file is compared with this formatter started alone. `qt.tsv`
+  has parameters that act on each other, here build folder, named Qt and project, and the expected results in it are
+  written by hand.
 - `scripts/check.py`: the full check, also run by the executable wrapper `scripts/check`;
   `scripts/check_commit.py`: the checks of the commit hooks for texts, messages and secrets;
   `scripts/private_text.py`: the check of the commit hooks for text from private lists;

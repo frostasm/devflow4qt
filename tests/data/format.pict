@@ -1,0 +1,65 @@
+# The combinations for tests/test_format_rules.py: the arguments of `format` and the states of
+# a project that can act on each other. No result is written here or in format.tsv: every
+# row has to keep the general rules of tests/format_rules.py. Which files count and which
+# settings they have follows from a small model in the test, and what a formatter makes of a
+# file from this formatter started alone, on a copy.
+#
+# format.tsv is made in this folder with PICT (https://github.com/microsoft/pict) and is
+# never changed by hand. The full check runs it, so it is small, in four parts:
+# 1. each value once, also each wrong one in a row of its own;
+# 2. each value once in a run that gets to the files: no wrong value, a repository, settings
+#    that let files through;
+# 3. all pairs of what names the files and where: the other parameters are the usual ones;
+# 4. one run whose reader is gone while there is more than one path to print.
+# PICT warns of constraints that name a value which `sed` has taken out.
+#
+#   works='s/, ~[^,]*//g
+#       s/^PLACE: .*/PLACE: repo, below/
+#       s/^CXXSET: .*/CXXSET: root, beside, both, above, empty, linked, underscore/
+#       s/^CMAKESET: .*/CMAKESET: root, beside, both, above, defs, empty, linked/
+#       s/^OUTPUT: .*/OUTPUT: pipes, file, errors, both/'
+#   usual='s/^CXX: .*/CXX: plain/; s/^CMAKE: .*/CMAKE: plain/; s/^CXXSET: .*/CXXSET: root/
+#       s/^CMAKESET: .*/CMAKESET: root/; s/^NAME: .*/NAME: plain/
+#       s/^FOLDER: .*/FOLDER: plain/; s/^INSTALLED: .*/INSTALLED: both/
+#       s/^OUTPUT: .*/OUTPUT: pipes/; s/^CALLER: .*/CALLER: -/; s/^VERBOSE: .*/VERBOSE: off/'
+#   sed -e "$works" format.pict > /tmp/format-works.pict
+#   sed -e "$works" format.pict | sed -e "$usual" > /tmp/format-named.pict
+#   sed 's/^NAMED: .*/NAMED: both/; s/^OUTPUT: .*/OUTPUT: closed/' \
+#       /tmp/format-named.pict > /tmp/format-closed.pict
+#   { pict format.pict /o:1
+#     pict /tmp/format-works.pict /o:1 | tail -n +2
+#     pict /tmp/format-named.pict | tail -n +2
+#     pict /tmp/format-closed.pict /o:1 | sed -n 2p; } > format.tsv
+#
+# All pairs of all values are `pict format.pict` (492 rows); they passed on 2026-12-27.
+# No option /r, so that the same model gives the same table. `~` marks a wrong value: a row
+# has at most one, because it hides the other values of its row. PICT takes such a value
+# without the `~` in a constraint, and says nothing about one that is written with it: check
+# a table against its model after a change, and count how its rows end.
+#
+# NAMED: what the run is about.
+NAMED: -, cxx, cmake, both, twice, folder, dot, above, other, barren, ~missing, ~outside, ~empty
+# What is special about the C++ file and about the CMake file of the row.
+CXX: plain, done, crlf, locked, linked, unreadable, link, removed, new, ignored, generated, foreign, blank, clangignore, objc, executable, sealed, behind
+CMAKE: plain, done, crlf, locked, linked, unreadable, link, removed, new, ignored, generated, foreign, blank, broken, command, executable, sealed, behind
+# Where the settings of each formatter stand, and what is in them.
+CXXSET: root, beside, both, above, none, off, empty, linked, underscore, ~broken, ~unknown
+CMAKESET: root, beside, both, above, none, off, extensions, defs, empty, linked, ~broken, ~unknown
+# The names of the two files.
+NAME: plain, space, dash, newline, bytes, brackets, at, cyrillic
+# The name of the folder of the project.
+FOLDER: plain, odd, newline, cyrillic
+PLACE: repo, below, bare, nogit
+CWD: project, inside, parent, away
+DASHES: no, yes
+SPELL: relative, absolute, linked, dotted
+VERBOSE: off, on
+INSTALLED: both, clang, gersemi, none
+OUTPUT: pipes, file, errors, both, closed
+CALLER: -, c, tmp_inside, tmp_odd, hook, stray
+
+IF [NAMED] IN {"-", "other", "barren", "missing", "empty", "outside"} THEN [SPELL] = "relative";
+IF [NAMED] = "above" THEN [PLACE] = "below" AND [SPELL] <> "linked";
+# Without `--` a path that begins with a dash is an option.
+IF [NAME] = "dash" AND [CWD] = "inside" THEN [DASHES] = "yes";
+IF [CALLER] = "hook" THEN [PLACE] IN {"repo", "below"};
