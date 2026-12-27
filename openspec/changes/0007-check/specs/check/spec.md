@@ -110,7 +110,7 @@ of the others, and the command that formats them.
 
 ### Requirement: Step build
 The step `build` SHALL build the project as `strict-gcc` of `docs/project-interface.md`: for Release, with the warnings of the compiler as errors, and with GCC, unless the caller names another compiler or there is no GCC. The project alone chooses its warnings, and which code it leaves out.
-After an error the build SHALL go on with what does not depend on it, with Ninja until twenty commands have failed. With a CMake older than 3.24 a run with this step SHALL end with 2 before the first step.
+After an error Ninja SHALL go on with what does not depend on it, until twenty commands have failed. With a CMake older than 3.24 a run with this step SHALL end with 2 before the first step.
 
 #### Scenario: Warning that Debug does not show
 - **WHEN** a variable is used only within `#ifndef QT_NO_DEBUG`, the project asks for `-Wall`, and `devflow4qt check build` runs
@@ -163,7 +163,7 @@ When only some targets lack it, the line of the step SHALL name the first one an
 
 ### Requirement: Step clang-tidy
 The step `clang-tidy` SHALL look at every C and C++ source that `format` would choose by its place, that has a `.clang-tidy`, and that the step `build` has compiled, with these settings and in the way in which it was compiled. A notice SHALL have the name or the number of the sources without a command in the build.
-When a unity build hides one, or the build has no commands at all, the step SHALL fail. An option that clang refuses SHALL lead to a notice, and SHALL NOT make the step fail.
+When a unity build hides one, or the build has no commands at all, the step SHALL fail. An option `-f…` or `-m…` that clang refuses SHALL lead to a notice, not to a failure.
 
 #### Scenario: Source that is not built
 - **WHEN** `examples/a.cpp` is built only with an option that is off, and `devflow4qt check` runs
