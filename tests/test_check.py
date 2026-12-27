@@ -4,6 +4,7 @@ import importlib.util
 import json
 import platform
 import re
+import signal
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -13,6 +14,7 @@ from types import ModuleType
 
 import pytest
 
+from tests.processes import requests_heard
 from tests.support import git, not_as_root
 
 SCRIPT = Path(__file__).parents[1] / "scripts/check.py"
@@ -378,6 +380,83 @@ def test_an_interrupted_check_saves_and_removes_nothing(
     assert record(repository).read_bytes() == before
 
 
+@pytest.mark.parametrize("status", [0, 1])
+def test_the_handlers_are_those_from_before(check: Check, status: int) -> None:
+    requests = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    during: list[object] = []
+    check.steps.during = lambda: during.extend(map(signal.getsignal, requests))
+    check.steps.status = status
+    with requests_heard():
+        before = [signal.getsignal(number) for number in requests]
+        assert check.run()[0] == status
+        assert [signal.getsignal(number) for number in requests] == before
+    # While a step runs, SIGTERM and SIGHUP are heard.
+    assert during[1] != before[1]
+    assert during[2] != before[2]
+
+
+def request_to_stop() -> None:
+    """Call the handler of SIGTERM as the signal would, but send no signal."""
+    handler = signal.getsignal(signal.SIGTERM)
+    assert callable(handler)
+    handler(signal.SIGTERM, None)
+
+
+@pytest.mark.parametrize(
+    ("during", "status"),
+    [(lambda: None, 0), (request_to_stop, 143)],
+    ids=["passed", "stopped"],
+)
+def test_the_handlers_of_the_caller_are_put_back(
+    check: Check, during: Callable[[], object], status: int
+) -> None:
+    def own(number: int, frame: object) -> None:
+        pytest.fail("the check has not taken the signal")
+
+    before = {n: signal.signal(n, own) for n in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        check.steps.during = during
+        assert check.run()[0] == status
+        assert [signal.getsignal(number) for number in before] == [own, own]
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def test_each_check_hears_its_first_request(check: Check) -> None:
+    check.steps.during = request_to_stop
+    with requests_heard():
+        assert [check.run()[0], check.run()[0]] == [143, 143]
+
+
+@pytest.mark.parametrize(
+    "own", [signal.SIG_IGN, lambda number, frame: None], ids=["ignored", "handled"]
+)
+def test_the_sigchld_of_the_caller_is_put_back(
+    check: Check, own: signal.Handlers
+) -> None:
+    during: list[object] = []
+    check.steps.during = lambda: during.append(signal.getsignal(signal.SIGCHLD))
+    before = signal.signal(signal.SIGCHLD, own)
+    try:
+        check.passes()
+        assert signal.getsignal(signal.SIGCHLD) == own
+    finally:
+        signal.signal(signal.SIGCHLD, before)
+    assert set(during) == {signal.SIG_DFL}
+
+
+def test_the_sigchld_of_the_caller_is_put_back_after_a_stop(check: Check) -> None:
+    check.steps.during = request_to_stop
+    before = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        with requests_heard():
+            assert check.run()[0] == 143
+        assert signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGCHLD, before)
+
+
 @pytest.mark.parametrize(
     ("age", "skipped"),
     [
@@ -493,6 +572,22 @@ def test_a_git_that_takes_too_long(
     monkeypatch.setenv("PATH", str(slow.parent))
     monkeypatch.setattr(check.module, "GIT_TIMEOUT_S", 0.1)
     assert_runs_without_a_fingerprint(check)
+
+
+def test_a_git_that_fails_without_a_word(
+    check: Check, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when the caller ignores SIGCHLD, so that the system keeps no status."""
+    failing = tmp_path / "failing/git"
+    write(failing.parent, failing.name, "#!/bin/sh\nexit 1\n")
+    failing.chmod(0o755)
+    monkeypatch.setenv("PATH", str(failing.parent))
+    monkeypatch.chdir(tmp_path)
+    before = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    try:
+        assert_runs_without_a_fingerprint(check)
+    finally:
+        signal.signal(signal.SIGCHLD, before)
 
 
 def make_unreadable_file(root: Path) -> Path:

@@ -13,9 +13,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Generator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import FrameType
 from typing import Final, NamedTuple
 
 COMMAND_TIMEOUT_S: Final = 600
@@ -27,6 +28,8 @@ MOST_TEST_PROCESSES: Final = "8"
 STOP_SIGNALS: Final = (signal.SIGINT, signal.SIGTERM, signal.SIGKILL)
 STOP_WAIT_S: Final = 10
 STOP_POLL_S: Final = 0.1
+# Requests to stop that would end the check at once and leave the step running.
+HEARD_SIGNALS: Final = (signal.SIGTERM, signal.SIGHUP)
 # The passed checks, in the common folder of Git, which all worktrees share.
 RECORD_NAME: Final = "full-check.json"
 FINGERPRINT_KEY: Final = "fingerprint"
@@ -48,6 +51,36 @@ class Look(NamedTuple):
     stamps: dict[str, tuple[int, ...]]
 
 
+@contextlib.contextmanager
+def _requests_heard() -> Generator[None]:
+    """Note each request to stop that is not ignored, and raise for the first only.
+
+    The KeyboardInterrupt has the list of the signal numbers, which grows with each
+    further request, so no later one can break into what the first one has started.
+    """
+    asked: list[int] = []
+
+    def note(number: int, frame: FrameType | None) -> None:
+        # Asked before the number is noted: a further request can come between any two
+        # lines, and then one of both has to raise.
+        is_first = not asked
+        asked.append(number)
+        if is_first:
+            raise KeyboardInterrupt(asked)
+
+    requests = (signal.SIGINT, *HEARD_SIGNALS)
+    before = {number: signal.getsignal(number) for number in requests}
+    heard = [number for number in before if before[number] is not signal.SIG_IGN]
+    try:
+        for number in heard:
+            signal.signal(number, note)
+        yield
+    finally:
+        asked.append(0)  # from here on nothing raises, so every handler is put back
+        for number in heard:
+            signal.signal(number, before[number])
+
+
 def _group_alive(process: subprocess.Popen[bytes]) -> bool:
     process.poll()  # reaps the step once it ends, so only live processes keep its group
     try:
@@ -57,19 +90,19 @@ def _group_alive(process: subprocess.Popen[bytes]) -> bool:
     return True
 
 
-def _stop(process: subprocess.Popen[bytes]) -> None:
+def _stop(process: subprocess.Popen[bytes], asked: Sequence[int] = ()) -> None:
     for stop_signal in STOP_SIGNALS:
         deadline = time.monotonic() + STOP_WAIT_S
-        # A repeated Ctrl-C moves on to the next signal.
-        with contextlib.suppress(KeyboardInterrupt):
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, stop_signal)
-            while _group_alive(process):
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(STOP_POLL_S)
-            else:
-                return
+        # A request to stop during this round, such as Ctrl-C, moves on to the next one.
+        heard = len(asked)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, stop_signal)
+        while _group_alive(process):
+            if len(asked) > heard or time.monotonic() >= deadline:
+                break
+            time.sleep(STOP_POLL_S)
+        else:
+            return
 
 
 def _run_command(args: list[str], root: Path) -> int:
@@ -78,17 +111,19 @@ def _run_command(args: list[str], root: Path) -> int:
     env.pop("PYTEST_ADDOPTS", None)
     # Packages of the shell, such as those of ROS, would add plugins to pytest.
     env.pop("PYTHONPATH", None)
-    with subprocess.Popen(args, cwd=root, env=env, start_new_session=True) as process:
+    # No `with`: it would wait without a limit for a step that survives SIGKILL.
+    process = subprocess.Popen(args, cwd=root, env=env, start_new_session=True)
+    try:
         try:
             return process.wait(timeout=COMMAND_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
-            process.wait(timeout=10)
+            process.wait(timeout=STOP_WAIT_S)
             raise
-        except KeyboardInterrupt:
-            _stop(process)
-            raise
+    except KeyboardInterrupt as stop:
+        _stop(process, *stop.args)
+        raise
 
 
 def run_checks(root: Path) -> int:
@@ -132,6 +167,18 @@ def run_checks(root: Path) -> int:
         return 1
     print("All checks passed.", flush=True)
     return 0
+
+
+@contextlib.contextmanager
+def _exit_statuses_kept() -> Generator[None]:
+    """Let Python get the exit status of every step and of Git."""
+    # While SIGCHLD is ignored, as a caller can leave it, the status of a child is lost
+    # and Python takes 0 for it: a failed step would pass.
+    before = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGCHLD, before)
 
 
 def _git(root: Path, *arguments: str) -> bytes:
@@ -333,8 +380,12 @@ def _forget(root: Path, checked: str) -> None:
         )
 
 
+@_exit_statuses_kept()
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run checks; return 0 on success, 1 on failure, or 2 for invalid usage."""
+    """Run checks; return 0 on success, 1 on failure, or 2 for invalid usage.
+
+    After SIGTERM or SIGHUP, return 128 plus the number of the signal.
+    """
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         UNLESS_PASSED,
@@ -359,7 +410,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             flush=True,
         )
         return 0
-    status = run_checks(root)
+    try:
+        with _requests_heard():
+            status = run_checks(root)
+    except KeyboardInterrupt as stop:
+        match stop.args:
+            case [[int(first), *_]] if first in HEARD_SIGNALS:
+                return 128 + first
+        stop.args = ()  # so the last line of Ctrl-C is what it always was
+        raise
     if status == 0:
         _remember(root, before)
     elif before:
