@@ -24,7 +24,7 @@ import pytest
 
 from devflow4qt import keeper as keeper_module
 from devflow4qt import output, process
-from devflow4qt.output import Output, Status, Stopped, ToolError, limit_writing
+from devflow4qt.output import Output, Status, Stopped, ToolError
 from devflow4qt.process import (
     Command,
     Lines,
@@ -46,6 +46,8 @@ from tests.processes import (
     unique_mark,
     wait_until,
 )
+
+pytestmark = pytest.mark.usefixtures("signals")
 
 type Arguments = tuple[str, ...]
 type Start = Callable[[float, str, str], Arguments]
@@ -89,20 +91,6 @@ TOO_LONG = "x" * (32 * os.sysconf("SC_PAGE_SIZE"))
 def mark() -> Iterator[str]:
     with unique_mark() as number:
         yield number
-
-
-@pytest.fixture(autouse=True)
-def no_other_stop() -> Iterator[None]:
-    """Let no stop of an earlier test count, nor one of this test for later ones.
-
-    It leaves the requests ignored, also for each new program, and writing limited.
-    """
-    before = {number: signal.getsignal(number) for number in REQUESTS}
-    with requests_heard():
-        yield
-    for number, handler in before.items():
-        signal.signal(number, handler)
-    limit_writing(limited=False)
 
 
 @pytest.fixture(params=[TOOL, TOOL_WITH_LINES], ids=["itself", "lines"])

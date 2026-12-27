@@ -593,7 +593,7 @@ def test_too_many_open_files_to_keep_standard_output() -> None:
     assert (result.returncode, result.stdout, result.stderr) == (
         4,
         "",
-        "devflow4qt: cannot keep standard output for the program: Too many open files; "
+        "devflow4qt: cannot keep standard output: Too many open files; "
         "allow more of them with ulimit -n, or close other programs\n",
     )
 

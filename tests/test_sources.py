@@ -470,6 +470,10 @@ def test_an_empty_path(demo: Path) -> None:
         "nowhere/a.cpp",
         "sub/gone.cpp",
         "a\nb.cpp",
+        "missing/..",
+        "missing/../",
+        "src/a.cpp/../..",
+        "../demo/missing/../src/..",
     ],
 )
 def test_a_path_that_is_not_there(name: str, demo: Path, tmp_path: Path) -> None:
@@ -491,6 +495,21 @@ def test_a_path_that_cannot_be_looked_at(demo: Path) -> None:
         "cannot look at loop/a.cpp: Too many levels of symbolic links; correct the "
         "path, or allow reading its folder",
     )
+
+
+def test_the_project_by_a_link(
+    demo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such as `"$PWD"` in a folder that was reached through one."""
+    link = tmp_path / "link"
+    link.symlink_to(demo)
+    monkeypatch.chdir(link)
+    everything = select(demo, None, Output())
+    assert select(demo, [str(link)], Output()) == everything
+    assert select(demo, [f"{link}/"], Output()) == everything
+    # One that leads elsewhere in the project is left out or outside, as before.
+    (tmp_path / "below").symlink_to(demo / "src")
+    assert failure(demo, [str(tmp_path / "below")])[0] == Status.WRONG
 
 
 @pytest.mark.parametrize("name", ["external/a.cpp", "../other/a.cpp", "..", "../gone"])
@@ -583,6 +602,24 @@ def test_a_computer_without_git(demo: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert [failure(demo), failure(demo, ["src"])] == [expected, expected]
     (demo / "src/b.cpp").unlink()
     assert failure(demo, ["src/b.cpp"]) == (Status.WRONG, f"src/b.cpp {CORRECT_IT}")
+
+
+def test_the_git_of_the_caller(demo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A folder in PATH without a slash is one below the current folder."""
+    real = shutil.which("git")
+    assert real is not None
+    (demo.parent / "bin").mkdir()
+    (demo.parent / "bin/git").symlink_to(real)
+    mark = demo / ".git/started"
+    (demo / "bin").mkdir()
+    (demo / "bin/git").write_text(f"#!/bin/sh\ntouch '{mark}'\n", encoding="utf-8")
+    (demo / "bin/git").chmod(0o755)
+    monkeypatch.chdir(demo.parent)
+    monkeypatch.setenv("PATH", "bin")
+    assert files(select(demo, None, Output()), demo)[".clang-format", CXX] == [
+        "src/a.cpp"
+    ]
+    assert not mark.exists()
 
 
 def damage_the_index(project: Path) -> None:
@@ -740,6 +777,7 @@ def test_git_is_asked_once_for_all(demo: Path, monkeypatch: pytest.MonkeyPatch) 
     ]
 
 
+@pytest.mark.usefixtures("signals")
 def test_a_signal_between_two_files(demo: Path) -> None:
     heard = []
 
@@ -794,6 +832,31 @@ def test_settings_that_are_links(demo: Path, tmp_path: Path) -> None:
     assert files(selection, demo) == {
         ("x/.clang-format", CXX): ["x/b.cpp"],
         (".clang-format", CXX): ["y/b.cpp", "z/b.cpp"],
+    }
+
+
+@not_as_root
+def test_settings_that_cannot_be_looked_at(demo: Path, tmp_path: Path) -> None:
+    """Their formatter will say why. They change nothing else that is known."""
+    closed = tmp_path / "closed"
+    write(closed, "settings")
+    write(demo, "x/a.cpp", "x/a.cmake", "x/.gersemirc", "y/CMakeCache.txt", "y/a.cmake")
+    for name in ("x", "y"):
+        (demo / name / ".clang-format").symlink_to(closed / "settings")
+    git_project(demo / "z", {"a.cmake": ""})
+    (demo / "z/_clang-format").symlink_to(closed / "settings")
+    closed.chmod(0)
+    try:
+        selection = select(demo, ["x", "y", "z/a.cmake"], Output())
+    finally:
+        closed.chmod(0o700)
+    assert files(selection, demo) == {
+        ("x/.gersemirc", CMAKE): ["x/a.cmake"],
+        ("x/.clang-format", CXX): ["x/a.cpp"],
+    }
+    assert left_out(selection, demo) == {
+        FOREIGN: ["z/a.cmake"],
+        GENERATED: ["y/a.cmake"],
     }
 
 

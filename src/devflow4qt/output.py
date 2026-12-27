@@ -47,6 +47,10 @@ class ToolError(Exception):
         self.status = status
 
 
+class LostOutputError(ToolError):
+    """What the tool has to say cannot be written, so nobody can trust its output."""
+
+
 class Stopped(BaseException):
     """A signal asked the tool to stop; no `except Exception` catches it."""
 
@@ -221,7 +225,7 @@ def keep_output() -> None:
         _Kept.number = os.dup(_STDOUT)
     except OSError as error:
         raise ToolError(
-            f"cannot keep standard output for the program: {error.strerror}; "
+            f"cannot keep standard output: {error.strerror}; "
             "allow more of them with ulimit -n, or close other programs"
         ) from error
     os.dup2(_STDERR, _STDOUT)
@@ -355,7 +359,7 @@ def write(stream: TextIO, text: str | bytes) -> None:
             title = "standard error"
             if _Fallback.is_allowed:
                 sys.stderr = sys.stdout
-        raise ToolError(
+        raise LostOutputError(
             f"cannot write to {title}: {error.strerror}; "
             "make room, or lead it to another place"
         ) from error

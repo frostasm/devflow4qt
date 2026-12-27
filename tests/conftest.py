@@ -15,7 +15,7 @@ import pytest
 from devflow4qt.cli import main
 from devflow4qt.output import COMMAND, Output, _Kept
 from devflow4qt.programs import CLANG_FORMAT, GERSEMI, Program, find_programs
-from tests.processes import LIMIT_S
+from tests.processes import LIMIT_S, requests_restored
 from tests.support import Result
 
 PROGRAMS: Final = ("cmake", "ninja", CLANG_FORMAT, GERSEMI)
@@ -73,6 +73,13 @@ def home(
     for name, value in folders_of_uv.items():
         monkeypatch.setenv(name, value)
     return folder
+
+
+@pytest.fixture
+def signals() -> Generator[None]:
+    """For a test that stops a part of the tool in the process of the tests itself."""
+    with requests_restored():
+        yield
 
 
 @pytest.fixture(scope="session")

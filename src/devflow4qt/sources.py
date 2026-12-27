@@ -5,8 +5,7 @@ import shutil
 import stat
 import subprocess
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
@@ -200,17 +199,23 @@ class _Folders(dict[Path, _Folder]):
         found = _ABOVE_THE_ROOT if is_root else self[folder.parent]
         if folder == self._project:
             found = found._replace(is_outside=False)
-        # Where nobody can look into a folder, reading its files will fail and say so.
-        with suppress(OSError):
-            found = found._replace(is_link=found.is_link or folder.is_symlink())
-            has_repository = (folder / REPOSITORY).exists() and not is_root
-            found = found._replace(
-                is_foreign=found.is_foreign or has_repository,
-                is_build=found.is_build or (folder / CACHE).is_file(),
-                settings={**found.settings, **_settings_in(folder)},
-            )
+        has_repository = _is_seen((folder / REPOSITORY).exists) and not is_root
+        found = found._replace(
+            is_link=found.is_link or _is_seen(folder.is_symlink),
+            is_foreign=found.is_foreign or has_repository,
+            is_build=found.is_build or _is_seen((folder / CACHE).is_file),
+            settings={**found.settings, **_settings_in(folder)},
+        )
         self[folder] = found
         return found
+
+
+def _is_seen(question: Callable[[], bool]) -> bool:
+    """Ask a path something. Where nobody can look, reading a file will fail and say so."""
+    try:
+        return question()
+    except OSError:
+        return False
 
 
 def _settings_in(folder: Path) -> dict[tuple[str, ...], Path]:
@@ -219,8 +224,18 @@ def _settings_in(folder: Path) -> dict[tuple[str, ...], Path]:
         names: folder / name
         for names in (_CLANG_FORMAT_SETTINGS, _GERSEMI_SETTINGS)
         for name in reversed(names)
-        if (folder / name).is_file()
+        if _is_settings(folder / name)
     }
+
+
+def _is_settings(path: Path) -> bool:
+    """Whether a name is that of a file; a link to a closed place counts too."""
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except PermissionError:
+        return _is_seen(path.is_symlink)  # its formatter will say what is wrong
+    except OSError:
+        return False
 
 
 class _Run:
@@ -238,7 +253,7 @@ class _Run:
         )
         self._project = project
         self._root = repository or project
-        self._git = _Git(project, output) if repository else None
+        self._git = _Git(project, output, _find_git()) if repository else None
         self._folders = _Folders(self._root, project)
         self._holders = {project, *project.parents}
         self.files: dict[Path, Language] = {}
@@ -292,6 +307,9 @@ class _Run:
             path = real_path(name)
         else:
             path = real_path(folder) / last
+            if not path.is_relative_to(self._root) and real_path(name) in self._holders:
+                path = real_path(name)  # such as `"$PWD"` in a folder behind a link
+                mode = path.stat().st_mode
         if not path.is_relative_to(self._root):
             raise ToolError(
                 f"{shown(name)} is outside of the project {shown(self._project)}: it is "
@@ -319,11 +337,11 @@ class _Run:
         questions = [
             path
             for path in missing
-            if not self._folders[path.parent].is_foreign
-            and not path.exists(follow_symlinks=False)
+            if not path.exists(follow_symlinks=False)
+            and not self._folders[path.parent].is_foreign
         ]
         known = set[Path]()
-        if questions and self._git and _has_git():
+        if questions and self._git and self._git.program:
             known = self._git.known(questions)
         for path, name in missing.items():
             if path not in known:
@@ -344,7 +362,7 @@ class _Run:
                 "which files of a folder count; name the files to format",
                 Status.WRONG,
             )
-        if not _has_git():
+        if not self._git.program:
             raise ToolError(
                 "git is not there, and only git tells which files of a folder count; "
                 "install git, or name the files to format",
@@ -385,8 +403,10 @@ class _Run:
         return tuple(Group(*key, tuple(paths)) for key, paths in found.items())
 
 
-def _has_git() -> bool:
-    return shutil.which("git") is not None
+def _find_git() -> str | None:
+    """Return the path of git; it starts in another folder than the tool."""
+    found = shutil.which("git")
+    return str(Path(found).absolute()) if found else None
 
 
 @dataclass(frozen=True)
@@ -395,10 +415,16 @@ class _Git:
 
     Its names are bytes of any kind, and are never taken for patterns. All questions get
     at least one path: without one, git would tell about the whole project.
+
+    Attributes:
+        project: The folder of the project, in which git starts.
+        output: Where messages of git go.
+        program: The path of git; None when it is not there, and then nothing can be asked.
     """
 
     project: Path
     output: Output
+    program: str | None
 
     def tracked(self, paths: Iterable[Path]) -> set[Path]:
         """Return the names in the index that are one of the paths or below it."""
@@ -430,7 +456,8 @@ class _Git:
     def _command(self, *question: str, paths: Iterable[Path] = ()) -> Command:
         names = [os.path.relpath(path, self.project) for path in paths]
         # Otherwise git starts the program that this setting can name.
-        start = ("git", "-c", "core.fsmonitor=false", "--literal-pathspecs")
+        assert self.program is not None  # noqa: S101 - see `program`
+        start = (self.program, "-c", "core.fsmonitor=false", "--literal-pathspecs")
         return Command(
             (*start, *question, *(("--", *names) if names else ())),
             self.project,

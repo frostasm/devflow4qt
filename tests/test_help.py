@@ -274,6 +274,7 @@ def test_what_the_help_of_format_says(tool: Tool, tmp_path: Path) -> None:
         'To leave a folder out, put a .clang-format with "DisableFormat: true" and a '
         '.gersemirc with "disable_formatting: true" into it.'
     ) in said
+    assert "It needs git, unless you name only files." in said
     assert "Do not edit files meanwhile" in said
     assert "format does not check the code" in said
     assert "--dry-run is no check: it ends with 0 also when files would change." in said

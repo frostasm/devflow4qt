@@ -13,7 +13,7 @@ import sysconfig
 import time
 import tomllib
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import resources
 from pathlib import Path
 from typing import Any, Final, override
@@ -44,6 +44,7 @@ _NEEDS: Final = {GERSEMI: ("pyyaml",)}  # to read its settings
 # other packages too, whose versions nobody would fix.
 _OLDEST: Final = {GERSEMI: "0.28.0"}
 _LOCK_FILE: Final = "uv.lock"  # also the origin of a version that it fixes
+_IGNORED: Final = ".gitignore"
 _PYPROJECT: Final = "pyproject.toml"
 _GROUP: Final = "dev"
 # The name at the start of a requirement.
@@ -132,15 +133,18 @@ def find_programs(
     programs = {}
     for name in names:
         program = None
-        if name in fixed:
-            program = _locked_program(name, fixed[name], project, output)
+        if locked := fixed.get(name):
+            program = _locked_program(name, locked, project, output)
             if program is None:
                 output.notice(
-                    f"no line of {shown(fixed[name].lock)} for {name} is for this "
+                    f"no line of {shown(locked.lock)} for {name} is for this "
                     "computer; the version of the tool is used"
                 )
-        programs[name] = program or _program_of_the_tool(name, project, output)
-        output.detail(_described(programs[name]))
+        program = program or _program_of_the_tool(name, project, output)
+        if name in fixed and locked is None:
+            program = replace(program, version="", origin=_LOCK_FILE)
+        programs[name] = program
+        output.detail(_described(program))
     return programs
 
 
@@ -156,10 +160,13 @@ def gersemi_command(
         folder: Where it starts. No file in it, such as a `yaml.py`, is taken for a module
             of Python.
     """
+    # Those of the caller, such as PYTHONVERBOSE, would change what gersemi says.
+    changes: dict[str, tuple[str, ...] | None] = {
+        name: None for name in sorted(os.environ) if name.startswith("PYTHON")
+    }
+    changes["PYTHONPATH"] = (str(program.path.parents[1]),)
     return Command(
-        (sys.executable, "-P", "-m", GERSEMI, "--no-cache", *arguments),
-        folder,
-        {"PYTHONPATH": (str(program.path.parents[1]),)},
+        (sys.executable, "-P", "-m", GERSEMI, "--no-cache", *arguments), folder, changes
     )
 
 
@@ -325,6 +332,8 @@ def _install(
         shutil.rmtree(temporary, ignore_errors=True)
         try:
             data.mkdir(parents=True, exist_ok=True)
+            # A CI can want the folder in the project; its files are not those of this one.
+            (data / _IGNORED).write_text("*\n", encoding="utf-8")
         except OSError as error:
             raise _cannot_make(data, error) from error
     wanted = " ".join(requirements)
@@ -416,8 +425,11 @@ def _no_uv() -> ToolError:
 
 def _locked_requirements(
     names: Sequence[str], project: Path, output: Output
-) -> dict[str, _Locked]:
-    """Return what `uv.lock` says about the programs that the group `dev` names."""
+) -> dict[str, _Locked | None]:
+    """Return what `uv.lock` says about the programs that the group `dev` names.
+
+    None stands for a program about which a dry run cannot ask uv.
+    """
     pyproject = project / _PYPROJECT
     in_group = _names_in_group(_read_toml(pyproject))
     wanted = [name for name in names if name in in_group]
@@ -436,7 +448,7 @@ def _locked_requirements(
         if not output.dry_run:
             raise _no_uv()
         output.unknown(f"which versions {shown(lock)} fixes, because uv is not there")
-        return {}
+        return dict.fromkeys(wanted)
     lines = _export(uv, lock, project, output)
     packages = {name: (name, *_NEEDS.get(name, ())) for name in wanted}
     return {

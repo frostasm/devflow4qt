@@ -2,6 +2,7 @@
 
 import fcntl
 import os
+import select
 import shutil
 import signal
 import stat
@@ -347,7 +348,7 @@ def test_a_file_that_cannot_be_read(tool: Tool, tmp_path: Path) -> None:
         cannot_format("src/b.cpp", 1, 2),
         "src/a.cpp\n",
     )
-    assert "src/b.cpp cannot be read: Permission denied" in notices(result.err)
+    assert "src/b.cpp cannot be formatted: Permission denied" in notices(result.err)
     assert read(project, "src/a.cpp", "src/b.cpp") == {
         "src/a.cpp": CPP_DONE,
         "src/b.cpp": CPP,
@@ -387,7 +388,8 @@ def test_killed_while_it_replaces_files(
     temporary.mkdir()
     reader, writer = os.pipe()
     try:
-        fcntl.fcntl(writer, fcntl.F_SETPIPE_SZ, 4096)
+        if fcntl.fcntl(writer, fcntl.F_SETPIPE_SZ, 4096) > 4096:
+            pytest.skip("this computer has large pages, so all paths fit into a pipe")
         process = start(
             "format",
             cwd=project,
@@ -400,6 +402,7 @@ def test_killed_while_it_replaces_files(
         wanted = "".join(f"{name}\n" for name in names[:seen]).encode()
         out = b""
         while len(out) < len(wanted):
+            assert select.select([reader], [], [], LIMIT_S)[0], "it prints nothing"
             data = os.read(reader, len(wanted) - len(out))
             assert data, "the tool has ended"
             out += data
@@ -465,6 +468,28 @@ def test_write_protected_files(tool: Tool, tmp_path: Path) -> None:
         assert stat.S_IMODE((project / name).stat().st_mode) == 0o444
 
 
+def with_an_editor(real: Program, data: Path, save: str) -> Path:
+    """Install a clang-format that lets somebody else work after it has read a file.
+
+    Args:
+        real: The clang-format that does the work.
+        data: The folder of data that a run then gets.
+        save: Commands of a shell, which run after `src/a.cpp`; its path is in `$last`.
+    """
+    place = f"programs/{CLANG_FORMAT}-{real.version}/clang_format/bin/clang-format"
+    path = data / "devflow4qt" / place
+    script = (
+        "#!/bin/sh\n"
+        f'"{real.path}" "$@" || exit\n'
+        'case "$*" in *--dump-config*) exit 0 ;; esac\n'
+        "for last; do :; done\n"
+        f'case "$last" in */src/a.cpp) {save} ;; esac\n'
+    )
+    write(path.parent, {path.name: script})
+    path.chmod(0o755)
+    return path
+
+
 @pytest.mark.scenario("format", "Edited at the same time")
 @pytest.mark.parametrize(
     "save",
@@ -477,29 +502,9 @@ def test_write_protected_files(tool: Tool, tmp_path: Path) -> None:
 def test_a_file_that_is_edited_at_the_same_time(
     save: str, tool: Tool, programs: Mapping[str, Program], tmp_path: Path
 ) -> None:
-    """A stand-in for clang-format lets an editor save after it has read the file."""
     saved = "int  saved ;\n"
-    real = programs[CLANG_FORMAT]
     data = tmp_path / "data"
-    stand_in = (
-        data
-        / "devflow4qt/programs"
-        / f"{CLANG_FORMAT}-{real.version}"
-        / "clang_format/bin/clang-format"
-    )
-    write(
-        stand_in.parent,
-        {
-            stand_in.name: (
-                "#!/bin/sh\n"
-                f'"{real.path}" "$@" || exit\n'
-                'case "$*" in *--dump-config*) exit 0 ;; esac\n'
-                "for last; do :; done\n"
-                f'case "$last" in */src/a.cpp) {save} ;; esac\n'
-            )
-        },
-    )
-    stand_in.chmod(0o755)
+    stand_in = with_an_editor(programs[CLANG_FORMAT], data, save)
     # It gives the result of clang-format, and only then the editor saves.
     write(tmp_path / "try", {"src/a.cpp": CPP})
     tried = tmp_path / "try/src/a.cpp"
@@ -525,6 +530,34 @@ def test_a_file_that_is_edited_at_the_same_time(
         "a.cpp",
         "b.cpp",
     ]
+
+
+@pytest.mark.scenario("format", "Settings that change meanwhile")
+def test_a_switch_of_the_branch_at_the_same_time(
+    tool: Tool, programs: Mapping[str, Program], tmp_path: Path
+) -> None:
+    """Both branches have the same sources, so git does not touch them."""
+    files = {**SETTINGS, "CMakeLists.txt": LISTS, "src/a.cpp": CPP, "src/b.cpp": CPP}
+    project = git_project(tmp_path / "demo", files)
+    git(project, "switch", "--quiet", "--create", "other")
+    write(project, {".clang-format": "IndentWidth: 8\n"})
+    git(project, "commit", "--quiet", "--all", "--message", "other settings")
+    git(project, "switch", "--quiet", "-")
+    before = read(project, "CMakeLists.txt", "src/a.cpp", "src/b.cpp")
+    switch = f'git -C "{project}" switch --quiet other'
+    with_an_editor(programs[CLANG_FORMAT], tmp_path / "data", switch)
+    # gersemi is there too, as in the folder of data of the other tests.
+    gersemi = programs[GERSEMI].path.parents[1]
+    link = tmp_path / "data/devflow4qt/programs" / gersemi.name
+    link.symlink_to(gersemi)
+    result = tool("format", cwd=project, env={"XDG_DATA_HOME": str(tmp_path / "data")})
+    assert (*end(result), result.out) == (
+        1,
+        f"devflow4qt: {project}/.clang-format, or a file whose settings it inherits, "
+        "has changed meanwhile; run the command again",
+        "",
+    )
+    assert read(project, *before) == before
 
 
 # --- Commands of Qt in CMake files
@@ -685,7 +718,11 @@ def test_a_preview_with_only_clang_format(
     project = git_project(tmp_path / "demo", {**SETTINGS, **files})
     before = work_tree(project), snapshot(data)
     result = alone("format", "--dry-run", cwd=project, env=env)
-    assert (*end(result), result.out) == (0, would_format(1, 2), "src/a.cpp\n")
+    assert (result.status, result.out) == (0, "src/a.cpp\n")
+    assert result.last == (
+        "devflow4qt: a real run would format 1 of 2 files; only a real run can find out "
+        f"which CMake files it would format; {NOTHING_CHANGED}"
+    )
     (command,) = installations(result.err)
     assert f" {GERSEMI}=={programs[GERSEMI].version} pyyaml==" in command
     assert not_installed("CMake", GERSEMI) in notices(result.err)

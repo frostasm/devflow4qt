@@ -3,11 +3,13 @@
 import errno
 import os
 import re
+import select
 import signal
 import stat
 import struct
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,6 +17,7 @@ from typing import Final
 
 import pytest
 
+from devflow4qt import replacing
 from devflow4qt.replacing import (
     Original,
     _cannot_give,
@@ -118,6 +121,8 @@ def tree(folder: Path) -> dict[str, object]:
             found[name] = path.readlink()
         elif path.is_dir():
             found[name] = "folder"
+        elif path.is_fifo():
+            found[name] = "pipe"
         elif not LEFT_OVER.fullmatch(path.name):
             found[name] = (status.st_ino, status.st_ctime_ns, path.read_bytes())
     return found
@@ -176,6 +181,33 @@ def test_a_change_while_the_file_is_read_is_noticed(
     assert original.content == b"int mine;\n"
     assert replace(original, NEW) == CHANGED
     assert source.read_bytes() == b"int mine;\n"
+
+
+def test_a_folder_that_has_become_a_link(source: Path, tmp_path: Path) -> None:
+    """Such as by a switch of the branch, after the files were chosen."""
+    others = tmp_path / "others"
+    source.parent.rename(others)
+    source.parent.symlink_to(others)
+    with pytest.raises(OSError, match="its folder is behind a link now"):
+        read(source)
+
+
+def test_a_pipe_with_the_name_of_a_source(source: Path) -> None:
+    """Opening one can wait for ever, also after a request to stop."""
+    source.unlink()
+    os.mkfifo(source)
+
+    def let_it_go_on() -> None:
+        os.close(os.open(source, os.O_WRONLY | os.O_NONBLOCK))
+
+    rescue = threading.Timer(LIMIT_S, let_it_go_on)
+    rescue.start()
+    try:
+        with pytest.raises(OSError, match="it is no regular file"):
+            read(source)
+        assert rescue.is_alive()
+    finally:
+        rescue.cancel()
 
 
 # --- Why not
@@ -608,6 +640,11 @@ def put_a_folder(path: Path) -> None:
     path.mkdir()
 
 
+def put_a_pipe(path: Path) -> None:
+    path.unlink()
+    os.mkfifo(path)
+
+
 def rename_the_folder(path: Path) -> None:
     path.parent.rename(path.parents[1] / "renamed")
 
@@ -639,6 +676,7 @@ MEANWHILE: Final = [
     pytest.param(put_a_link(OLD), CHANGED, id="a link"),
     pytest.param(put_a_link(NEW), CHANGED, id="a link to the new content"),
     pytest.param(put_a_folder, CHANGED, id="a folder"),
+    pytest.param(put_a_pipe, CHANGED, id="a pipe"),
     pytest.param(Path.unlink, GONE, id="removed"),
     pytest.param(rename_the_folder, GONE, id="its folder renamed"),
     pytest.param(exchange_the_folder, CHANGED, id="another folder with the same name"),
@@ -764,6 +802,36 @@ def test_a_file_that_was_moved_away_and_linked(
         assert replace(original, NEW) == CHANGED
     assert source.is_symlink()
     assert moved.read_bytes() == OLD
+
+
+def test_a_change_that_the_status_does_not_tell(
+    source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two writes can have the same time, and one into a mapped file need not have one."""
+    original = read(source)
+    mine = b"x" * len(OLD)
+    source.write_bytes(mine)
+    monkeypatch.setattr(os, "lstat", lambda _: original.status)
+    assert replace(original, NEW) == CHANGED
+    assert source.read_bytes() == mine
+    assert names(source.parent) == ["a.cpp"]
+
+
+def test_the_attributes_of_another_file_are_not_given(
+    source: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else its access list could open the content of the first one to somebody."""
+    source.chmod(0o600)
+    original = read_before(source)
+    put_another_file(b"int mine;\n")(source)
+    give(source, ACCESS_LIST, access_list(READ))
+    given = []
+    monkeypatch.setattr(os, "setxattr", lambda *arguments, **_: given.append(arguments))
+    # It came after the first look.
+    monkeypatch.setattr(replacing, "why_not", lambda _: None)
+    assert replace(original, NEW) == CHANGED
+    assert given == []
+    assert source.read_bytes() == b"int mine;\n"
 
 
 def with_another(status: os.stat_result, name: str) -> os.stat_result:
@@ -1046,15 +1114,19 @@ def test_killed_at_any_moment(tmp_path: Path) -> None:
     with started(*script, cwd=tmp_path, stdin=subprocess.PIPE) as process:
         assert process.stdin is not None
         assert process.stdout is not None
+        in_the_middle = 0
         for number in range(100):
             process.stdin.write(f"{number * 0.000_17}\n")
             process.stdin.flush()
+            assert select.select([process.stdout], [], [], LIMIT_S)[0]
             assert process.stdout.readline() == f"{-signal.SIGKILL}\n"
             assert all(file.read_bytes() in contents for file in files)
             left = {*folder.iterdir()} - {*files}
             assert len(left) <= 1
+            in_the_middle += len(left)
             for path in left:
                 assert LEFT_OVER.fullmatch(path.name)
                 path.unlink()
         assert process.communicate(timeout=LIMIT_S) == ("", "")
     assert process.returncode == 0
+    assert in_the_middle  # so some were killed while they replaced a file

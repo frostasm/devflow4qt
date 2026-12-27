@@ -189,8 +189,10 @@ def test_a_program_without_an_answer_leaves_the_others_alone(
     has_processors(3, monkeypatch)
 
     def ask(script: str) -> bytes | None:
+        limit = 1 if "sleep" in script else LIMIT_S
+        command = Command(("sh", "-c", script), tmp_path)
         try:
-            return ask_bytes(Command(("sh", "-c", script), tmp_path), limit=1).stdout
+            return ask_bytes(command, limit=limit).stdout
         except NoAnswerError:
             return None
 

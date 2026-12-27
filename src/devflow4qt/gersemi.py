@@ -29,9 +29,10 @@ from devflow4qt.sources import Group, LeftOut, Selection
 _READER: Final = Path(__file__).with_name("data") / "gersemi_settings.py"
 _REFUSED: Final = 3  # the status of the reader for wrong settings
 _WRONG: Final = 1  # that of gersemi, which has others for a file and for a signal
-# The files in the folder of a group, beside the copies.
+# The files in the folder of a group, beside the copies. A killed run leaves them, so they
+# do not have the name of a source.
 _SETTINGS: Final = "settings"
-_QT: Final = "qt.cmake"
+_QT: Final = "qt"
 _DEFINITIONS: Final = "definitions"  # a name in the settings
 # What gersemi says about a command that is defined more than once. A path can have line
 # breaks.
@@ -95,13 +96,16 @@ class Gersemi:
             failed, warnings = self._format_copies(folder, copies)
             unknown.update(name.lower() for name in _UNKNOWN.findall(warnings))
             for name, original in copies.items():
-                if name in failed:
-                    refusals.append(
-                        self._refusal(original.path, folder / name, failed[name])
-                    )
-                    continue
                 with self._temporary_files():
                     content = (folder / name).read_bytes()
+                if name in failed:
+                    answer = failed[name]
+                    # A copy that it refuses stays. A killed one says nothing about room.
+                    has_ended = answer is not None and answer.returncode > 0
+                    if has_ended and content != original.content:
+                        raise self._no_room(f"{GERSEMI} could not write its result")
+                    refusals.append(self._refusal(original.path, folder / name, answer))
+                    continue
                 if original.content and not content:
                     empty.append(original.path)
                 elif content != original.content:
@@ -147,7 +151,7 @@ class Gersemi:
             gersemi_command(self._program, (), self._work),
             args=(sys.executable, "-P", str(_READER), str(settings)),
         )
-        answer = ask(command)
+        answer = self._ask(command)
         if answer.returncode == _REFUSED:
             self._output.failure(command.text(), answer.stderr)
             raise wrong_settings(settings, self._program)
@@ -163,7 +167,7 @@ class Gersemi:
             The commands that are defined more than once, in small letters.
         """
         command = self._command(("--config", str(folder / _SETTINGS), "-"), folder)
-        answer = ask(command)
+        answer = self._ask(command)
         if answer.returncode not in (0, _WRONG):
             raise self._does_not_work(command, answer)
         message = _CONFLICT.sub("", answer.stderr).strip()
@@ -173,6 +177,13 @@ class Gersemi:
             self._output.failure(line, message.replace(own, theirs))
             raise wrong_settings(group.settings, self._program)
         return {name.lower() for name in _CONFLICT.findall(answer.stderr)}
+
+    def _ask(self, command: Command) -> CompletedProcess[str]:
+        """Ask about settings; without an answer, blame gersemi and not its Python."""
+        try:
+            return ask(command, limit=QUESTION_LIMIT)
+        except NoAnswerError as error:
+            raise NoAnswerError(f"{_no_answer()}; try it again") from error
 
     def _format_copies(
         self, folder: Path, copies: Mapping[str, Original]
@@ -223,8 +234,7 @@ class Gersemi:
     def _refusal(self, path: Path, copy: Path, answer: _Answer) -> Refusal:
         """Return the refusal of a file, with what gersemi has said about its copy."""
         if answer is None:
-            message = f"{GERSEMI} gave no answer within {QUESTION_LIMIT:g} seconds"
-            return Refusal(path, message)
+            return Refusal(path, _no_answer())
         message = answer.stderr.strip().replace(str(copy), str(path))
         status = shell_status(answer.returncode)
         message = message or f"{GERSEMI} ended with status {status}"
@@ -259,10 +269,17 @@ class Gersemi:
         try:
             yield
         except OSError as error:
-            raise ToolError(
-                f"cannot write into the temporary folder {shown(self._work)}: "
-                f"{error.strerror}; make room there, or set TMPDIR to another folder"
-            ) from error
+            raise self._no_room(str(error.strerror)) from error
+
+    def _no_room(self, reason: str) -> ToolError:
+        return ToolError(
+            f"cannot write into the temporary folder {shown(self._work)}: {reason}; "
+            "make room there, or set TMPDIR to another folder"
+        )
+
+
+def _no_answer() -> str:
+    return f"{GERSEMI} gave no answer within {QUESTION_LIMIT:g} seconds"
 
 
 def _yaml(settings: Mapping[str, Any]) -> str:

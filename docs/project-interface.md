@@ -33,7 +33,8 @@ other git repositories do not count. What git does not track below a folder with
 | CMake | `CMakeLists.txt`, `.cmake` | gersemi | `.gersemirc`, which can be empty |
 
 The settings count for the files in their folder and below it, up to those of the next settings file. They can also stand above the project, up to the root of the git work tree; outside of a repository, up to the folder of the project.
-A file without settings is left out. So is a file that its settings leave out, with `DisableFormat: true` or `disable_formatting: true`, or with a
+A file without settings is left out, also when its `.clang-format` has no section for its language: only the nearest one counts. So is a file that its
+settings leave out, with `DisableFormat: true` or `disable_formatting: true`, or with a
 `.clang-format-ignore`. CMake files whose `.gersemirc` names `extensions` are left out too, because gersemi would run these as programs. Templates such as
 `config.h.in` are no valid code before CMake has filled them in, so they do not count, and QML does not yet.
 

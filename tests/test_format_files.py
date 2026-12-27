@@ -137,6 +137,24 @@ def test_a_build_folder_that_git_does_not_ignore(
     assert read(project, "src/a.cpp") == {"src/a.cpp": CPP_DONE}
 
 
+@pytest.mark.scenario("format", "Data of the tool in the project")
+def test_data_of_the_tool_in_the_project(alone: Tool, tmp_path: Path) -> None:
+    """It needs a real installation, which makes this folder."""
+    project = git_project(tmp_path / "demo", {**SETTINGS, "CMakeLists.txt": LISTS})
+    data = project / ".cache"
+    env = {"XDG_DATA_HOME": str(data)}
+    result = alone("format", cwd=project, env=env)
+    assert (*end(result), result.out) == (0, formatted(1, 1), "CMakeLists.txt\n")
+    # Such as a module of the CMake that a build has installed there.
+    module = "devflow4qt/programs/cmake-4/Modules/FindQt.cmake"
+    write(data, {module: CMAKE})
+    result = alone("format", cwd=project, env=env)
+    last = "devflow4qt: 1 file is formatted already"
+    assert (*end(result), result.out) == (0, last, "")
+    assert notices(result.err) == []
+    assert read(data, module) == {module: CMAKE}
+
+
 @pytest.mark.scenario("format", "Submodule")
 def test_a_submodule(tool: Tool, tmp_path: Path) -> None:
     library = git_project(tmp_path / "library", {"lib.cpp": CPP, "a.cmake": CMAKE})
@@ -371,6 +389,12 @@ def test_a_computer_without_git(tool: Tool, tmp_path: Path) -> None:
         "count; install git, or name the files to format",
         "",
     )
+    dry = tool("format", "--dry-run", cwd=project, env={"PATH": path})
+    assert (*end(dry), dry.out) == (
+        0,
+        result.last.replace("devflow4qt: ", "devflow4qt: a real run would fail: "),
+        "",
+    )
     assert work_tree(project) == before
 
 
@@ -389,6 +413,23 @@ def test_settings_outside_of_the_repository(
     result = tool("format", cwd=project)
     assert (*end(result), result.out) == (2, without_settings(project), "")
     assert work_tree(project) == before
+
+
+@pytest.mark.scenario("format", "Language without settings")
+def test_a_language_without_settings(
+    tool: Tool, programs: Mapping[str, Program], home: Path
+) -> None:
+    write(home, {".clang-format": CLANG_SETTINGS})
+    files = {".clang-format": "Language: C\nIndentWidth: 8\n", "a.c": CPP, "b.cpp": CPP}
+    project = git_project(home / "demo", files)
+    # clang-format itself goes on to the file of the home folder.
+    assert clang_formatted(programs, project / "b.cpp") == CPP_DONE.encode()
+    result = tool("format", "a.c", "b.cpp", cwd=project)
+    assert (*end(result), result.out) == (0, formatted(1, 1), "a.c\n")
+    assert left_out(result) == [
+        "left out: b.cpp: its settings have no section for its language"
+    ]
+    assert read(project, "a.c", "b.cpp") == {"a.c": CPP_DONE, "b.cpp": CPP}
 
 
 @pytest.mark.scenario("format", "Project in a larger repository")

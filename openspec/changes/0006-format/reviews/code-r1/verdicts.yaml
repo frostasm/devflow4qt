@@ -1,0 +1,36 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "fix: correct format after a review of its code"
+note: >-
+  Tried for it: clang-format 14 and 23 take the settings of a home folder for a header with `@interface` when the nearest ones are only for C++, and leave it alone with `--style=file:PATH`; 13 does not know this form. gersemi 0.28.0 and 0.30.0 read a file of definitions without a suffix.
+  Each correction has a test that failed before it. The test with a pipe in the place of a source waited for ever.
+findings: 34
+taken_over: all others
+same:
+  - [claude-opus-5-6 I1, gpt-6.3-astra I9]
+  - [claude-opus-5-6 I4, gpt-6.3-astra I6]
+  - [claude-opus-5-6 M1, gpt-6.3-astra M2]
+  - [claude-opus-5-6 M2 and M3, gpt-6.3-astra I11]
+  - [claude-opus-5-6 M7, gpt-6.3-astra M1]
+rejected:
+  - finding: gpt-6.3-astra C1, in part
+    reason: >-
+      A file whose folder is behind a link now is refused when it is read. No descriptor of the folder for the later steps: from then on another file has another inode, as in the review of the design.
+  - finding: gpt-6.3-astra I2, in part
+    reason: >-
+      The content is compared before the replacement. A change by a mapped file after this look belongs to the gap that no program can close (D06).
+  - finding: gpt-6.3-astra I4
+    reason: >-
+      A notice passes on what git says about an ignore file that it cannot read. Files that are formatted by mistake have lost nothing, and only the words of git, in the language of the user, tell this warning from one about a folder that nobody can open, which must not stop the run.
+  - finding: gpt-6.3-astra I6, in part
+    reason: >-
+      A folder that lies hundreds of folders deep does not occur, and the paths of a system end soon after it.
+  - finding: gpt-6.3-astra I10
+    reason: >-
+      The path of a file that somebody else has given the same new content is printed. It has changed since the run began, and that is what a script or an agent wants to know. The design says so now.
+  - finding: gpt-6.3-astra I11, in part
+    reason: >-
+      The command of a gersemi that does not work at all stays above its message, although a part of it is gone at the end of the run: the message tells what is wrong, and the last line what helps. Nobody pastes a command while somebody else adds an extension to the settings.
+  - finding: claude-opus-5-6, answer 7
+    reason: >-
+      The two messages about a temporary folder stay apart: one is about making it, the other about a file in it.

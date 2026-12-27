@@ -21,7 +21,9 @@ def read_settings(path: Path) -> dict[str, object]:
     Raises:
         Exception: The file cannot be read, or its content is wrong.
     """
-    settings = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    settings = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if settings is None:
+        return {}  # an empty file
     if not isinstance(settings, dict):
         kind = type(settings).__name__
         raise TypeError(

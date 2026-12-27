@@ -295,6 +295,14 @@ WRONG: Final[Mapping[str, tuple[str | bytes, str]]] = {
         "a: [2026-12-27]\n",
         "a cannot be [datetime.date(2026, 12, 27)]",
     ),
+    "an empty list": (
+        "[]\n",
+        "names with values are expected, such as indent: 2, and not a list",
+    ),
+    "a word that is false": (
+        "false\n",
+        "names with values are expected, such as indent: 2, and not a bool",
+    ),
     "a number as a name": ("1: 80\n", "1 is no name of a setting"),
     "a string for definitions": (
         "definitions: cmake\n",
@@ -469,12 +477,18 @@ def test_a_broken_file_among_good_ones(
 ) -> None:
     """It is refused alone, with the message for its own path."""
     odd = "line\nbreak.cmake"
-    files = {SETTINGS: "", "a.cmake": MESSY, "b.cmake": BROKEN, "c.cmake": TIDY}
+    files = {SETTINGS: "", "b.cmake": BROKEN, "c.cmake": TIDY}
+    files["a.cmake"] = f"{MESSY}my_command(a)\n"
     project = write(tmp_path / "demo", {**files, odd: b"# \xff\n", "z.cmake": MESSY})
     before = snapshot(project)
     result = look(gersemi, group_of(project))
     assert result.looked_at == 5
-    assert new_contents(result) == {"a.cmake": TIDY.encode(), "z.cmake": TIDY.encode()}
+    assert new_contents(result) == {
+        "a.cmake": TIDY.encode() + b"my_command(a)\n",
+        "z.cmake": TIDY.encode(),
+    }
+    (notice,) = result.notices  # also from a file that is formatted alone
+    assert notice.startswith("gersemi does not know the command my_command, and")
     broken, no_text = result.refusals
     arguments = ("--check", "--", str(project / "b.cmake"))
     assert broken == Refusal(
@@ -502,13 +516,61 @@ def test_files_that_cannot_be_read(gersemi: Gersemi, tmp_path: Path) -> None:
 def test_no_answer_in_time(
     stand_in: Program, work: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(module, "QUESTION_LIMIT", 4)
     files = {SETTINGS: "", "a.cmake": "# SLEEP\n", "b.cmake": MESSY}
     project = write(tmp_path / "demo", files)
+
+    def ask_and_wait_less(
+        command: Command, *, limit: float = QUESTION_LIMIT
+    ) -> subprocess.CompletedProcess[str]:
+        """The real program can need longer than a test may wait for the other one."""
+        assert limit == QUESTION_LIMIT
+        copies = [command.folder / name for name in command.args if name.isdecimal()]
+        if any("SLEEP" in copy.read_text(encoding="utf-8") for copy in copies):
+            limit = 0.5
+        return ask(command, limit=limit)
+
+    monkeypatch.setattr(module, "ask", ask_and_wait_less)
     result = look(Gersemi(stand_in, work, Output()), group_of(project))
     assert new_contents(result) == {"b.cmake": TIDY.encode()}
-    message = "gersemi gave no answer within 4 seconds"
+    message = "gersemi gave no answer within 60 seconds"
     assert result.refusals == (Refusal(project / "a.cmake", message),)
+
+
+def test_no_answer_about_the_settings(
+    gersemi: Gersemi, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The message names gersemi, and not the Python that runs it."""
+    group = group_of(write(tmp_path / "demo", {SETTINGS: "", "a.cmake": MESSY}))
+    monkeypatch.setattr(module, "QUESTION_LIMIT", 0)
+    with pytest.raises(ToolError) as error:
+        gersemi.check([group])
+    assert str(error.value) == "gersemi gave no answer within 0 seconds; try it again"
+
+
+@pytest.mark.parametrize(
+    "variables",
+    [
+        {"PYTHONPROFILEIMPORTTIME": "1"},
+        {"PYTHONVERBOSE": "1"},
+        {"PYTHONIOENCODING": "utf-16"},
+    ],
+    ids=lambda variables: next(iter(variables)),
+)
+def test_variables_of_python(
+    variables: Mapping[str, str],
+    gersemi: Gersemi,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """They are for a program of the user, and would change what gersemi says."""
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    files = {SETTINGS: "indent: 2\n", "a.cmake": "my_command(a)\nif(A)\nb()\nendif()\n"}
+    result = look(gersemi, group_of(write(tmp_path / "demo", files)))
+    assert new_contents(result) == {
+        "a.cmake": b"my_command(a)\nif(A)\n  b()\nendif()\n"
+    }
+    assert "the commands b and my_command, and" in result.notices[0]
 
 
 def test_a_gersemi_that_is_killed(
@@ -624,16 +686,29 @@ def test_a_temporary_folder_that_is_gone(
 
 
 def test_no_room_for_a_result(
-    limited: Callable[[Path, int], str], tmp_path: Path
+    limited: Callable[[Path, int], str], work: Path, tmp_path: Path
 ) -> None:
-    """What gersemi could write is a valid file, but not the whole one."""
+    """The file of the project is not to blame, and a part of it can be valid too."""
     code = "if(A)\n" + "set(B 1)\n" * 2000 + "endif()\n"
     files = {SETTINGS: "", "a.cmake": MESSY, "b.cmake": code}
     project = write(tmp_path / "demo", files)
-    changes, refusal = limited(project, len(code)).split("\n", 1)
-    assert changes == "['a.cmake']"
-    assert refusal.startswith("b.cmake: ")
-    assert "File too large" in refusal
+    before = snapshot(project)
+    assert limited(project, len(code)) == (
+        f"cannot write into the temporary folder {work}: gersemi could not write its "
+        "result; make room there, or set TMPDIR to another folder\n"
+    )
+    assert snapshot(project) == before
+
+
+def test_no_name_of_a_source_in_the_temporary_folder(
+    gersemi: Gersemi, work: Path, tmp_path: Path
+) -> None:
+    """A killed run leaves it, and it can be in a project."""
+    files = {SETTINGS: "", "a.cmake": MESSY}
+    look(gersemi, group_of(write(tmp_path / "demo", files)))
+    left = [path for path in work.rglob("*") if path.is_file()]
+    assert left
+    assert not [path for path in left if path.suffix or path.name == "CMakeLists.txt"]
 
 
 # --- Commands and definitions

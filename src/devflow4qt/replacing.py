@@ -5,7 +5,7 @@ import errno
 import os
 import stat
 import tempfile
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from operator import attrgetter
 from pathlib import Path
@@ -18,10 +18,12 @@ from devflow4qt.output import COMMAND
 _NEW: Final = f".{COMMAND}-"
 _ROOT: Final = 0
 _ANYBODY_WRITES: Final = stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH
-# What is another one after a change of a file. The time of its status tells every change of
-# its content, its rights, its access list and its names, also one that was taken back. Not
-# every file system has such a time, so the others count too.
+# What is another one after a change of a file. The time of its status tells a change of its
+# content, its rights, its access list and its names, also one that was taken back. Not
+# every file system has such a time, so the others count too. For the content they are only
+# the quick look: see `_last_look()`.
 _state: Final = attrgetter("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+_CHANGED: Final = "it has changed meanwhile; run the command again"
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,18 +46,24 @@ def read(path: Path) -> Original:
     """Read a file before a formatter sees it.
 
     Args:
-        path: Its absolute path.
+        path: Its absolute path, which had no link in it when the file was chosen.
 
     Raises:
-        OSError: It cannot be read, or its last part is a link, which is not followed.
+        OSError: It cannot be read, it is no regular file any more, or there is a link in
+            its path now, which could lead out of the project.
     """
-    with open(path, "rb", opener=_without_links) as file:
+    with open(path, "rb", opener=_at_once_and_without_links) as file:
         status = os.fstat(file.fileno())
+        if not stat.S_ISREG(status.st_mode):
+            raise OSError(errno.EINVAL, "it is no regular file")
+        if os.path.realpath(path.parent) != str(path.parent):
+            raise OSError(errno.ELOOP, "its folder is behind a link now")
         return Original(path, file.read(), status)
 
 
-def _without_links(path: str, flags: int) -> int:
-    return os.open(path, flags | os.O_NOFOLLOW)
+def _at_once_and_without_links(path: str, flags: int) -> int:
+    """Open a file; a pipe with its name would wait for somebody who writes into it."""
+    return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
 
 def why_not(original: Original) -> str | None:
@@ -69,7 +77,7 @@ def why_not(original: Original) -> str | None:
     """
     path, status = original.path, original.status
     groups = {os.getegid(), *os.getgroups()}
-    reason = _change(original) or _cannot_give(status, os.geteuid(), groups)
+    reason = change_of(original) or _cannot_give(status, os.geteuid(), groups)
     if reason:
         return reason
     # The system lets root write everything, but who takes the right away means it.
@@ -85,15 +93,26 @@ def why_not(original: Original) -> str | None:
     return None
 
 
-def _change(original: Original) -> str | None:
+def change_of(original: Original) -> str | None:
     """Return what has happened to a file since it was read; None when nothing has."""
     try:
         now = os.lstat(original.path)
     except OSError as error:
         return f"it cannot be found any more: {error.strerror}"
-    if _state(now) != _state(original.status):
-        return "it has changed meanwhile; run the command again"
-    return None
+    return None if _state(now) == _state(original.status) else _CHANGED
+
+
+def _last_look(original: Original) -> str | None:
+    """Do what `change_of()` does, and compare the content too.
+
+    Two writes in a row can have the same time, and a program that has the file in its
+    memory can change it without a new one.
+    """
+    if change := change_of(original):
+        return change
+    if not _has(original.path, original.content):
+        return _CHANGED
+    return change_of(original)  # reading has taken a while
 
 
 def _cannot_give(
@@ -159,11 +178,14 @@ def _put_in_place(original: Original, content: bytes) -> str | None:
             file.write(content)
             file.flush()  # a later write would take rights such as set-user-ID away
             _give_owner(descriptor, status)
-            _give_attributes(path, new)
+            attributes = _attributes(path)
+            if change := change_of(original):  # they can be those of another file
+                return change
+            _give_attributes(new, attributes)
             os.fchmod(descriptor, stat.S_IMODE(status.st_mode))
         # Closed, because some errors come only then. Nothing stands between the last look
         # and the replacement.
-        change = _change(original)
+        change = _last_look(original)
         if change is None:
             new.replace(path)
         return change
@@ -179,12 +201,12 @@ def _give_owner(new: int, old: os.stat_result) -> None:
         os.fchown(new, old.st_uid, old.st_gid)
 
 
-def _give_attributes(old: Path, new: Path) -> None:
-    """Give a file exactly the extended attributes of another one.
+def _give_attributes(new: Path, wanted: Mapping[str, bytes]) -> None:
+    """Give a file exactly the extended attributes of the old one.
 
     An access list is one of them. A new file can have got one from its folder.
     """
-    wanted, given = _attributes(old), _attributes(new)
+    given = _attributes(new)
     for name, value in wanted.items():
         # The system gives some of them, such as a label, that a user may not set.
         if given.get(name) != value:
@@ -207,7 +229,7 @@ def _attributes(path: Path) -> dict[str, bytes]:
 
 
 def _has(path: Path, content: bytes) -> bool:
-    """Whether a file has a content; False when it cannot be read or is a link."""
+    """Whether a file has a content; False when it is no file or cannot be read."""
     try:
         return read(path).content == content
     except OSError:

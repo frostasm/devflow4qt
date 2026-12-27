@@ -26,7 +26,8 @@ DESCRIPTION: Final = """\
 Format the C, C++ and CMake files of a project, as its settings say.
 
 clang-format formats C and C++, and gersemi formats CMake. The tool installs
-them with uv when a run needs them. It needs no Qt, no compiler and no CMake.
+them with uv when a run needs them. It needs git, unless you name only files.
+It needs no Qt, no compiler and no CMake.
 
 Without a PATH these files below the folder of the project count, when git
 tracks them or would add them:
@@ -57,7 +58,8 @@ examples, in the folder of a project or below it:
       format this file, and the files of the project below the folder src
   {{ git diff -z --name-only --relative --diff-filter=d HEAD; \\
     git ls-files -zo --exclude-standard; }} | xargs -0 {COMMAND} format --
-      format the files that differ from the last commit, also new ones
+      format the files that differ from the last commit, also new ones that git
+      does not ignore; when format fails, xargs ends with 123
   {COMMAND} format --dry-run
       print the paths of the files that would change, and change nothing
 """
@@ -78,7 +80,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "paths",
         metavar="PATH",
         nargs="*",
-        help="a file to format, or a folder whose files of the project are formatted; "
+        help="a file to format, also one that git ignores or that a build has made, or "
+        "a folder whose files of the project are formatted; "
         "one that begins with a dash stands behind --, and with -- and no PATH "
         "nothing is formatted (default: the files of the project)",
     )
@@ -113,13 +116,9 @@ def format_sources(arguments: argparse.Namespace, project: Path, output: Output)
     replaced, stayed = _replace_all(results, output)
     _tell_left_out((selection, *checked, *results), output)
     _tell_numbers(programs, results, replaced, output)
-    if last := _outcome(results, replaced, stayed, output):
+    unknown = _unknown_kinds(programs, needed)
+    if last := _outcome(results, replaced, stayed, unknown, output):
         return last
-    if len(programs) < len(needed):
-        return (
-            "only a real run can find out which files it would format; "
-            f"{_NOTHING_CHANGED}"
-        )
     what = "what was named is left out"
     if arguments.paths is None:
         what = "the settings leave out every file of the project"
@@ -136,13 +135,25 @@ def _by_formatter(groups: Iterable[Group]) -> dict[str, list[Group]]:
 
 def _is_there(program: Program, output: Output) -> bool:
     """Whether a formatter can be asked; a dry run says what it cannot know without it."""
-    if not output.dry_run or program.path.exists():
+    if not output.dry_run or (program.version and program.path.exists()):
         return True
+    reason = (
+        "it is not installed yet" if program.version else "its version is not known"
+    )
     output.unknown(
-        f"which {_KINDS[program.name]} files {program.name} would change, because it is "
-        "not installed yet"
+        f"which {_KINDS[program.name]} files {program.name} would change, because "
+        f"{reason}"
     )
     return False
+
+
+def _unknown_kinds(asked: Collection[Program], needed: Mapping[str, Program]) -> str:
+    """Return what the last line of a dry run says about formatters that are not there."""
+    missing = [_KINDS[name] for name, program in needed.items() if program not in asked]
+    if not missing:
+        return ""
+    kind = f"{missing[0]} " if asked else ""  # one of two, or all of them
+    return f"only a real run can find out which {kind}files it would format"
 
 
 def _ask(
@@ -174,13 +185,13 @@ def _formatter(program: Program, work: Path, output: Output) -> Formatter:
 
 
 def _tell_refusals(results: Iterable[Result], output: Output) -> None:
-    """Say why files cannot be read or formatted."""
+    """Say why files cannot be formatted, such as one that cannot be read."""
     refusals = [refusal for result in results for refusal in result.refusals]
     for path, message, line in sorted(refusals, key=lambda one: os.fsencode(one.path)):
         if line:
             output.failure(line, message)
         else:
-            output.notice(f"{_shown(path)} cannot be read: {message}")
+            output.notice(f"{_shown(path)} cannot be formatted: {message}")
 
 
 def _replace_all(
@@ -242,9 +253,17 @@ def _outcome(
     results: Sequence[Result],
     replaced: Collection[Path],
     stayed: Collection[Path],
+    unknown: str,
     output: Output,
 ) -> str:
     """Return the last line of a run; empty when there was no file to format.
+
+    Args:
+        results: What the formatters have found out.
+        replaced: The files that have changed, or would.
+        stayed: Those that could not be replaced.
+        unknown: What only a real run can find out; empty when nothing is open.
+        output: Whether it is a dry run.
 
     Raises:
         ToolError: Files cannot be formatted.
@@ -252,21 +271,23 @@ def _outcome(
     refused = {refusal.path for result in results for refusal in result.refusals}
     total = sum(result.looked_at for result in results)
     count = f"{len(replaced)} of {_files(total)}"
+    changes_nothing = "; ".join(filter(None, (unknown, _NOTHING_CHANGED)))
     if failed := refused.union(stayed):
         names = some(_names(failed), str)
         if not output.dry_run:
             raise ToolError(f"cannot format {names}; see above; formatted {count}")
         return (
             f"a real run would fail, because it cannot format {names}; it would format "
-            f"{count}; {_NOTHING_CHANGED}"
+            f"{count}; {changes_nothing}"
         )
     if replaced and output.dry_run:
-        return f"a real run would format {count}; {_NOTHING_CHANGED}"
+        return f"a real run would format {count}; {changes_nothing}"
     if replaced:
         return f"formatted {count}"
-    if total:
-        return f"{_files(total)} {'is' if total == 1 else 'are'} formatted already"
-    return ""
+    done = f"{_files(total)} {'is' if total == 1 else 'are'} formatted already"
+    if unknown:
+        return f"{done}; {changes_nothing}" if total else changes_nothing
+    return done if total else ""
 
 
 def _files(count: int) -> str:

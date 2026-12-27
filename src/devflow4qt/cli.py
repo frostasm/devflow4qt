@@ -15,6 +15,7 @@ from typing import Any, Final, NamedTuple, NoReturn, Self, cast, override
 from devflow4qt import build, formatting, running, testing
 from devflow4qt.output import (
     COMMAND,
+    LostOutputError,
     Output,
     Status,
     Stopped,
@@ -398,6 +399,10 @@ def _run(argv: Sequence[str]) -> Status:
         status = Status.DONE
     except ToolError as error:
         last, status = str(error), error.status
+        # What ends a real run too is an answer of a dry run, and no failure of its own.
+        is_own = status is Status.WRONG or isinstance(error, LostOutputError)
+        if output.dry_run and not is_own:
+            last, status = f"a real run would fail: {error}", Status.DONE
     stop_if_asked()  # what the user has asked for wins over both
     output.last(last)
     return status

@@ -28,6 +28,10 @@ When git names no file with such a name, the tool SHALL end with 2 and say that 
 - **WHEN** a project has no `.gitignore`, `build/dev` was configured and has C++ files that git does not track, and `devflow4qt format` runs
 - **THEN** no file in `build/dev` is changed, and a notice has their names or their number, and names `.gitignore`
 
+#### Scenario: Data of the tool in the project
+- **WHEN** a CI sets `XDG_DATA_HOME` to a folder of the project, which no `.gitignore` names, and `devflow4qt format` runs twice
+- **THEN** no file of the installed programs is changed or named
+
 #### Scenario: Submodule
 - **WHEN** a submodule has C++ files, and `devflow4qt format` runs in the outer project
 - **THEN** no file of the submodule is changed
@@ -91,6 +95,10 @@ say which file switches which formatter on.
 - **WHEN** only the home folder above the repository has a `.clang-format`, and `devflow4qt format` runs
 - **THEN** nothing is changed, the exit status is 2, and the last line names `.clang-format` and `.gersemirc`
 
+#### Scenario: Language without settings
+- **WHEN** the `.clang-format` of the repository has only a section for C, the one of the home folder above it has no section, and `devflow4qt format` runs in a project with `a.c` and `b.cpp`
+- **THEN** `a.c` is formatted as the project says, `b.cpp` is unchanged, a notice names it, and the exit status is 0
+
 #### Scenario: Project in a larger repository
 - **WHEN** the project is the folder `apps/editor` of a repository that has a `.clang-format` in its root, and `devflow4qt format` runs in the project
 - **THEN** the C++ files of the project are formatted as this file says, and those of other folders are unchanged
@@ -106,6 +114,10 @@ chooses another version.
 #### Scenario: Broken settings
 - **WHEN** `src/.clang-format` has a key that clang-format does not know, and `devflow4qt format` runs
 - **THEN** no file is changed, not even one of CMake, the message of clang-format is shown, the exit status is 2, and the last line names `src/.clang-format` and the version of clang-format
+
+#### Scenario: Settings that change meanwhile
+- **WHEN** somebody switches to a branch with another `.clang-format` while clang-format looks at the files
+- **THEN** no file is changed by the tool, the exit status is 1, and the last line names `.clang-format`
 
 #### Scenario: Settings that this run does not need
 - **WHEN** `.gersemirc` is broken, and `devflow4qt format src/a.cpp` runs
@@ -160,7 +172,7 @@ A file that would change SHALL count as one that cannot be formatted when the us
 - **THEN** the file has the content of the editor, the output names it, and the exit status is 1
 
 ### Requirement: Nothing but the format
-The tool itself SHALL change no byte: line ends, a byte order mark and bytes that are not UTF-8 SHALL stay, whatever the language of the caller is, unless the settings of the project ask for something else. When a formatter gives nothing for a file that is not empty, the file SHALL stay as it is and count
+The tool itself SHALL change no byte: line ends, a byte order mark and bytes that are not UTF-8 SHALL stay, whatever the language of the caller is, unless the settings of the project ask for something else. In a file with both kinds of line ends the formatter decides. When a formatter gives nothing for a file that is not empty, the file SHALL stay as it is and count
 as left out.
 
 #### Scenario: Files from Windows

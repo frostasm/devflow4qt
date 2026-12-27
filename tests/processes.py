@@ -9,6 +9,8 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from uuid import uuid4
 
+from devflow4qt.output import limit_writing
+
 LIMIT_S = 60.0  # only a test that fails waits so long, or one on a busy computer
 REQUESTS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
@@ -50,6 +52,22 @@ def wait_until(
     while not condition():
         assert time.monotonic() < deadline, "it has not happened"
         time.sleep(pause_s)
+
+
+@contextmanager
+def requests_restored() -> Generator[None]:
+    """Let no stop of an earlier test count, nor one of this test for later ones.
+
+    It leaves the requests ignored, also for each new program, and writing limited.
+    """
+    before = {number: signal.getsignal(number) for number in REQUESTS}
+    try:
+        with requests_heard():
+            yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+        limit_writing(limited=False)
 
 
 @contextmanager

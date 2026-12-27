@@ -5,10 +5,11 @@ git, the programs of the tool and the replacement of a file are real.
 """
 
 import os
+import shutil
 import signal
 import stat
 import subprocess
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Final
 
@@ -16,12 +17,12 @@ import pytest
 
 from devflow4qt import formatting
 from devflow4qt.formatters import Change, Refusal, Result, read_all, wrong_settings
-from devflow4qt.output import Output, limit_writing
+from devflow4qt.output import Output
 from devflow4qt.process import stop_if_asked
 from devflow4qt.programs import CLANG_FORMAT, GERSEMI, Program
 from devflow4qt.replacing import Original, replace
 from devflow4qt.sources import Group, LeftOut, Selection
-from tests.processes import LIMIT_S, REQUESTS, requests_heard
+from tests.processes import LIMIT_S
 from tests.samples_format import (
     NOTHING_CHANGED,
     OTHER_KIND,
@@ -29,8 +30,16 @@ from tests.samples_format import (
     Tool,
     not_installed,
     with_only,
+    write,
 )
-from tests.support import end, git_project, not_as_root, notices, snapshot
+from tests.support import (
+    end,
+    git_project,
+    not_as_root,
+    notices,
+    snapshot,
+    write_pyproject,
+)
 
 CPP: Final = ".clang-format"
 CMAKE: Final = ".gersemirc"
@@ -46,6 +55,7 @@ EDITED: Final = "edited"  # somebody writes the file after it was read
 
 UNFORMATTED: Final = "a  b\n"
 FORMATTED: Final = "a b\n"
+CMAKE_IS_OPEN: Final = "only a real run can find out which CMake files it would format"
 NOT_INSTALLED: Final = {
     CLANG_FORMAT: not_installed("C and C++", CLANG_FORMAT),
     GERSEMI: not_installed("CMake", GERSEMI),
@@ -144,17 +154,6 @@ def stage(monkeypatch: pytest.MonkeyPatch) -> Stage:
     monkeypatch.setattr(formatting, "Gersemi", stage.gersemi)
     monkeypatch.setattr(formatting, "replace", stage.replace)
     return stage
-
-
-@pytest.fixture
-def signals() -> Iterator[None]:
-    """Let the process of the tests hear signals again after a run that one has ended."""
-    with requests_heard():
-        handlers = {number: signal.getsignal(number) for number in REQUESTS}
-        yield
-        for number, handler in handlers.items():
-            signal.signal(number, handler)
-        limit_writing(limited=False)
 
 
 @pytest.fixture
@@ -345,9 +344,51 @@ def test_a_dry_run_without_gersemi(
     assert rest == told(
         f"notice: {NOT_INSTALLED[GERSEMI]}",
         f"{versions[CLANG_FORMAT]}: 1 file, 1 would change",
-        f"a real run would format 1 of 1 file; {NOTHING_CHANGED}",
+        f"a real run would format 1 of 1 file; {CMAKE_IS_OPEN}; {NOTHING_CHANGED}",
     )
     assert [snapshot(folder) for folder in (project, tmp_path / "data")] == before
+    # The last line alone has to be true too, also with nothing to do or with a failure.
+    write(project, {"a.cpp": FORMATTED})
+    result = alone("format", "--dry-run", cwd=project, env=env)
+    assert result.last == (
+        f"devflow4qt: 1 file is formatted already; {CMAKE_IS_OPEN}; {NOTHING_CHANGED}"
+    )
+    write(project, {CPP: "DisableFormat: true\n"})
+    result = alone("format", "--dry-run", cwd=project, env=env)
+    assert result.last == f"devflow4qt: {CMAKE_IS_OPEN}; {NOTHING_CHANGED}"
+    write(project, {CPP: "", "a.cpp": UNFORMATTED})
+    (project / "a.cpp").chmod(0o444)
+    result = alone("format", "--dry-run", cwd=project, env=env)
+    assert result.last == (
+        "devflow4qt: a real run would fail, because it cannot format a.cpp; it would "
+        f"format 0 of 1 file; {CMAKE_IS_OPEN}; {NOTHING_CHANGED}"
+    )
+
+
+def test_a_dry_run_that_cannot_know_the_versions(
+    stage: Stage, tool: Tool, tmp_path: Path
+) -> None:
+    """Those of the tool are there, but the project has fixed others."""
+    files = {**SETTINGS, "a.cpp": UNFORMATTED, "a.cmake": UNFORMATTED, "uv.lock": ""}
+    project = git_project(tmp_path / "demo", files)
+    write_pyproject(project, '"clang-format==18.1.8"')
+    path = tmp_path / "bin"
+    path.mkdir()
+    (path / "git").symlink_to(shutil.which("git") or "")
+    env = {"PATH": str(path), "UV": ""}
+    result = tool("format", "--dry-run", cwd=project, env=env)
+    assert (result.status, result.out) == (0, "a.cmake\n")
+    assert notices(result.err) == [
+        f"only a real run can find out which versions {project}/uv.lock fixes, because "
+        "uv is not there",
+        "only a real run can find out which C and C++ files clang-format would change, "
+        "because its version is not known",
+    ]
+    assert result.last == (
+        "devflow4qt: a real run would format 1 of 2 files; only a real run can find out "
+        f"which C and C++ files it would format; {NOTHING_CHANGED}"
+    )
+    assert stage.asked == ["check gersemi", "format gersemi"]
 
 
 def test_a_dry_run_without_any_formatter(alone: Tool, tmp_path: Path) -> None:
@@ -393,7 +434,7 @@ def test_files_that_cannot_be_formatted(
     names = "a.cpp, c.cmake, d.cpp and e.cpp"
     failures = (
         "LINE\nMESSAGE of a.cpp\nLINE\nMESSAGE of c.cmake\n"
-        "devflow4qt: notice: d.cpp cannot be read: Permission denied\n"
+        "devflow4qt: notice: d.cpp cannot be formatted: Permission denied\n"
         "devflow4qt: notice: e.cpp stays as it is: it is write-protected\n"
     )
     assert tool("format", "--dry-run", cwd=project) == (
@@ -616,8 +657,9 @@ def test_a_signal_between_two_files(tool: Tool, tmp_path: Path) -> None:
     assert texts(project, ["c.cpp"]) == {"c.cpp": UNFORMATTED}
 
 
+@pytest.mark.scenario("format", "Reader that has seen enough")
 def test_nobody_reads_the_result(start: Start, tmp_path: Path) -> None:
-    """As with `format | head -1`. The formatter is the real one."""
+    """As with `format | grep -q .`, which must not leave the other files as they were."""
     files = {"a.cpp": UNFORMATTED, "b.cpp": UNFORMATTED}
     project = git_project(tmp_path / "demo", {CPP: "", **files})
     reader, writer = os.pipe()
@@ -625,5 +667,6 @@ def test_nobody_reads_the_result(start: Start, tmp_path: Path) -> None:
     process = start("format", cwd=project, stdout=writer, stderr=subprocess.PIPE)
     os.close(writer)
     _, errors = process.communicate(timeout=LIMIT_S)
-    assert (process.returncode, errors) == (1, b"")
-    assert texts(project, list(files)) == {"a.cpp": FORMATTED, "b.cpp": UNFORMATTED}
+    assert process.returncode == 0
+    assert errors.endswith(b"\ndevflow4qt: formatted 2 of 2 files\n")
+    assert texts(project, list(files)) == dict.fromkeys(files, FORMATTED)

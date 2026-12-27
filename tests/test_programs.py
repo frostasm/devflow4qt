@@ -25,7 +25,7 @@ from devflow4qt.programs import (
     find_programs,
     gersemi_command,
 )
-from tests.support import contents, lock, not_as_root, write_pyproject
+from tests.support import contents, git, lock, not_as_root, write_pyproject
 
 UV_ADDRESS: Final = "https://docs.astral.sh/uv/getting-started/installation/"
 CMAKE_PLACE: Final = "cmake/data/bin/cmake"
@@ -180,6 +180,10 @@ def test_install(
         "cmake-4.4.5",
         "ninja-1.13.0",
     ]
+    # A CI can want this folder in the project, where git would see all of it.
+    git(data.parent, "init", "--quiet")
+    git(data.parent, "add", "--all")
+    git(data.parent, "diff", "--cached", "--quiet")  # it fails when there is something
     for program in expected.values():
         assert_runs(program)
     shutil.rmtree(data.parent)
@@ -269,10 +273,12 @@ def test_the_start_of_gersemi(
     monkeypatch.setenv("PYTHONPATH", str(project / "of the user"))
     (project / ".gersemirc").write_text("indent: 2\n", encoding="utf-8")
     (project / "a.cmake").write_text("if(A)\n  set(B 1)\nendif()\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONVERBOSE", "1")  # it would print much more
     command = gersemi_command(programs[GERSEMI], ("--check", "a.cmake"), project)
     place = programs[GERSEMI].path.parent.parent
     assert command.text() == (
-        f"env PYTHONPATH={shlex.quote(str(place))} {shlex.quote(sys.executable)} "
+        f"env -u PYTHONVERBOSE PYTHONPATH={shlex.quote(str(place))} "
+        f"{shlex.quote(sys.executable)} "
         "-P -m gersemi --no-cache --check a.cmake"
     )
     answer = ask(command)
@@ -557,8 +563,9 @@ def test_a_dry_run_without_uv(
     (project / "uv.lock").touch()
     hide_uv(tmp_path, monkeypatch)
     ninja = find_programs(("ninja",), project, Output(dry_run=True))["ninja"]
+    # Nobody knows the version, so nobody may ask this one instead.
     assert ninja == Program(
-        "ninja", "1.13.0", data / "programs/ninja-1.13.0" / NINJA_PLACE, "devflow4qt"
+        "ninja", "", data / "programs/ninja-1.13.0" / NINJA_PLACE, "uv.lock"
     )
     assert capsys.readouterr() == (
         f"{install_line(data, 'ninja-1.13.0', 'ninja==1.13.0', 'uv')}\n",
