@@ -64,7 +64,9 @@ def last_line(
     counts = Counter(entry.outcome for entry in entries)
     if counts[Outcome.FAILED]:
         raise _tests_failed(ready, counts, entries, tests)
-    if status:
+    # With CTEST_NO_TESTS_ACTION=error CTest fails when every test is switched off.
+    is_all_off = 0 < counts[Outcome.DISABLED] == len(entries)
+    if status and not is_all_off:
         raise _ctest_failed(
             ready,
             f"it has ended with status {status}, although no test has failed; "

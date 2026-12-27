@@ -161,6 +161,17 @@ def test_the_end_of_a_run(
     assert end(tool("test", *words, cwd=mixed)) == (status, MARK + last)
 
 
+def test_only_switched_off_tests_for_a_strict_ctest(mixed: Path, tool: Tool) -> None:
+    """CTest itself fails then, but the reason is that all tests are switched off."""
+    env = {"CTEST_NO_TESTS_ACTION": "error"}
+    result = tool("test", "off", cwd=mixed, env=env)
+    assert end(result) == (
+        1,
+        f"{MARK}no chosen test has passed {IN_DEV}: 1 switched off; "
+        "remove the property DISABLED of a test to run it",
+    )
+
+
 # The scenarios.
 
 
