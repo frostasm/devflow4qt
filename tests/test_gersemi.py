@@ -617,8 +617,9 @@ def test_no_python(
 def test_a_damaged_installation(
     program: Program, work: Path, capfd: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    """The settings are not to blame."""
+    """The settings are not to blame. A parser of the environment is not used instead."""
     group = group_of(write(tmp_path / "demo", {SETTINGS: "", "a.cmake": MESSY}))
+    write(tmp_path / "none", {"yaml/__init__.py": "import yaml.error\n"})
     path = tmp_path / "none/gersemi/__main__.py"
     broken = Gersemi(replace(program, path=path), work, Output())
     error, line, message = refuse(broken, group, capfd)
@@ -627,8 +628,9 @@ def test_a_damaged_installation(
         f"gersemi {program.version} does not work, it ended with status 1; see above, "
         f"remove {tmp_path / 'none'} and run the command again",
     )
-    assert message.endswith("ModuleNotFoundError: No module named 'yaml'")
-    assert "ModuleNotFoundError: No module named 'yaml'" in pasted(line, tmp_path)
+    missing = "ModuleNotFoundError: No module named 'yaml.error'"
+    assert message.endswith(missing)
+    assert missing in pasted(line, tmp_path)
 
 
 def test_a_gersemi_that_dies_at_the_settings(
