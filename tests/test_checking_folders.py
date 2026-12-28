@@ -457,6 +457,14 @@ def shared_with_one_that_was_renamed(project: Path, tmp_path: Path) -> str:
     return OTHER_PROOF.format(asan="{asan}", folder=folder, project=first)
 
 
+def copy_of_the_same_build_of_the_other_command(project: Path, tmp_path: Path) -> str:
+    """The hook and `check` name their builds alike."""
+    other = PUSHES if PLACE == "build/check" else "build/check"
+    made = a_build(project, place=other)
+    shutil.copytree(made, project / f"{PLACE}/asan")
+    return OTHER_PROOF.format(asan="{asan}", folder=made, project=project)
+
+
 def link_as_check(project: Path, tmp_path: Path) -> str:
     a_build(project)
     (project / PLACE).rename(tmp_path / "moved")
@@ -516,6 +524,7 @@ def file_as_builds(project: Path, tmp_path: Path) -> str:
         copy_of_dev,
         copy_of_the_other_build,
         copy_of_dev_before_a_rename,
+        copy_of_the_same_build_of_the_other_command,
         shared_outside,
         shared_inside,
         shared_with_one_that_was_renamed,
@@ -2257,6 +2266,72 @@ def test_a_mark_that_cannot_be_written(project: Path, pushed: Path) -> None:
     assert end == (Status.FAILED, CANNOT_WRITE.format(path=mark, why="Is a directory"))
 
 
+@pytest.mark.parametrize("mark", [None, "of another one"], ids=["none", "other"])
+def test_the_mark_is_read_in_the_open_folder(
+    mark: str | None, project: Path, pushed: Path, tmp_path: Path
+) -> None:
+    """Another folder takes the place after the look."""
+    with held_by_the_hook(project, Output()) as found:
+        found.look([STRICT], ())
+        exchange(pushed, tmp_path / "kept")
+        if mark:
+            a_file(pushed / FINISHED, mark)
+        assert found.finished(STRICT) == "as it was"
+
+
+def test_a_folder_that_is_not_there_has_no_mark(project: Path) -> None:
+    """Nor does it take that of the current folder."""
+    a_file(Path(FINISHED), "of the current folder")
+    with held_by_the_hook(project, Output()) as found:
+        found.look([STRICT], ())
+        assert found.finished(STRICT) is None
+
+
+def test_a_mark_that_becomes_a_link_while_it_is_read(
+    project: Path, pushed: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = a_file(tmp_path / "outside", "of another one")
+    mark = pushed / FINISHED
+    real = os.stat
+
+    def exchanging(
+        path: str, *, dir_fd: int | None = None, follow_symlinks: bool = True
+    ) -> os.stat_result:
+        status = real(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+        if path == FINISHED:
+            mark.unlink()
+            mark.symlink_to(outside)
+        return status
+
+    with held_by_the_hook(project, Output()) as found:
+        found.look([STRICT], ())
+        monkeypatch.setattr(os, "stat", exchanging)
+        status, message = refusal(lambda: found.finished(STRICT))
+    assert status is Status.WRONG
+    assert message.startswith(f"cannot read {mark}: ")
+
+
+def test_the_mark_is_written_in_the_open_folder(
+    project: Path, pushed: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another folder takes the place as the old mark is removed."""
+    there: list[dict[str, tuple[int, bytes]]] = []
+    real = os.unlink
+
+    def exchanging(path: str, *, dir_fd: int | None = None) -> None:
+        monkeypatch.setattr(os, "unlink", real)
+        exchange(pushed, tmp_path / "kept")
+        a_file(pushed / FINISHED, "of another one")
+        there.append(snapshot(pushed))
+        real(path, dir_fd=dir_fd)
+
+    with keeping(project) as found:
+        monkeypatch.setattr(os, "unlink", exchanging)
+        found.finish(STRICT, "new")
+    assert [snapshot(pushed)] == there
+    assert (tmp_path / "kept" / FINISHED).read_text(encoding="utf-8") == "new"
+
+
 # After a failure in a folder that was kept.
 
 
@@ -2362,6 +2437,26 @@ def test_a_kept_folder_that_is_exchanged_while_it_is_looked_at_again(
     assert end == (Status.FAILED, CHANGED.format(path=pushed))
     assert [snapshot(pushed)] == there
     assert snapshot(tmp_path / "kept") == before
+
+
+def test_a_place_that_is_exchanged_while_a_folder_is_looked_at_again(
+    project: Path, pushed: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The message names what was changed, and nothing goes."""
+
+    def exchanging(number: int, path: Path) -> Record | None:
+        record = read_record_in(number, path)
+        pushed.parent.rename(tmp_path / "kept")
+        a_file(pushed / "precious/file")
+        return record
+
+    with keeping(project) as found:
+        before = snapshot(pushed)
+        monkeypatch.setattr(check_folders, "read_record_in", exchanging)
+        end = refusal(lambda: found.empty_again(STRICT))
+    assert end == (Status.FAILED, CHANGED.format(path=pushed.parent))
+    assert names(pushed) == ["precious"]
+    assert snapshot(tmp_path / "kept" / STRICT) == before
 
 
 # The process of a test that is killed: it ends itself before it removes one entry more

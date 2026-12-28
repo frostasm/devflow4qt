@@ -997,9 +997,18 @@ def test_settings_that_win_over_a_preset(
             f"-D{EXPORTS}, -DCMAKE_GENERATOR and -DCMAKE_MAKE_PROGRAM do not count, "
             "because this command sets them itself",
         ),
+        (
+            [f"-D{UNITY}=ON", f"-D{EXPORTS}=OFF"],
+            f"-D{UNITY} and -D{EXPORTS} do not count, because this command sets them "
+            "itself",
+        ),
+        (
+            ["-DCMAKE_GENERATOR="],
+            "-DCMAKE_GENERATOR does not count, because this command sets it itself",
+        ),
         ([f"-D{UNITY}=OFF", "-DCMAKE_GENERATOR=Ninja"], None),
     ],
-    ids=["one", "all others", "the same"],
+    ids=["one", "all others", "two", "an empty one", "the same"],
 )
 @pytest.mark.parametrize("has_preset", [False, True])
 def test_settings_that_win_over_an_option(
