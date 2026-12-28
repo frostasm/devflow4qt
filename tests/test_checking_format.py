@@ -63,9 +63,9 @@ def versions(programs: Mapping[str, Program]) -> dict[str, str]:
     return {name: f"{name} {program.version}" for name, program in programs.items()}
 
 
-def failed(text: str) -> tuple[int, str]:
+def failed(reason: str) -> tuple[int, str]:
     """Return the end of `check format` when the step has failed."""
-    return 1, f"{FAILED}format: {text}{AGAIN}"
+    return 1, f"{FAILED}format: {reason}{AGAIN}"
 
 
 def path_with(folder: Path, *names: str) -> str:
@@ -105,12 +105,13 @@ def test_a_file_that_is_not_formatted(tool: Tool, tmp_path: Path) -> None:
     project = git_project(tmp_path / "demo", {**FORMATTED, "src/a.cpp": CPP})
     before = work_tree(project)
     result = tool("check", "format", cwd=project)
-    text = "src/a.cpp is not formatted; format it with: devflow4qt format"
+    reason = "src/a.cpp is not formatted"
+    helps = "format it with: devflow4qt format"
     assert result == (
         1,
         "",
-        told("format begins", f"format failed after 1 s: {text}")
-        + f"{failed(text)[1]}\n",
+        told("format begins", f"format failed after 1 s: {reason}; {helps}")
+        + f"{failed(reason)[1]}\n",  # with one command, the one that checks again
     )
     assert work_tree(project) == before
 
@@ -127,10 +128,11 @@ def test_a_file_that_cannot_be_formatted(
     before = work_tree(project)
     result = tool("check", "format", cwd=project)
     assert f"{message}\n" in result.err
-    assert end(result) == failed(
-        "cmake/a.cmake cannot be formatted; correct what is reported above, and format "
-        "it with: devflow4qt format"
+    assert line_of(result, "format") == (
+        "format failed: cmake/a.cmake cannot be formatted; correct what is reported "
+        "above, and format it with: devflow4qt format"
     )
+    assert end(result) == failed("cmake/a.cmake cannot be formatted")
     assert work_tree(project) == before
 
 
@@ -206,10 +208,11 @@ def test_the_files_that_format_would_change(
     names = ["../CMakeLists.txt", "../lib/c.cpp", "a.cpp", "new.h"]
     assert dry.out.splitlines() == names
     result = tool("check", "format", cwd=project / "src")
-    assert end(result) == failed(
-        "../CMakeLists.txt, ../lib/c.cpp, a.cpp and new.h are not formatted; format "
-        "them with: devflow4qt format"
+    assert line_of(result, "format") == (
+        "format failed: ../CMakeLists.txt, ../lib/c.cpp, a.cpp and new.h are not "
+        "formatted; format them with: devflow4qt format"
     )
+    assert end(result) == failed("4 files are not formatted")
     left_out = (
         "left out: ../third_party/d.cpp: its .clang-format has DisableFormat: true"
     )
@@ -230,9 +233,12 @@ def test_at_most_ten_names(number: int, names: str, tool: Tool, tmp_path: Path) 
     broken = dict.fromkeys(("x.cmake", "y.cmake"), BROKEN_CMAKE)
     project = git_project(tmp_path / "demo", {**FORMATTED, **changed, **broken})
     result = tool("check", "format", cwd=project)
+    assert line_of(result, "format") == (
+        f"format failed: x.cmake, y.cmake, {names} are not formatted; 2 of them cannot "
+        "be, correct what is reported above; format the others with: devflow4qt format"
+    )
     assert end(result) == failed(
-        f"x.cmake, y.cmake, {names} are not formatted; 2 of them cannot be, correct "
-        "what is reported above; format the others with: devflow4qt format"
+        f"{number + 2} files are not formatted, and 2 of them cannot be"
     )
 
 
@@ -244,10 +250,13 @@ def test_the_command_that_formats(
     arguments = ("check", "--project", "a demo", "--jobs", "2", "--verbose", "format")
     result = tool(*arguments, cwd=tmp_path)
     line = "devflow4qt format --project 'a demo' --verbose"
+    assert line_of(result, "format") == (
+        f"format failed: a demo/src/a.cpp is not formatted; format it with: {line}"
+    )
     assert end(result) == (
         1,
-        f"{FAILED}format: a demo/src/a.cpp is not formatted; format it with: {line}; "
-        "to check again: devflow4qt check --project 'a demo' --jobs 2 --verbose format",
+        f"{FAILED}format: a demo/src/a.cpp is not formatted; to check again: "
+        "devflow4qt check --project 'a demo' --jobs 2 --verbose format",
     )
     run_as_user(line, tmp_path, programs_home)
     assert tool(*arguments, cwd=tmp_path).status == 0
@@ -256,8 +265,9 @@ def test_the_command_that_formats(
 def test_a_command_that_does_not_fit_into_a_line(tool: Tool, tmp_path: Path) -> None:
     git_project(tmp_path / "a\nb", {**FORMATTED, "src/a.cpp": CPP})
     result = tool("check", "--project", "a\nb", "format", cwd=tmp_path)
-    text = "format: 'a\\nb/src/a.cpp' is not formatted; format it"
-    assert end(result) == (1, f"{FAILED}{text}")
+    reason = "'a\\nb/src/a.cpp' is not formatted"
+    assert line_of(result, "format") == f"format failed: {reason}; format it"
+    assert end(result) == (1, f"{FAILED}format: {reason}")
 
 
 # --- Settings

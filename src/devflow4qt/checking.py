@@ -24,6 +24,7 @@ from devflow4qt.check_result import (
     Outcome,
     State,
     Step,
+    StepError,
     finish,
     line_of,
     outcome_of,
@@ -530,14 +531,14 @@ class _Format:
         refused = [refusal.path for refusal in formatted.refusals]
         unformatted = [change.original.path for change in formatted.changes]
         if refused or unformatted:
-            raise ToolError(self._what_is_wrong(refused, unformatted))
+            raise self._what_is_wrong(refused, unformatted)
         files = "1 file" if formatted.looked_at == 1 else f"{formatted.looked_at} files"
         return f"{files}, {listed(formatted.versions)}"
 
     def _what_is_wrong(
         self, refused: Collection[Path], unformatted: Collection[Path]
-    ) -> str:
-        """Return which files are not formatted, and what helps.
+    ) -> StepError:
+        """Return the error that says which files are not formatted, and what helps.
 
         Args:
             refused: Those that cannot be formatted. Why, stands above.
@@ -548,6 +549,7 @@ class _Format:
             *sorted(unformatted, key=os.fsencode),
         ]
         names = some([_from_here(path) for path in paths], str)
+        short = names if len(paths) == 1 else f"{len(paths)} files"
         them = "it" if len(paths) == 1 else "them"
         given = Arguments(
             "format", project=self._given.project, verbose=self._given.verbose
@@ -555,17 +557,22 @@ class _Format:
         line = offered(suggest(given))
         with_line = f" with{line}" if line else ""
         if not unformatted:
-            return (
-                f"{names} cannot be formatted; correct what is reported above, and "
-                f"format {them}{with_line}"
+            cannot = "cannot be formatted"
+            return StepError(
+                f"{names} {cannot}; correct what is reported above, and format "
+                f"{them}{with_line}",
+                f"{short} {cannot}",
             )
         if refused:
-            return (
+            return StepError(
                 f"{names} are not formatted; {len(refused)} of them cannot be, correct "
-                f"what is reported above; format the others{with_line}"
+                f"what is reported above; format the others{with_line}",
+                f"{short} are not formatted, and {len(refused)} of them cannot be",
             )
-        verb = "is" if len(paths) == 1 else "are"
-        return f"{names} {verb} not formatted; format {them}{with_line}"
+        are_not = f"{'is' if len(paths) == 1 else 'are'} not formatted"
+        return StepError(
+            f"{names} {are_not}; format {them}{with_line}", f"{short} {are_not}"
+        )
 
 
 def _all_left_out() -> LeftOutError:

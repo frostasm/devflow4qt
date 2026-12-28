@@ -56,6 +56,10 @@ def test_whether_a_target_has_the_sanitizer_for_addresses(
         ("-Wall", False),
         ("-Werror=return-type", False),
         ('-DFLAG="-Werror"', False),
+        # With -w no warning comes, wherever it stands.
+        ("-w -Werror", False),
+        ("-Werror -Wall -w", False),
+        ("-Werror -Wno-error=unused -W", True),
     ],
 )
 def test_whether_the_warnings_of_a_target_are_errors(flags: str, *, has: bool) -> None:

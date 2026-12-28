@@ -7,7 +7,15 @@ from typing import Final, NamedTuple
 
 import pytest
 
-from devflow4qt.check_result import Outcome, State, Step, finish, line_of, outcome_of
+from devflow4qt.check_result import (
+    Outcome,
+    State,
+    Step,
+    StepError,
+    finish,
+    line_of,
+    outcome_of,
+)
 from devflow4qt.output import Status, ToolError
 from devflow4qt.suggest import Arguments
 
@@ -143,8 +151,8 @@ CASES: Final = {
         (TEST, ASAN),
         [(BUILD, FAILED, BUILD_FAILED), *not_run(TEST, ASAN)],
         Status.FAILED,
-        "build failed; test and asan did not run; no step passed; only build, test and "
-        f"asan were checked; build: {BUILD_FAILED}; to check again: devflow4qt check "
+        "build failed; test and asan did not run; no step passed; only build was "
+        f"checked; build: {BUILD_FAILED}; to check again: devflow4qt check "
         "--project '../a b' --qt-path /opt/qt -DWITH_TESTS=ON --jobs 2 --verbose "
         "test asan",
         given=Arguments(
@@ -156,6 +164,14 @@ CASES: Final = {
             verbose=True,
             names=("test", "asan"),
         ),
+    ),
+    "a named step that could not run": Case(
+        (FORMAT,),
+        [(FORMAT, MISSING, NO_GIT)],
+        Status.MISSING,
+        f"format could not run; no step passed; format: {NO_GIT}; "
+        "to check again: devflow4qt check format",
+        given=named(FORMAT),
     ),
     "no compiler": Case(
         (),
@@ -250,6 +266,20 @@ CASES: Final = {
 
 
 @pytest.mark.usefixtures("home")  # the tool is in PATH, so the command names it
+def test_the_last_line_has_one_command() -> None:
+    """The command that helps stands only in the line of the step."""
+    error = StepError(NOT_FORMATTED, "src/a.cpp is not formatted")
+    outcome = outcome_of(FORMAT, error)
+    assert line_of(outcome) == f"format failed: {NOT_FORMATTED}"
+    with pytest.raises(ToolError) as ended:
+        finish([outcome], named(FORMAT), named=(FORMAT,), changed="")
+    assert str(ended.value) == (
+        "format failed; no step passed; only format was checked; "
+        "format: src/a.cpp is not formatted; to check again: devflow4qt check format"
+    )
+
+
+@pytest.mark.usefixtures("home")
 @pytest.mark.parametrize("case", CASES.values(), ids=CASES)
 def test_finish(case: Case) -> None:
     outcomes = [Outcome(step, state, text) for step, state, text in case.states]

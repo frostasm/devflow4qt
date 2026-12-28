@@ -864,8 +864,27 @@ def test_the_program_of_a_test(
     targets = [
         Executable(name, build / name, is_installed=False) for name in ("helper", "app")
     ]
-    program = ctest.program_of(test, targets)
+    (program,) = ctest.programs_of([test], targets)
     assert (program and program.name) == found
+
+
+def test_the_targets_are_looked_up_once_for_all_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With many programs and tests, a table for each test takes seconds."""
+    asked: list[str] = []
+    real = os.path.realpath
+
+    def realpath(path: str | Path) -> str:
+        asked.append(str(path))
+        return real(path)
+
+    monkeypatch.setattr(os.path, "realpath", realpath)
+    app = tmp_path / "app"
+    target = Executable("app", app, is_installed=False)
+    tests = [ctest.Test(number, "t", (), {}, (str(app),)) for number in (1, 2, 3)]
+    assert list(ctest.programs_of(tests, [target])) == [target] * len(tests)
+    assert asked.count(str(app)) == 1 + len(tests)  # the target, and each command
 
 
 def test_a_target_whose_path_has_a_link(tmp_path: Path) -> None:
@@ -876,7 +895,7 @@ def test_a_target_whose_path_has_a_link(tmp_path: Path) -> None:
     (build / "app").touch()
     target = Executable("app", link / "app", is_installed=False)
     test = ctest.Test(1, "t", (), {}, (str(build / "app"),))
-    assert ctest.program_of(test, [target]) == target
+    assert list(ctest.programs_of([test], [target])) == [target]
 
 
 @pytest.mark.parametrize(

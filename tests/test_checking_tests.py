@@ -8,6 +8,7 @@ from typing import Final
 import pytest
 
 from devflow4qt.cmake import read_cache
+from devflow4qt.programs import Program
 from tests.samples_check import (
     CHECKS,
     MAIN,
@@ -321,8 +322,8 @@ def test_the_flags_of_the_project(tool: Tool, tmp_path: Path) -> None:
     assert result.status == 1
     helps = (
         "so no error in memory would be found; when the project or -D sets CMAKE_C_FLAGS "
-        "and CMAKE_CXX_FLAGS, the flags of the tool are lost, and add_compile_options() "
-        "adds others without that"
+        "and CMAKE_CXX_FLAGS, the flags of the tool are lost; add_compile_options() adds "
+        "others and keeps them"
     )
     assert line_of(result, "asan") == (
         f"asan failed: no target of {ASAN} is compiled with {ADDRESS}, {helps}"
@@ -353,7 +354,17 @@ target_link_libraries(app PRIVATE part)
     assert line.startswith(
         f"asan passed: 1 test passed in {ASAN} (Debug) without Qt 6, "
     )
-    assert line.endswith(f"; no {ADDRESS} in part")
+    assert line.endswith(f"; no {ADDRESS},undefined in part")
+
+
+def test_a_preset_without_the_sanitizer_for_undefined_behavior(
+    tool: Tool, project: Path
+) -> None:
+    values = {"CMAKE_BUILD_TYPE": "Debug", "CMAKE_CXX_FLAGS": ADDRESS}
+    write_presets(project, {"name": "asan", "cacheVariables": values})
+    result = tool("check", "asan", cwd=project)
+    assert result.status == 0, result.err
+    assert line_of(result, "asan").endswith("; no -fsanitize=undefined in app")
 
 
 def test_a_test_that_starts_no_program_of_the_build(tool: Tool, tmp_path: Path) -> None:
@@ -430,6 +441,66 @@ endforeach()
     assert right.status == 0, right.out
     assert re.findall(r"Test +#\d+: (\S+)", right.out) == ["two"]
     assert (project / ASAN / "one").stat().st_mtime_ns == before
+
+
+# The variables of the caller that a test reads, and that do not count.
+READ_BY_TESTS: Final = (
+    *("ASAN_OPTIONS", "LSAN_OPTIONS", "UBSAN_OPTIONS", "GTEST_FILTER"),
+    *("GTEST_REPEAT", "GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX"),
+)
+# It passes only when one of them has a value.
+SEES: Final = (
+    'enable_testing()\nadd_test(NAME sees COMMAND sh -c "test -n \\"'
+    + "".join(f"${name}" for name in READ_BY_TESTS)
+    + '\\"")\n'
+)
+
+
+def test_the_command_for_failed_tests_in_another_shell(
+    tool: Tool, tmp_path: Path
+) -> None:
+    """A variable that only the shell has, where the line is pasted, does not count."""
+    project = write_project(tmp_path / "demo", SEES)
+    result = tool("check", "test", cwd=project)
+    assert result.status == 1
+    line = command_below(result, AGAIN)
+    ended = {name: run_in(project, line, {name: "1"}).status for name in READ_BY_TESTS}
+    assert ended == dict.fromkeys(READ_BY_TESTS, 8)  # CTest says that a test failed
+
+
+def test_a_variable_of_a_preset_stays_in_the_command_for_failed_tests(
+    tool: Tool,
+    tmp_path: Path,
+    programs: Mapping[str, Program],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("DISPLAY", "WAYLAND_DISPLAY"):
+        monkeypatch.delenv(name, raising=False)
+    project = write_project(tmp_path / "demo", f"{ENDS}ends(a 1)\n")
+    preset = {"name": "strict-gcc", "environment": {"GTEST_FILTER": "x"}}
+    write_presets(project, preset)
+    result = tool("check", "test", cwd=project)
+    assert result.status == 1
+    ctest = programs["cmake"].path.with_name("ctest")
+    assert command_below(result, AGAIN).partition(" && ")[2] == (
+        "env -u ASAN_OPTIONS -u LSAN_OPTIONS -u UBSAN_OPTIONS -u GTEST_REPEAT "
+        "-u GTEST_TOTAL_SHARDS -u GTEST_SHARD_INDEX CCACHE_DISABLE=1 GTEST_FILTER=x "
+        f"QT_QPA_PLATFORM=offscreen {ctest} --test-dir {STRICT} -C Release "
+        "--output-on-failure --output-junit Testing/Temporary/devflow4qt.xml "
+        "-R '^(a)$' --no-tests=error"
+    )
+
+
+def test_the_command_for_failed_tests_from_another_folder(
+    tool: Tool, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", f"{ENDS}ends(a 1)\n")
+    (project / "sub").mkdir()
+    result = tool("check", "test", cwd=project / "sub")
+    assert result.status == 1
+    title = f"{AGAIN.removesuffix(':')}, in the folder {project}:"
+    again = run_in(project, command_below(result, title))
+    assert again.status == 8, again.out
 
 
 def test_no_command_without_a_name_that_fits(tool: Tool, tmp_path: Path) -> None:

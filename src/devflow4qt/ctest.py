@@ -567,21 +567,30 @@ def missing(
     )
 
 
-def program_of(test: Test, targets: Sequence[Executable]) -> Executable | None:
-    """Return the program of the project that a test starts.
+def programs_of(
+    tests: Sequence[Test], targets: Sequence[Executable]
+) -> Iterator[Executable | None]:
+    """Return the program of the project that each test starts.
 
     It is the first word of the command that is the file of a target, so also one behind
     `cmake -E env`; the words behind it are only its arguments.
 
     Args:
-        test: The test, with its command.
+        tests: The tests, with their commands.
         targets: The programs of the project.
 
     Returns:
-        The program; None when no word is the file of one, by their real paths. A
-        relative word counts from the working folder of the test, when CTest names it.
+        For each test its program; None when no word is the file of one, by their real
+        paths. A relative word counts from the working folder of the test, when CTest
+        names it.
     """
+    # Once for all tests: looking up each path again takes seconds in a large project.
     files = {os.path.realpath(target.path): target for target in targets}
+    return (_program_in(test, files) for test in tests)
+
+
+def _program_in(test: Test, files: Mapping[str, Executable]) -> Executable | None:
+    """Return the program that a test starts; `files` has each by its real path."""
     folder = test.properties.get("WORKING_DIRECTORY")
     for word in test.command:
         if isinstance(folder, str):

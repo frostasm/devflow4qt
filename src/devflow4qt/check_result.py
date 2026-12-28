@@ -31,6 +31,26 @@ class State(Enum):
 
 # What the last line names before the number of the steps that have passed.
 _NOT_PASSED: Final = (State.FAILED, State.MISSING, State.NOT_RUN)
+# The states of a step that has looked at something.
+_CHECKED: Final = (State.PASSED, State.FAILED)
+
+
+class StepError(ToolError):
+    """A step has failed, and its message has a command that helps.
+
+    Attributes:
+        reason: The message without it: the last line has a command of its own.
+    """
+
+    def __init__(self, message: str, reason: str) -> None:
+        """Say why the step has failed.
+
+        Args:
+            message: What stands in the line of the step.
+            reason: As the attribute.
+        """
+        super().__init__(message)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -43,12 +63,14 @@ class Outcome:
         text: In one line: what was looked at, why it failed and what helps, or why it
             was left out.
         seconds: How long it took; None when that does not count.
+        reason: What the last line says in the place of `text`; empty for the same.
     """
 
     step: Step
     state: State
     text: str
     seconds: float | None = None
+    reason: str = ""
 
 
 def outcome_of(step: Step, error: ToolError) -> Outcome:
@@ -57,7 +79,8 @@ def outcome_of(step: Step, error: ToolError) -> Outcome:
     Something that is missing keeps it from running; every other error is a failure.
     """
     state = State.MISSING if error.status is Status.MISSING else State.FAILED
-    return Outcome(step, state, str(error))
+    reason = error.reason if isinstance(error, StepError) else ""
+    return Outcome(step, state, str(error), reason=reason)
 
 
 def line_of(outcome: Outcome) -> str:
@@ -100,10 +123,10 @@ def finish(
     left_out = found[State.LEFT_OUT]
     were = "was left out" if len(left_out) == 1 else "were left out"
     parts.append(_named_as(left_out, were))
-    if named and len(outcomes) < len(Step):
-        names = [outcome.step.value for outcome in outcomes]
-        were = "was" if len(names) == 1 else "were"
-        parts.append(f"only {listed(names)} {were} checked")
+    checked = [each.step.value for each in outcomes if each.state in _CHECKED]
+    if named and checked and len(outcomes) < len(Step):
+        were = "was" if len(checked) == 1 else "were"
+        parts.append(f"only {listed(checked)} {were} checked")
     if changed:
         parts.append(
             "the result is not for one state of the project, because "
@@ -114,7 +137,7 @@ def finish(
     if not causes and found[State.PASSED]:
         return "; ".join(filter(None, parts))
     if len(causes) == 1:
-        parts.append(f"{causes[0].step.value}: {causes[0].text}")
+        parts.append(f"{causes[0].step.value}: {causes[0].reason or causes[0].text}")
     if command := offered(suggest(_again(given, outcomes))):
         parts.append(f"to check again{command}")
     status = Status.FAILED

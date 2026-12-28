@@ -16,10 +16,12 @@ from devflow4qt.process import Value, Variable
 # What a new cache of `asan` gets, and what each of its targets is searched for.
 _SANITIZE: Final = "-fsanitize"
 _ADDRESS: Final = "address"
-_SANITIZERS: Final = (_ADDRESS, "undefined")
+_UNDEFINED: Final = "undefined"
+_SANITIZERS: Final = (_ADDRESS, _UNDEFINED)
 # By which warnings are errors, and by which they are not after all.
 _WERROR: Final = "-Werror"
 _NO_WERROR: Final = "-Wno-error"
+_NO_WARNINGS: Final = "-w"
 _ASSERTIONS_MACRO: Final = "_GLIBCXX_ASSERTIONS"  # of the standard library of C++
 _ASSERTIONS: Final = f"-D{_ASSERTIONS_MACRO}"
 # The sanitizers that do not take the options of `UBSAN_OPTIONS`, and how the names of
@@ -145,6 +147,21 @@ def targets_without_address_sanitizer(model: Model) -> tuple[str, ...]:
     return _targets_with_a_part(model, lambda words: not _has_address_sanitizer(words))
 
 
+def targets_without_undefined_sanitizer(model: Model) -> tuple[str, ...]:
+    """Return the targets of which a part lacks the sanitizer for undefined behavior.
+
+    Args:
+        model: What CMake has generated.
+
+    Returns:
+        Their names, in the order of the model; only parts in C and C++ count. A single
+        check of this sanitizer is not the whole of it.
+    """
+    return _targets_with_a_part(
+        model, lambda words: _UNDEFINED not in _sanitizers(words)
+    )
+
+
 def targets_with_werror(model: Model) -> tuple[str, ...]:
     """Return the targets of which a part is compiled with warnings that are errors.
 
@@ -165,8 +182,9 @@ def targets_without_werror(model: Model) -> tuple[str, ...]:
 
     Returns:
         Their names, in the order of the model; only parts in C and C++ count. A part
-        has `-Werror` when no later `-Wno-error` ends it; an option about one warning,
-        as `-Wno-error=NAME`, changes nothing here.
+        has `-Werror` when no later `-Wno-error` ends it, and no `-w` anywhere switches
+        all warnings off; an option about one warning, as `-Wno-error=NAME`, changes
+        nothing here.
     """
     return _targets_with_a_part(model, lambda words: not _has_werror(words))
 
@@ -193,7 +211,7 @@ def _has_address_sanitizer(words: Sequence[str]) -> bool:
 def _has_werror(words: Sequence[str]) -> bool:
     """Whether warnings are errors after all these compiler flags."""
     last = [word for word in words if word in (_WERROR, _NO_WERROR)][-1:]
-    return last == [_WERROR]
+    return last == [_WERROR] and _NO_WARNINGS not in words
 
 
 def _sanitizers(words: Sequence[str]) -> set[str]:

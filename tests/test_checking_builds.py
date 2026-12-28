@@ -1,6 +1,7 @@
 """The step `build` of `check`, what holds for all of its builds, and their Qt."""
 
 import argparse
+import os
 import re
 import shutil
 from collections.abc import Mapping
@@ -62,6 +63,8 @@ ONLY: Final = "only a real run can find out "
 AS_ERRORS: Final = "CMAKE_COMPILE_WARNING_AS_ERROR"
 # What stands above the command that goes on after a compiler error.
 GO_ON: Final = "devflow4qt: after a correction, this goes on building:"
+# What the line of the step ends with for a project without a language.
+NOTHING_COMPILED: Final = "; no target in C or C++"
 
 WALL: Final = "add_compile_options(-Wall)\n"
 UNUSED: Final = "int unused_a() { int warned_a; return 0; }\n"
@@ -362,6 +365,22 @@ def test_a_preset_that_is_less_strict(tool: Tool, app: Path) -> None:
     assert line.endswith("; warnings are no errors")
 
 
+def test_warnings_that_the_project_switches_off(tool: Tool, app: Path) -> None:
+    """With -w the compiler says nothing, so -Werror has nothing to refuse."""
+    write(app, "main.cpp", WARNED_MAIN)
+    result = tool("check", "build", "-DCMAKE_CXX_FLAGS=-w", cwd=app)
+    assert result.status == 0, result.err
+    assert line_of(result, "build").endswith("; warnings are no errors")
+
+
+def test_a_build_that_compiles_nothing(tool: Tool, plain: Path) -> None:
+    result = tool("check", "build", cwd=plain)
+    assert result.status == 0, result.err
+    assert line_of(result, "build") == (
+        f"build passed: {STRICT} (Release) without Qt 6{NOTHING_COMPILED}"
+    )
+
+
 def test_presets_that_do_not_count(tool: Tool, plain: Path) -> None:
     write_presets(plain, {"name": "mine"})
     result = tool("check", "build", cwd=plain)
@@ -410,7 +429,11 @@ def test_warnings_that_are_switched_off(tool: Tool, app: Path) -> None:
 def test_the_variables_that_do_not_count(tool: Tool, plain: Path) -> None:
     """An empty one says nothing, and a run that builds nothing leaves them alone."""
     names = ("CFLAGS", "CXXFLAGS", "LDFLAGS", "GTEST_FILTER")
-    options = ("ASAN_OPTIONS", "LSAN_OPTIONS", "UBSAN_OPTIONS")
+    # With GTEST_REPEAT=0 a test of GoogleTest passes without running.
+    options = (
+        *("ASAN_OPTIONS", "LSAN_OPTIONS", "UBSAN_OPTIONS"),
+        *("GTEST_REPEAT", "GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX"),
+    )
     write_project(
         plain,
         "set(job env ${CMAKE_SOURCE_DIR}/job.sh ${CMAKE_BINARY_DIR})\n"
@@ -424,8 +447,9 @@ def test_the_variables_that_do_not_count(tool: Tool, plain: Path) -> None:
     assert result.status == 0, result.err
     (said,) = notices(result.err)
     assert said == (
-        "CFLAGS, CXXFLAGS, ASAN_OPTIONS, LSAN_OPTIONS, UBSAN_OPTIONS and GTEST_FILTER "
-        "of the caller do not count here; a preset of the project can set them"
+        "CFLAGS, CXXFLAGS, ASAN_OPTIONS, LSAN_OPTIONS, UBSAN_OPTIONS, GTEST_FILTER, "
+        "GTEST_REPEAT, GTEST_TOTAL_SHARDS and GTEST_SHARD_INDEX of the caller do not "
+        "count here; a preset of the project can set them"
     )
     for name in ("configured", "built"):
         seen = (plain / STRICT / name).read_text(encoding="utf-8").split()
@@ -433,6 +457,26 @@ def test_the_variables_that_do_not_count(tool: Tool, plain: Path) -> None:
         assert "CCACHE_DISABLE" in seen
     nothing_built = tool("check", "format", cwd=plain, env=env)
     assert notices(nothing_built.err) == []
+
+
+@pytest.fixture
+def of_the_caller(monkeypatch: pytest.MonkeyPatch) -> tuple[str, ...]:
+    """Variables that `check` ignores, as a developer can have them set."""
+    names = (
+        *("CFLAGS", "CXXFLAGS", "LDFLAGS", "ASAN_OPTIONS", "LSAN_OPTIONS"),
+        *("UBSAN_OPTIONS", "GTEST_FILTER", "GTEST_REPEAT", "GTEST_TOTAL_SHARDS"),
+        "GTEST_SHARD_INDEX",
+    )
+    for name in names:
+        monkeypatch.setenv(name, "x")
+    return names
+
+
+def test_the_tests_get_no_variable_that_check_ignores(
+    of_the_caller: tuple[str, ...], home: Path
+) -> None:
+    """Otherwise the shell of a developer changes the lines that a test expects."""
+    assert [name for name in of_the_caller if name in os.environ] == []
 
 
 # --- After a failure
@@ -460,6 +504,25 @@ target_link_libraries(app PRIVATE first second)
     assert right.status == 0, right.out
     assert (project / STRICT / "app").exists()
     assert (project / STRICT / "libfirst.a").stat().st_mtime_ns == before
+
+
+def test_the_command_that_goes_on_from_another_folder(
+    tool: Tool, tmp_path: Path
+) -> None:
+    project = write_project(
+        tmp_path / "demo",
+        f"{WALL}add_library(first STATIC a.cpp)\n",
+        languages="CXX",
+        files={"a.cpp": UNUSED},
+    )
+    (project / "sub").mkdir()
+    result = tool("check", "build", cwd=project / "sub")
+    assert result.status == 1
+    title = f"{GO_ON.removesuffix(':')}, in the folder {project}:"
+    line = command_below(result, title)
+    write(project, "a.cpp", USED)
+    right = run_in(project, line)
+    assert right.status == 0, right.out
 
 
 def test_no_command_goes_on_after_an_error_of_configuring(
@@ -533,7 +596,10 @@ def test_two_steps(tool: Tool, tmp_path: Path) -> None:
         "devflow4qt: format failed after N s: src/a.cpp is not formatted; format it "
         "with: devflow4qt format"
     )
-    build_line = f"devflow4qt: build passed after N s: {STRICT} (Release) without Qt 6"
+    build_line = (
+        f"devflow4qt: build passed after N s: {STRICT} (Release) without Qt 6"
+        + NOTHING_COMPILED
+    )
     begins = lines.index("devflow4qt: build begins")
     assert lines.index(format_line) < begins
     assert lines[-4:] == [format_line, build_line, *lines[-2:]]
@@ -581,16 +647,14 @@ def test_the_compilers_in_the_line(
     assert about_compilers(model(compilers=named)) == text
 
 
-HAS: Final = "-fsanitize=address -Werror"
+HAS: Final = "-fsanitize=address,undefined -Werror"
 A: Final = ("a", "CXX", "")
 
 
 @pytest.mark.parametrize(
     ("targets", "names"),
     [
-        ([], None),
         ([("a", "CXX", HAS)], None),
-        ([("a", "RC", "")], None),  # no compiler of C or C++ gets it
         ([("a", "CXX", HAS), ("b", "CXX", "")], "b"),
         ([A, ("b", "CXX", HAS), ("c", "C", "")], "a and 1 more"),
         ([A, ("a", "C", HAS)], "a"),  # only a part of it
@@ -603,9 +667,52 @@ def test_the_targets_in_the_line(
     warnings, sanitizers = "", ""
     if names:
         warnings = f"warnings are no errors in {names}"
-        sanitizers = f"no -fsanitize=address in {names}"
+        sanitizers = f"no -fsanitize=address,undefined in {names}"
     assert about_warnings(model(*targets)) == warnings
     assert about_sanitizers(model(*targets)) == sanitizers
+
+
+@pytest.mark.parametrize(
+    "targets",
+    [[], [("a", "RC", HAS)]],
+    ids=["no target", "no compiler of C or C++ gets it"],
+)
+def test_no_target_in_c_or_cpp(targets: list[tuple[str, str, str]]) -> None:
+    assert about_warnings(model(*targets)) == "no target in C or C++"
+    assert about_sanitizers(model(*targets)) == ""
+
+
+@pytest.mark.parametrize(
+    ("targets", "line"),
+    [
+        ([("a", "CXX", "-fsanitize=undefined")], "no -fsanitize=address in a"),
+        ([("a", "CXX", "-fsanitize=address")], "no -fsanitize=undefined in a"),
+        (
+            [("a", "CXX", "-fsanitize=address,undefined -fno-sanitize=undefined")],
+            "no -fsanitize=undefined in a",
+        ),
+        # One check is not the whole sanitizer.
+        (
+            [("a", "CXX", "-fsanitize=address,signed-integer-overflow")],
+            "no -fsanitize=undefined in a",
+        ),
+        (
+            [
+                ("a", "CXX", "-fsanitize=undefined"),
+                ("b", "CXX", "-fsanitize=address"),
+            ],
+            "no -fsanitize=address in a; no -fsanitize=undefined in b",
+        ),
+        (
+            [("a", "CXX", ""), ("b", "CXX", "-fsanitize=undefined")],
+            "no -fsanitize=address in a and 1 more; no -fsanitize=undefined in a",
+        ),
+    ],
+)
+def test_the_sanitizers_that_targets_lack(
+    targets: list[tuple[str, str, str]], line: str
+) -> None:
+    assert about_sanitizers(model(*targets)) == line
 
 
 @pytest.mark.parametrize("targets", [[A], [A, ("b", "C", ""), ("c", "RC", HAS)]])
@@ -690,7 +797,7 @@ def test_a_named_qt_wins_over_that_of_dev(tool: Tool, plain: Path, new: Path) ->
     for options in (["--qt-path", str(newest)], [f"-DQt6_DIR={newest}/lib/cmake/Qt6"]):
         result = tool("check", "build", *options, cwd=plain)
         assert line_of(result, "build") == (
-            f"build passed: {STRICT} (Release) with Qt 6.10.1 in {newest}"
+            f"build passed: {STRICT} (Release) with Qt 6.10.1 in {newest}{NOTHING_COMPILED}"
         )
 
 
@@ -741,7 +848,7 @@ def test_a_build_dev_that_names_no_qt(
     result = tool("check", "build", cwd=plain)
     assert (result.status, line_of(result, "build")) == (
         0,
-        f"build passed: {STRICT} (Release) with Qt 6.4.2 in {system}",
+        f"build passed: {STRICT} (Release) with Qt 6.4.2 in {system}{NOTHING_COMPILED}",
     )
     assert snapshot(plain / "build/dev") == before
 
@@ -756,6 +863,7 @@ def test_a_build_dev_of_plain_cmake(
     result = tool("check", "build", cwd=plain)
     assert line_of(result, "build") == (
         f"build passed: {STRICT} (Release) with Qt 6.8.3 in {new}, the Qt of build/dev"
+        + NOTHING_COMPILED
     )
 
 
@@ -767,7 +875,7 @@ def test_a_preset_dev_in_another_folder(tool: Tool, plain: Path, new: Path) -> N
     assert tool("build", "--qt-path", str(new), cwd=plain).status == 0
     result = tool("check", "build", cwd=plain)
     assert line_of(result, "build").endswith(
-        f"with Qt 6.8.3 in {new}, the Qt of out/a b"
+        f"with Qt 6.8.3 in {new}, the Qt of out/a b{NOTHING_COMPILED}"
     )
     assert notices(result.err) == [
         f"no preset of the project is named strict-gcc, so {STRICT} is built without "
@@ -786,7 +894,7 @@ def test_a_project_that_takes_no_qt_any_more(
     result = tool("check", "build", cwd=plain)
     assert (result.status, line_of(result, "build")) == (
         0,
-        f"build passed: {STRICT} (Release) without Qt 6",
+        f"build passed: {STRICT} (Release) without Qt 6{NOTHING_COMPILED}",
     )
 
 
@@ -813,6 +921,25 @@ def test_a_preset_dev_before_cmake_is_installed(
         f"{ONLY}whether the build dev has a Qt, which this build would then get, because "
         "the project has presets, and this dry run has no CMake to ask for its folder"
     ) in notices(dry.err)
+
+
+def test_a_dry_run_without_cmake_keeps_what_the_run_needs(
+    tool: Tool, plain: Path, tmp_path: Path
+) -> None:
+    """Nobody knows the plan of a preset then, but -D is known."""
+    write_presets(plain, {"name": "strict-gcc"})
+    assert tool("check", "build", cwd=plain).status == 0
+    toolchain = plain / STRICT / "toolchain.cmake"
+    toolchain.write_text("", encoding="utf-8")
+    env = {"XDG_DATA_HOME": str(tmp_path / "data")}
+    define = f"-DCMAKE_TOOLCHAIN_FILE={toolchain}"
+    dry = tool("check", "build", DRY, define, cwd=plain, env=env)
+    assert end(dry) == (
+        2,
+        f"devflow4qt: {plain / STRICT} cannot be emptied, because this run needs "
+        f"{toolchain}, which is in it; move that to another place",
+    )
+    assert "find " not in dry.out
 
 
 def test_a_preset_strict_gcc_before_cmake_is_installed(

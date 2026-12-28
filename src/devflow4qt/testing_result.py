@@ -273,6 +273,8 @@ def complete_names(failed: Sequence[str], tests: Sequence[Test]) -> list[str]:
         The names in the order of all tests; none when a failed test is not among all
         tests, or when one cannot stand in one line.
     """
+    if not failed:
+        return []  # every run asks, and a large project has many tests
     in_report = set(failed)
     names = [
         name

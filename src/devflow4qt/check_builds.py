@@ -14,7 +14,7 @@ from typing import Final, override
 
 from devflow4qt import ctest
 from devflow4qt.build import Plan, Ready, Steps, carry_out, plan_new
-from devflow4qt.build_choice import DEFAULT_BUILD, OwnBuild, choose_build
+from devflow4qt.build_choice import DEFAULT_BUILD, Build, OwnBuild, choose_build
 from devflow4qt.check_folders import PLACE, Held
 from devflow4qt.check_result import Step
 from devflow4qt.check_step import LeftOutError
@@ -35,11 +35,13 @@ from devflow4qt.sanitizers import (
     targets_with_address_sanitizer,
     targets_with_werror,
     targets_without_address_sanitizer,
+    targets_without_undefined_sanitizer,
     targets_without_werror,
 )
 from devflow4qt.suggest import Arguments, needed_paths
 from devflow4qt.testing import NoTestError, TestSteps
 from devflow4qt.testing_result import TestRun, about_lost_programs, told
+from devflow4qt.testing_variables import UBSAN_OPTIONS
 
 _CMAKE: Final = "cmake"
 _NINJA: Final = "ninja"
@@ -68,15 +70,19 @@ _ASAN: Final = OwnBuild(
     prefers_gcc=True,
 )
 
-# The variables of the caller that could hide an error.
-_HIDING: Final = (
-    *("CFLAGS", "CXXFLAGS", "LDFLAGS"),
-    *("ASAN_OPTIONS", "LSAN_OPTIONS", "UBSAN_OPTIONS", "GTEST_FILTER"),
+# The variables of the caller that could hide an error: those that a test reads, and
+# with them all that do not count.
+_READ_BY_TESTS: Final = (
+    *("ASAN_OPTIONS", "LSAN_OPTIONS", UBSAN_OPTIONS, "GTEST_FILTER"),
+    *("GTEST_REPEAT", "GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX"),
 )
+HIDING: Final = ("CFLAGS", "CXXFLAGS", "LDFLAGS", *_READ_BY_TESTS)
 # ccache could answer from its store for code that the compiler refuses.
 _NO_CCACHE: Final = {"CCACHE_DISABLE": "1"}
 
 _ADDRESS: Final = "-fsanitize=address"
+_UNDEFINED: Final = "-fsanitize=undefined"
+_BOTH: Final = "-fsanitize=address,undefined"
 # What a user calls a compiler that has another name in CMake.
 _COMPILERS: Final = {"GNU": "GCC"}
 
@@ -109,7 +115,7 @@ def ignore_hiding_variables(output: Output) -> None:
     Args:
         output: Where a notice names those that the caller has set.
     """
-    if names := ignore_of_caller(_HIDING, _NO_CCACHE):
+    if names := ignore_of_caller(HIDING, _NO_CCACHE):
         does, it = ("does", "it") if len(names) == 1 else ("do", "them")
         output.notice(
             f"{listed(names)} of the caller {does} not count here; a preset of the "
@@ -176,6 +182,8 @@ class Builds:
         if plan := self._plans[own.place]:
             yield from needed_paths(plan.chosen, plan.arguments)
             yield from (name.qt.cmake_folder for name in plan.choice.expected)
+        else:  # a dry run that has no CMake for a preset, but knows the options
+            yield from needed_paths(Build(self._project, own.place), self._given)
 
     def carry_out(self, own: OwnBuild, held: Held, steps: Steps) -> str:
         """Make a build as planned; a dry run only prints how.
@@ -486,8 +494,8 @@ def _check_programs(ready: Ready, model: Model, tests: Sequence[ctest.Test]) -> 
     """
     has_it = set(targets_with_address_sanitizer(model))
     compiled = has_it.union(targets_without_address_sanitizer(model))
-    programs = (
-        ctest.program_of(test, model.programs) for test in tests if not test.is_disabled
+    programs = ctest.programs_of(
+        [test for test in tests if not test.is_disabled], model.programs
     )
     started = [
         name
@@ -514,8 +522,8 @@ def _says_nothing(reason: str, preset: Preset | None) -> ToolError:
         f"let the preset {preset.name!r} set it, such as in {flags}"
         if preset
         else (
-            f"when the project or -D sets {flags}, the flags of the tool are lost, and "
-            "add_compile_options() adds others without that"
+            f"when the project or -D sets {flags}, the flags of the tool are lost; "
+            "add_compile_options() adds others and keeps them"
         )
     )
     return ToolError(f"{reason}, so no error in memory would be found; {helps}")
@@ -534,11 +542,13 @@ def _passed(run: TestRun, ready: Ready, output: Output) -> str:
     """
     said, place = told(run), shown(ready.chosen.place)
     if run.failed:
+        if run.again:
+            # The shell into which the line is pasted can have what this run had not.
+            changes = {**dict.fromkeys(_READ_BY_TESTS), **run.again.changes}
+            run = run._replace(again=replace(run.again, changes=changes))
         if line := run.again_line():
-            output.last(
-                "after a correction, this builds and runs the failed tests again:"
-            )
-            output.command(line)
+            does = "builds and runs the failed tests again"
+            _offer_after_correction(does, line, run.building.folder, output)
         helps = about_lost_programs(run) or "correct what is reported above"
         raise ToolError(f"{said} in {place}: {some(run.failed)}; {helps}")
     if run.has_passed:
@@ -551,8 +561,25 @@ def _passed(run: TestRun, ready: Ready, output: Output) -> str:
 
 def _tell_how_to_go_on(building: Command, output: Output) -> None:
     """Print the command that builds the rest after an error of the compiler."""
-    output.last("after a correction, this goes on building:")
-    output.command(building.text())
+    _offer_after_correction(
+        "goes on building", building.text(), building.folder, output
+    )
+
+
+def _offer_after_correction(
+    does: str, line: str, project: Path, output: Output
+) -> None:
+    """Print a command that goes on after a correction, in the folder of the project.
+
+    Args:
+        does: What the command does, behind "this".
+        line: The command.
+        project: The folder of the project, which is named when the user is elsewhere.
+        output: Where both go.
+    """
+    where = "" if Path.cwd().samefile(project) else f", in the folder {shown(project)}"
+    output.last(f"after a correction, this {does}{where}:")
+    output.command(line)
 
 
 def about_compilers(model: Model) -> str:
@@ -565,18 +592,29 @@ def about_compilers(model: Model) -> str:
 
 
 def about_warnings(model: Model) -> str:
-    """Return in which targets of a build warnings are no errors; empty for none."""
+    """Return in which targets of a build warnings are no errors; empty for none.
+
+    A build without a target in C or C++ has no warnings at all, and this says so.
+    """
     lack = "warnings are no errors"
     targets = targets_without_werror(model)
-    if targets and not targets_with_werror(model):
-        return lack
+    if not targets_with_werror(model):
+        return lack if targets else "no target in C or C++"
     return f"{lack} in {_first(targets)}" if targets else ""
 
 
 def about_sanitizers(model: Model) -> str:
-    """Return which targets lack the sanitizer for addresses; empty for none."""
-    targets = targets_without_address_sanitizer(model)
-    return f"no {_ADDRESS} in {_first(targets)}" if targets else ""
+    """Return which targets lack a sanitizer of `asan`; empty for none."""
+    address = targets_without_address_sanitizer(model)
+    undefined = targets_without_undefined_sanitizer(model)
+    lacking = {_ADDRESS: address, _UNDEFINED: undefined}
+    if address == undefined:
+        lacking = {_BOTH: address}
+    return "; ".join(
+        f"no {option} in {_first(targets)}"
+        for option, targets in lacking.items()
+        if targets
+    )
 
 
 def _first(names: Sequence[str]) -> str:

@@ -293,9 +293,22 @@ def test_the_commands_of_the_tests_after_the_build(
     assert before.command == ()
     assert after.command == (str(project / "build/dev/app"),)
     assert ready.model is not None
-    program = ctest.program_of(after, ready.model.programs)
+    (program,) = ctest.programs_of([after], ready.model.programs)
     assert program is not None
     assert program.name == "app"
+
+
+def test_no_name_is_looked_up_without_a_failed_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run that passes does not go through all tests for it."""
+
+    def looked(name: str) -> str:
+        pytest.fail(f"the name {name!r} is looked at")
+
+    monkeypatch.setattr(testing_result, "same_name", looked)
+    tests = [ctest.Test(1, "a", (), {})]
+    assert testing_result.complete_names((), tests) == []
 
 
 # Registers no test, but CTest has to be asked after the build to know it.

@@ -12,6 +12,7 @@ from typing import Final, cast
 
 import pytest
 
+from devflow4qt.check_builds import HIDING
 from devflow4qt.cli import main
 from devflow4qt.output import COMMAND, Output, _Kept
 from devflow4qt.programs import (
@@ -28,7 +29,7 @@ PROGRAMS: Final = ("cmake", "ninja", CLANG_FORMAT, GERSEMI, CLANG_TIDY)
 # Variables that change what CMake, Qt, a compiler, uv or git do; a test sets its own.
 # Git gives those of the repository to its hooks, and one of them runs the tests.
 _OF_THE_TEST: Final = re.compile(
-    r"CMAKE_.*|CTEST_.*|Qt.*|QT.*|CC|CXX|.*FLAGS|UBSAN_OPTIONS|XDG_\w+_HOME|GIT_.*"
+    r"CMAKE_.*|CTEST_.*|Qt.*|QT.*|CC|CXX|.*FLAGS|XDG_\w+_HOME|GIT_.*"
 )
 
 
@@ -71,8 +72,10 @@ def home(
     """
     folder = tmp_path / "home"
     folder.mkdir()
-    for name in [name for name in os.environ if _OF_THE_TEST.fullmatch(name)]:
-        monkeypatch.delenv(name)
+    for name in list(os.environ):
+        # Also what `check` ignores: a shell that has it would change expected lines.
+        if _OF_THE_TEST.fullmatch(name) or name in HIDING:
+            monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(folder))
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
     monkeypatch.setenv("PATH", f"{tool_in_path}{os.pathsep}{os.environ['PATH']}")

@@ -308,7 +308,7 @@ say that the others do not count.
 - **THEN** `build` uses the variable, builds for Release, warnings are errors, and `out/strict` is not made
 
 ### Requirement: Warnings that are no errors
-The line of the step `build` SHALL say when, by a preset, `-D` or the project, its warnings are no errors. When this is so only for some targets, it SHALL name the first one and the number of the others.
+The line of the step `build` SHALL say when, by a preset, `-D` or the project, its warnings are no errors, or that no target is compiled in C or C++. When warnings are no errors only in some targets, it SHALL name the first one and the number of the others.
 
 #### Scenario: Preset that is less strict
 - **WHEN** a preset `strict-gcc` of the project names a Debug build and `CMAKE_COMPILE_WARNING_AS_ERROR=OFF`, and `devflow4qt check build` runs
@@ -360,7 +360,7 @@ The findings SHALL go to standard output, each with the lines of clang-tidy abou
 - **THEN** a line with the number of files that are done comes before the minute is over
 
 ### Requirement: Last line
-The last line SHALL name the steps that have failed, could not run, did not run or were left out, the number of those that have passed, and when steps were named, that only these were checked. After a failure it SHALL have one command: that of this run when `build` has failed or could not run, otherwise one that runs the steps again that have failed or could not run, with the options of this run.
+The last line SHALL name the steps that have failed, could not run, did not run or were left out, the number of those that have passed, and when steps were named, that only these were checked. After a failure it SHALL have one command of the tool: that of this run when `build` has failed or could not run, otherwise one that runs the steps again that have failed or could not run, with the options of this run.
 
 #### Scenario: Last line of a success
 - **WHEN** `clang-tidy` is left out, and the other steps pass
