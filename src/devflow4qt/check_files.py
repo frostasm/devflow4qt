@@ -4,20 +4,34 @@ import os
 import stat
 from collections.abc import Mapping
 from pathlib import Path
+from typing import override
 
-from devflow4qt.output import LostOutputError, Output, ToolError
+from devflow4qt.output import Output, ToolError
 from devflow4qt.sources import files_of_the_project
 
 # Each file that git names with its size and the time of its last change in nanoseconds.
 type Files = Mapping[Path, tuple[int, int]]
 
 
-def look(project: Path, output: Output) -> Files | None:
+class _Nowhere(Output):
+    """An output for a question whose messages belong to those who need the answer."""
+
+    @override
+    def failure(self, line: str, text: str) -> None:
+        """Print nothing."""
+
+    @override
+    def last(self, text: str) -> None:
+        """Print nothing."""
+
+
+def look(project: Path) -> Files | None:
     """Return the files of a project as they are now.
+
+    What git says besides is not shown: a step that looks at files asks it too.
 
     Args:
         project: The folder of the project.
-        output: Where the messages of git go.
 
     Returns:
         The files that git tracks or would add, without those that are not on the disk;
@@ -25,12 +39,9 @@ def look(project: Path, output: Output) -> Files | None:
 
     Raises:
         Stopped: A signal has asked the tool to stop.
-        LostOutputError: The output cannot be written.
     """
     try:
-        paths = files_of_the_project(project, output)
-    except LostOutputError:
-        raise
+        paths = files_of_the_project(project, _Nowhere())
     except ToolError:
         return None
     files = {}

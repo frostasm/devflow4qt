@@ -102,6 +102,7 @@ The status 2 comes only from 1 to 5. What an answer of git leaves open there end
 
 ### 6. Results
 
+- The line of a step comes before the next step begins, and all lines stand together at the end. Behind the last step that begins there is nothing to wait for, so its line comes only there. The line of a step that is left out has only the reason; who names the step gets also what switches it on. The same notice, or the same message of a program, comes once in a run.
 - A step is passed, failed, not possible (something is missing), not run, or left out. The exit status is 1 when one has failed, otherwise 3 when one was not possible, otherwise 0, or 1 when none has passed.
 - `Arguments` of `check` has the steps as its names and no preset, so that every command that a message offers is one of `check`. The name of the build and the chosen tests go their own way.
 - The last line comes from `check_result.py`: as the answer of the command after a success, otherwise as a `ToolError` with the status of the run. Its command is that of the run when `build` has failed or was not possible, otherwise one with the steps that have failed or were not possible, and the options of the run.

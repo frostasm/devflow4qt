@@ -49,10 +49,12 @@ _STATUS_OF_PROGRAM: Final = """\
   after the start of the program, the status is that of the program
 """
 _ABOUT: Final = """\
-It installs CMake, Ninja, clang-format and gersemi when it needs them, with uv
-into ~/.local/share/devflow4qt, or below XDG_DATA_HOME, and prints the commands
-that install, build and test. It builds in the folder build/ of a project. It
-never removes a build folder: delete one that you do not need any more."""
+It installs CMake, Ninja, clang-format, gersemi and clang-tidy when it needs
+them, with uv into ~/.local/share/devflow4qt, or below XDG_DATA_HOME, and
+prints the commands that install, build and test. It builds in the folder
+build/ of a project. Only check empties build folders, its own below
+build/check. The tool never removes a build folder: delete one that you do not
+need any more."""
 _EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
   {COMMAND} build
@@ -63,9 +65,14 @@ examples, in the folder of a project or below it:
       build the project there and start its program
   {COMMAND} format
       format its C, C++ and CMake files
+  {COMMAND} check
+      run all checks that the project switches on, in new builds
   {COMMAND} build --help
       every option of build
 """
+
+# What decides about the number of jobs without `--jobs`.
+_JOBS: Final = "as CMake and CTest decide"
 
 # The short option of argparse for the help.
 _HELP: Final = "-h"
@@ -98,7 +105,8 @@ class Own(NamedTuple):
     starts_program: bool = False
     # Whether it takes any paths. An empty list behind `--` differs from none at all.
     has_paths: bool = False
-    has_jobs: bool = True  # whether it takes `--jobs`
+    # What decides without `--jobs`; None for a command that does not take it.
+    jobs: str | None = _JOBS
     # Whether standard output is its result, so that no line of the tool may get there.
     has_result: bool = False
 
@@ -126,6 +134,8 @@ OWN: Mapping[str, Own] = {
         checking.EXAMPLES,
         has_names=True,
         has_dashes=False,
+        jobs=f"{_JOBS}, and for clang-tidy the value of CMAKE_BUILD_PARALLEL_LEVEL or "
+        "the number of processors",
     ),
     "format": Own(
         formatting.SUMMARY,
@@ -133,7 +143,7 @@ OWN: Mapping[str, Own] = {
         formatting.DESCRIPTION,
         formatting.EXAMPLES,
         has_paths=True,
-        has_jobs=False,
+        jobs=None,
         has_result=True,
     ),
 }
@@ -257,13 +267,16 @@ def _job_count(text: str) -> int:
 
 
 def add_common(
-    parser: argparse.ArgumentParser, *, has_jobs: bool = True, has_result: bool = False
+    parser: argparse.ArgumentParser,
+    *,
+    jobs: str | None = _JOBS,
+    has_result: bool = False,
 ) -> None:
     """Add the options that the commands share.
 
     Args:
         parser: That of a command.
-        has_jobs: As in `Own`.
+        jobs: As in `Own`.
         has_result: As in `Own`.
     """
     parser.add_argument(
@@ -272,14 +285,14 @@ def add_common(
         type=folder_argument,
         help="folder of the project (default: searched from the current folder up)",
     )
-    if has_jobs:
+    if jobs:
         parser.add_argument(
             "-j",
             "--jobs",
             metavar="N",
             type=_job_count,
             help="run at most N jobs at the same time, N of 1 or more "
-            "(default: as CMake and CTest decide)",
+            f"(default: {jobs})",
         )
     printed = "commands of a real run"
     if has_result:
@@ -337,7 +350,7 @@ def build_parser() -> Parser:
             chosen.starts_program = own.starts_program
             chosen.has_paths = own.has_paths
             chosen.has_result = own.has_result
-            add_common(chosen, has_jobs=own.has_jobs, has_result=own.has_result)
+            add_common(chosen, jobs=own.jobs, has_result=own.has_result)
         else:
             add_common(chosen)
         chosen.set_defaults(parser=chosen)

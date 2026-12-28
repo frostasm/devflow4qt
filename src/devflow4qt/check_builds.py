@@ -442,7 +442,8 @@ class AsanPart:
         try:
             return self._builds.carry_out(_ASAN, held, self._steps)
         except NoTestError as error:
-            raise LeftOutError(str(error)) from error
+            # When this project has none at all, the line of the step `test` says more.
+            raise LeftOutError(error.reason, str(error)) from error
 
 
 class _AsanSteps(TestSteps):

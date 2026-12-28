@@ -3,7 +3,7 @@
 import argparse
 import os
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping
 from contextlib import ExitStack
 from itertools import chain
 from pathlib import Path
@@ -65,7 +65,7 @@ Standard output has only the paths of the changed files, and standard error
 has the rest. The exit status is 0 also when files have changed, and 1 when a
 file could not be formatted; the others still are. format does not check the
 code, and --dry-run is no check: it ends with 0 also when files would change
-or cannot be formatted."""
+or cannot be formatted. The check that fails then is "devflow4qt check format"."""
 EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
   {COMMAND} format
@@ -123,7 +123,8 @@ def format_sources(arguments: argparse.Namespace, project: Path, output: Output)
     """
     if arguments.paths is not None and not arguments.paths:
         return "no file is named, so there is nothing to format"
-    with Formatting(project, arguments.paths, output) as formatting:
+    selection = select(project, arguments.paths, output)
+    with Formatting(project, selection, output) as formatting:
         formatting.find_programs()
         formatting.check()
         formatted = formatting.format()
@@ -156,7 +157,7 @@ class Formatted(NamedTuple):
 
 
 class Formatting:
-    """The files of a run, their formatters, and what formatting them would change.
+    """The formatters of the files of a run, and what formatting them would change.
 
     A run calls `find_programs()`, `check()` and `format()` in this order, and can do other
     things in between. As a context it removes the temporary folder of the formatters at
@@ -167,26 +168,18 @@ class Formatting:
             run; empty when nothing is open. Known after `find_programs()`.
     """
 
-    def __init__(
-        self, project: Path, paths: Sequence[str] | None, output: Output
-    ) -> None:
-        """Choose the files, and read all settings that can count for them.
+    def __init__(self, project: Path, selection: Selection, output: Output) -> None:
+        """Read all settings that can count for the files.
 
         Args:
             project: The folder of the project.
-            paths: The files and folders that the user has named; None for the whole
-                project. An empty list never comes here.
+            selection: The files, just chosen: a change of their settings from now on ends
+                the run.
             output: Where the commands and the notices go.
-
-        Raises:
-            Stopped: A signal has asked the tool to stop.
-            NoRepositoryError: The files of a folder count, and it is in no repository.
-            NoSettingsError: No file of the whole project counts or has settings.
-            ToolError: A path is wrong, or git gives no list.
         """
         self._project = project
         self._output = output
-        self._selection = select(project, paths, output)
+        self._selection = selection
         self._settings = settings_around(self._selection.groups)
         self._groups = _by_formatter(self._selection.groups)
         self._temporary = ExitStack()

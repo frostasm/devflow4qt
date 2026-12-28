@@ -31,12 +31,12 @@ In every task the tests come first and fail before their code is there. Each sce
 - [x] 3.5 `analyzing.py`, the step `clang-tidy`: which sources and commands. Scenarios: Settings above the repository, Nothing to look at, Step that needs a build, Without the network, Source that is not built, Options of GCC, Precompiled header, Unity build, Source that clang does not understand, Broken clang-tidy settings, Settings of another step, Misspelled check; and Jobs of an analyzer in `cli`
 - [x] 3.6 Its findings. Scenarios: Finding in a header, Generated code, Headers that the project names, Folder of others, Findings that are no errors, Nothing named as an error, Long analysis, One finding, Finding that is still there
 - [x] 3.7 Folders and runs. Scenarios: What an earlier build has left, Results of an earlier run, Link in the place of the folder, Files of somebody else, Other projects in the build, Project with two paths, Build of somebody else at this place, Folder that two projects share, After an abrupt end, Git that has gone, Two at the same time, Programs that are still running, Stopped check, Work that goes on
-- [ ] 3.8 All steps together. Scenarios: All steps, Project without settings, Two failures, Last line of a success, After a failed build
-- [ ] 3.9 The dry run and the help. Scenarios: Preview, Preview with files of somebody else, Warnings of a library
+- [x] 3.8 All steps together. Scenarios: All steps, Project without settings, Two failures, Last line of a success, After a failed build
+- [x] 3.9 The dry run and the help. Scenarios: Preview, Preview with files of somebody else, Warnings of a library
 
 ## 4. Documents and wider tests
 
-- [ ] 4.1 `docs/project-interface.md`, `README.md`, `CHANGELOG.md`, the overview of the tool, which says that it removes no build folder, the help of `format` and of `--jobs`
+- [x] 4.1 `docs/project-interface.md`, `README.md`, `CHANGELOG.md`, the overview of the tool, which says that it removes no build folder, the help of `format` and of `--jobs`
 - [ ] 4.2 `tests/check_rules.py`, and a table of PICT with all options, the steps and the states of a project that keeps these rules
 - [ ] 4.3 The CI checks a sample project
 - [ ] 4.4 Every scenario has its test, the coverage of lines and branches is above 95 %

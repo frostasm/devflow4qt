@@ -25,13 +25,17 @@ from devflow4qt.programs import Program
 from devflow4qt.record import RECORD
 from devflow4qt.suggest import Arguments
 from tests.samples_check import (
+    CHECKS,
     FORMATTED,
+    MAIN,
+    PLAIN,
+    TIDY_SETTINGS,
+    WHOLE,
     command_below,
     line_of,
-    put_tidy,
     run_in,
 )
-from tests.samples_format import CPP, NOTHING_CHANGED, ONLY_CLANG, Tool
+from tests.samples_format import CPP, CPP_DONE, NOTHING_CHANGED, ONLY_CLANG, Tool
 from tests.support import (
     ISOLATED,
     PREFIXES,
@@ -68,15 +72,8 @@ enable_testing()
 add_executable(app main.cpp)
 add_test(NAME runs COMMAND app)
 """
-MAIN: Final = "int main() { return 0; }\n"
 WARNED_MAIN: Final = "int main() { int warned; return 0; }\n"
 WITH_QT: Final = f"{ISOLATED}find_package(Qt6 REQUIRED COMPONENTS Core)\n"
-
-
-@pytest.fixture
-def tidy(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """What the step clang-tidy is asked, which is a stand-in that passes."""
-    return put_tidy(monkeypatch)
 
 
 @pytest.fixture
@@ -122,17 +119,18 @@ def test_the_build_of_the_daily_work(tool: Tool, app: Path) -> None:
 
 
 @pytest.mark.scenario("check", "Warning")
-def test_a_warning(tool: Tool, app: Path, tidy: list[str]) -> None:
-    write(app, "main.cpp", WARNED_MAIN)
-    result = tool("check", cwd=app)
+def test_a_warning(tool: Tool, tmp_path: Path) -> None:
+    files = {**PLAIN, TIDY_SETTINGS: CHECKS, "main.cpp": WARNED_MAIN}
+    project = git_project(tmp_path / "demo", files)
+    result = tool("check", cwd=project)
     assert result.status == 1
     assert "-Werror=unused-variable" in result.out + result.err
     assert result.last.startswith(
         "devflow4qt: build failed; test, asan and clang-tidy did not run; no step "
         "passed; format was left out; build: "
     )
-    assert "run clang-tidy" not in tidy
-    assert contents(app / ASAN) == {}
+    assert "clang-tidy begins" not in result.err
+    assert contents(project / ASAN) == {}
 
 
 def test_the_commands_of_the_build(
@@ -249,13 +247,11 @@ def test_a_computer_with_only_clang(tool: Tool, tmp_path: Path) -> None:
 
 
 @pytest.mark.scenario("check", "Computer without a compiler")
-def test_a_computer_without_a_compiler(
-    tool: Tool, tidy: list[str], tmp_path: Path
-) -> None:
+def test_a_computer_without_a_compiler(tool: Tool, tmp_path: Path) -> None:
     lists = (
         f"cmake_minimum_required(VERSION 3.21)\n{ISOLATED}project(demo LANGUAGES CXX)\n"
     )
-    files = {**FORMATTED, "CMakeLists.txt": lists + APP, "main.cpp": MAIN}
+    files = {**WHOLE, "CMakeLists.txt": lists + APP, "src/a.cpp": CPP_DONE}
     del files[".gersemirc"]
     project = git_project(tmp_path / "demo", files)
     env = {"PATH": path_with(tmp_path / "bin", "git")}
@@ -268,17 +264,12 @@ def test_a_computer_without_a_compiler(
         f"build: CMake has found no C++ compiler for {STRICT}; install one, on Ubuntu "
         "with: sudo apt install g++; to check again: "
     ) in result.last
-    assert "run clang-tidy" not in tidy
     write(project, "src/a.cpp", CPP)
     assert tool("check", cwd=project, env=env).status == 1
 
 
 def test_a_program_that_cannot_be_installed(
-    tool: Tool,
-    app: Path,
-    tidy: list[str],
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    tool: Tool, app: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The step build says it, and no other one tries it again."""
     monkeypatch.delenv("UV", raising=False)
@@ -286,7 +277,7 @@ def test_a_program_that_cannot_be_installed(
     result = tool("check", cwd=app, env=env)
     assert result.status == 3
     assert line_of(result, "build").startswith("build could not run: uv ")
-    for step in ("test", "asan", "clang-tidy"):
+    for step in ("test", "asan"):
         assert line_of(result, step) == f"{step} did not run: build could not run"
     assert "build begins" not in result.err
     assert not (app / "build").exists()
@@ -478,7 +469,7 @@ def test_no_command_goes_on_after_an_error_of_configuring(
     result = tool("check", "build", cwd=plain)
     assert line_of(result, "build") == (
         f"build failed: configuring {STRICT} with CMake failed; correct what is "
-        "reported above and run the command again"
+        "reported above"
     )
     assert GO_ON not in result.err
 
@@ -545,7 +536,8 @@ def test_two_steps(tool: Tool, tmp_path: Path) -> None:
     build_line = f"devflow4qt: build passed after N s: {STRICT} (Release) without Qt 6"
     begins = lines.index("devflow4qt: build begins")
     assert lines.index(format_line) < begins
-    assert lines[-5:] == [build_line, format_line, build_line, *lines[-2:]]
+    assert lines[-4:] == [format_line, build_line, *lines[-2:]]
+    assert lines.count(build_line) == 1  # nothing stands between it and the end
     assert lines[-2].startswith("devflow4qt: format failed; 1 step passed; ")
 
 

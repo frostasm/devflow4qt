@@ -4,10 +4,10 @@ import argparse
 import os
 from collections.abc import Callable, Collection, Iterable, Sequence
 from contextlib import AbstractContextManager, ExitStack
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
-from typing import Final, cast
+from typing import Final, cast, override
 
 from devflow4qt import check_builds, check_folders
 from devflow4qt.analyzing import ClangTidyPart
@@ -49,38 +49,66 @@ SUMMARY: Final = "run the checks of the project, and say what has passed"
 
 # The help of the command, beside its options.
 DESCRIPTION: Final = """\
-Run the checks of a Qt 6 project, one step after the other, and say what has
-passed:
+Run the checks of a Qt 6 project in builds of their own, and say what has
+passed. These are the steps, in the order in which they run:
 
-  format      All files are formatted as "format" would leave them. It runs
-              when a file has a .clang-format or a .gersemirc.
-  build       The project compiles as a Release build, with the warnings of
-              the compiler as errors. It always runs.
-  test        The tests pass in this build. It runs when there are tests: the
-              CMakeLists.txt of the project calls enable_testing() or
-              include(CTest).
-  asan        The tests pass in a Debug build that finds errors in memory,
-              leaks and undefined behavior. It runs when there are tests.
-  clang-tidy  clang-tidy finds nothing in the C and C++ sources of the build.
-              It runs when a source has a .clang-tidy.
+  format      "devflow4qt format" would change no file. A .clang-format or a
+              .gersemirc switches this step on.
+  build       The project compiles for Release, with the warnings of the
+              compiler as errors. The project says which warnings there are.
+              This step always runs.
+  test        The tests pass in this build. A test switches this step on, with
+              enable_testing() or include(CTest) in the CMakeLists.txt of the
+              project.
+  asan        The tests pass in a second build, for Debug, which finds errors
+              in memory, leaks and undefined behavior. A test switches this
+              step on.
+  clang-tidy  clang-tidy finds nothing in the C and C++ sources that build has
+              compiled, and in the headers of the project. A .clang-tidy
+              switches this step on; its WarningsAsErrors can name the checks
+              whose findings count.
 
-For format and clang-tidy the project has to be in a git repository: only git
-tells which files are those of the project.
+A file with settings counts for its folder and those below it. format and
+clang-tidy look only at files that git tracks or would add, so they need a git
+repository.
 
-A step that the project does not switch on, or that finds nothing to look at,
-is left out, and the last line names it. This does not change the exit status.
-With a STEP only the named steps run, and before test and clang-tidy also
-build. When a named step would be left out, nothing runs, and the exit status
-is 2.
+A step that nothing switches on is left out: the last line names it, and the
+exit status stays 0. With a STEP only the named steps run, and before test and
+clang-tidy also build; a named step that would be left out is an error. So let
+a CI name all steps that it expects, or nobody notices when one is lost.
 
 A step that fails does not keep the others from running. Only after a build
-that has not passed, test, asan and clang-tidy do not run. Wrong settings of a
-step end the run before the first one, with 2.
+that has failed, test, asan and clang-tidy do not run. The exit status is 0
+only when a step has passed, and none has failed or could not run.
 
-It changes no file of the project. When a step begins and when it ends, there
-is a line about it on standard error, and all these lines stand together again
-at the end. The exit status is 0 only when a step has passed, and none has
-failed or could not run."""
+Each run builds the project twice from nothing, also after one that failed or
+was stopped, and that takes time. For a single change there are shorter ways,
+which build only what has changed: the commands "build", "test" and "format",
+and those that a failed check prints. They go on with the build, run only the
+failed tests, or look at one source again.
+
+The builds stay in build/check/strict-gcc and build/check/asan. The next run
+removes everything in them, also your changes in the sources of a library that
+CMake has fetched there. The tool changes nothing else in the project.
+
+The builds use GCC, unless CC and CXX name another compiler. A preset of the
+project with the name strict-gcc or asan counts for this build, but not its
+folder.
+
+The warnings of a library of others are errors too when the project builds it.
+To leave out one in third_party/json, write this into the CMakeLists.txt that
+adds it. SYSTEM, from CMake 3.25 on, is for its headers in your sources. The
+option -Wno-error is not enough.
+
+  set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)
+  add_subdirectory(third_party/json SYSTEM)
+  unset(CMAKE_COMPILE_WARNING_AS_ERROR)
+
+format and clang-tidy leave out a folder with these files:
+
+  third_party/.clang-format  with DisableFormat: true
+  third_party/.gersemirc     with disable_formatting: true
+  third_party/.clang-tidy    with Checks: '-*'"""
 EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
   {COMMAND} check
@@ -88,6 +116,8 @@ examples, in the folder of a project or below it:
   {COMMAND} check format
       only see whether all files are formatted; this needs no compiler and no
       Qt
+  {COMMAND} check format build test asan clang-tidy
+      in a CI: run all steps, and fail when the project has lost one of them
   {COMMAND} check --dry-run
       name the steps, print their commands, and change nothing
 """
@@ -137,6 +167,7 @@ def check(arguments: argparse.Namespace, project: Path, output: Output) -> str:
             step has failed or could not run.
     """
     given = Arguments.of(arguments)
+    output = _Once(verbose=output.verbose, dry_run=output.dry_run)
     named = _named_steps(given.names)
     steps = _steps_of_run(named)
     with ExitStack() as ending:
@@ -150,7 +181,7 @@ def check(arguments: argparse.Namespace, project: Path, output: Output) -> str:
             ignore_hiding_variables(output)
             held = ending.enter_context(_hold(project, output))
         # A dry run has no result that a change of the files could make wrong.
-        before = None if output.dry_run else look(project, output)
+        before = None if output.dry_run else look(project)
         run = _Run(parts, named, output)
         run.prepare()
         if held is not None:
@@ -159,9 +190,40 @@ def check(arguments: argparse.Namespace, project: Path, output: Output) -> str:
     if output.dry_run:
         return _last_of_dry_run(run.outcomes)
     what_changed = _tell_changed(before, project, output)
-    if len(run.outcomes) > 1:
-        run.tell_all()
+    run.tell_all()
     return finish(run.outcomes, given, named=named, changed=what_changed)
+
+
+@dataclass(frozen=True)
+class _Once(Output):
+    """The output of a run, which tells nothing twice.
+
+    Several steps ask the same program, such as git, and get the same answer.
+    """
+
+    _told: set[str] = field(default_factory=set, init=False)
+
+    @override
+    def failure(self, line: str, text: str) -> None:
+        """Show a question to a program that has failed, unless its message is known.
+
+        The command line of the first question shows the same message. Without a message
+        the line is all that there is to tell.
+        """
+        if self._is_new(text or line):
+            super().failure(line, text)
+
+    @override
+    def notice(self, text: str) -> None:
+        """Tell something that the user should know, unless it was told before."""
+        if self._is_new(text):
+            super().notice(text)
+
+    def _is_new(self, text: str) -> bool:
+        if text in self._told:
+            return False
+        self._told.add(text)
+        return True
 
 
 def _named_steps(names: Iterable[str]) -> set[Step]:
@@ -231,6 +293,7 @@ class _Run:
         self._named = named
         self._output = output
         self._known: dict[Step, Outcome] = {}  # what is known before the first step
+        self._count_told = 0  # of the outcomes whose lines stand somewhere above
         self.outcomes: list[Outcome] = []
 
     def prepare(self) -> None:
@@ -254,7 +317,7 @@ class _Run:
         except LeftOutError as left:
             if step in self._named:
                 raise ToolError(
-                    f"the step {step.value} cannot run: {left.reason}", Status.WRONG
+                    f"the step {step.value} cannot run: {left}", Status.WRONG
                 ) from left
             self._known[step] = Outcome(step, State.LEFT_OUT, left.reason)
         except LostOutputError:
@@ -286,6 +349,10 @@ class _Run:
     def carry_out(self, held: Held | None) -> None:
         """Run the steps that can run, and say about each what has become of it.
 
+        The line about a step comes before the next one begins. Behind the last one that
+        begins there is nothing more to wait for, so `tell_all()` tells its line and those
+        of the steps that cannot run after it.
+
         Args:
             held: The folders; None when no step of the run has one.
 
@@ -302,12 +369,19 @@ class _Run:
                 where = f" in the step {part.step.value}{stopped.text}"
                 raise Stopped(stopped.signal, where) from stopped
             self.outcomes.append(outcome)
-            self._output.last(self._line(outcome))
+            if self._output.dry_run:
+                self._tell_new()  # each line once, below the commands of its step
 
     def tell_all(self) -> None:
         """Print the lines of all steps that have ended, one below the other."""
-        for outcome in self.outcomes:
+        self._count_told = 0
+        self._tell_new()
+
+    def _tell_new(self) -> None:
+        """Print the lines of the steps that have ended since the last time."""
+        for outcome in self.outcomes[self._count_told :]:
             self._output.last(self._line(outcome))
+        self._count_told = len(self.outcomes)
 
     def _line(self, outcome: Outcome) -> str:
         if not self._output.dry_run:
@@ -326,6 +400,7 @@ class _Run:
             return known
         if self._output.dry_run:
             return self._try(part, held)
+        self._tell_new()
         self._output.last(f"{part.step.value} begins")
         start = monotonic()
         outcome = self._try(part, held)
@@ -349,8 +424,10 @@ class _Run:
             # In a run without folders no step uses them.
             outcome = Outcome(part.step, State.PASSED, part.run(cast("Held", held)))
         except LeftOutError as left:
-            state = State.FAILED if part.step in self._named else State.LEFT_OUT
-            outcome = Outcome(part.step, state, left.reason)
+            if part.step in self._named:
+                outcome = Outcome(part.step, State.FAILED, str(left))
+            else:
+                outcome = Outcome(part.step, State.LEFT_OUT, left.reason)
         except LostOutputError:
             raise
         except ToolError as error:
@@ -387,7 +464,7 @@ def _tell_changed(before: Files | None, project: Path, output: Output) -> str:
     """
     if before is None:
         return ""
-    paths = changed(before, look(project, output))
+    paths = changed(before, look(project))
     if paths is None:
         output.notice(
             "nobody knows whether files have changed during the run, because git does "
@@ -423,12 +500,10 @@ class _Format:
 
     def choose(self) -> None:
         """Choose the files of the project, as `format` does."""
-        chosen = choose_files(
-            lambda: Formatting(self._project, None, self._output),
-            Kind.FORMAT,
-            self._project,
+        selection = choose_files(self._project, Kind.FORMAT, self._output)
+        self._formatting = self._ending.enter_context(
+            Formatting(self._project, selection, self._output)
         )
-        self._formatting = self._ending.enter_context(chosen)
 
     def prepare(self) -> None:
         """Find the formatters, and let them look at the settings."""

@@ -649,7 +649,7 @@ def test_a_build_goes_on_after_an_error(check: Checking) -> None:
     assert end(result) == (
         1,
         f"devflow4qt: building {STRICT.place} with CMake failed; correct what is "
-        "reported above and run the command again",
+        "reported above",
     )
     for name in ("one", "two"):
         assert f"error of {name}\n" in result.out

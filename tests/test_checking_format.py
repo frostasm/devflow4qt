@@ -1,7 +1,9 @@
 """The step `format` of `check`, with the real formatters."""
 
 import os
+import re
 import shutil
+import subprocess
 import tarfile
 from collections.abc import Mapping
 from itertools import count
@@ -12,7 +14,7 @@ import pytest
 
 from devflow4qt import checking
 from devflow4qt.programs import CLANG_FORMAT, GERSEMI, Program
-from tests.samples_check import FORMATTED, put_stand_ins, told
+from tests.samples_check import FORMATTED, PLAIN, line_of, told
 from tests.samples_format import (
     CMAKE,
     CPP,
@@ -29,6 +31,7 @@ from tests.samples_format import (
     write,
 )
 from tests.support import (
+    Result,
     end,
     git,
     git_project,
@@ -147,46 +150,37 @@ def test_a_named_step_without_settings(tool: Tool, tmp_path: Path) -> None:
 
 
 @pytest.mark.scenario("check", "Archive without a repository")
-def test_an_archive_without_a_repository(
-    monkeypatch: pytest.MonkeyPatch, tool: Tool, tmp_path: Path
-) -> None:
-    origin = git_project(tmp_path / "origin", {**FORMATTED, "src/a.cpp": CPP})
+def test_an_archive_without_a_repository(tool: Tool, tmp_path: Path) -> None:
+    origin = git_project(tmp_path / "origin", {**PLAIN, **ONLY_CLANG, "a.cpp": CPP})
     archive = tmp_path / "demo.tar"
     git(origin, "archive", f"--output={archive}", "HEAD")
     project = tmp_path / "demo"
     with tarfile.open(archive) as packed:
         packed.extractall(project, filter="data")
     assert not any((folder / ".git").exists() for folder in (project, *project.parents))
-    notes: list[str] = []
-    put_stand_ins(monkeypatch, notes)
     result = tool("check", cwd=project)
-    line = (
+    assert line_of(result, "format") == (
         f"format was left out: {project} is in no git repository, and only git tells "
-        "which files are those of the project; git init makes it one"
+        "which files are those of the project"
     )
-    assert result.err.splitlines().count(f"devflow4qt: {line}") == 2
-    assert end(result) == (0, "devflow4qt: 4 steps passed; format was left out")
-    assert notes[-4:] == ["run build", "run test", "run asan", "run clang-tidy"]
+    last = "devflow4qt: 3 steps passed; format and clang-tidy were left out"
+    assert end(result) == (0, last)
 
 
 @pytest.mark.scenario("check", "Computer without git")
-def test_a_computer_without_git(
-    monkeypatch: pytest.MonkeyPatch, tool: Tool, tool_in_path: Path, tmp_path: Path
-) -> None:
-    project = git_project(tmp_path / "demo", FORMATTED)
-    path = path_with(tmp_path / "bin", "uv")
+def test_a_computer_without_git(tool: Tool, tool_in_path: Path, tmp_path: Path) -> None:
+    project = git_project(tmp_path / "demo", {**PLAIN, **ONLY_CLANG})
+    compiler = ("gcc", "g++", "as", "ld", "ar", "ranlib")
+    path = path_with(tmp_path / "bin", "uv", *compiler)
     assert shutil.which("git", path=path) is None
-    notes: list[str] = []
-    put_stand_ins(monkeypatch, notes)
     # The offered command names the tool only when it is there.
     result = tool("check", cwd=project, env={"PATH": f"{path}:{tool_in_path}"})
     assert end(result) == (
         3,
-        "devflow4qt: format could not run; 4 steps passed; format: git is not there, "
-        "and only git tells which files are those of the project; install git"
-        f"{AGAIN}",
+        "devflow4qt: format could not run; 3 steps passed; clang-tidy was left out; "
+        "format: git is not there, and only git tells which files are those of the "
+        f"project; install git{AGAIN}",
     )
-    assert notes[-4:] == ["run build", "run test", "run asan", "run clang-tidy"]
 
 
 # --- The files
@@ -271,15 +265,15 @@ def test_a_command_that_does_not_fit_into_a_line(tool: Tool, tmp_path: Path) -> 
 
 def test_a_project_without_settings(tool: Tool, tmp_path: Path) -> None:
     project = git_project(tmp_path / "demo", {"src/a.cpp": CPP})
-    reason = (
-        f"no file in {project} has settings for its formatter; put a .clang-format for "
-        "C and C++, such as one with the line BasedOnStyle: LLVM, or a .gersemirc, "
-        "which can be empty, for CMake into this folder"
-    )
     result = tool("check", cwd=project)
-    assert f"devflow4qt: format was left out: {reason}" in result.err.splitlines()
+    assert line_of(result, "format") == (
+        "format was left out: no C or C++ file has a .clang-format, and no CMake file a "
+        ".gersemirc, in its folder or above it in the repository"
+    )
+    helps = tool("format", cwd=project).last.removeprefix("devflow4qt: ")
+    assert "put a .clang-format for C and C++, " in helps
     named = tool("check", "format", cwd=project)
-    assert named == (2, "", told(f"the step format cannot run: {reason}"))
+    assert named == (2, "", told(f"the step format cannot run: {helps}"))
 
 
 def test_wrong_settings(
@@ -338,33 +332,87 @@ def test_without_git_and_without_settings(tool: Tool, tmp_path: Path) -> None:
     project = git_project(tmp_path / "demo", {"src/a.cpp": CPP})
     path = path_with(tmp_path / "bin", "uv")
     result = tool("check", cwd=project, env={"PATH": path})
-    lines = result.err.splitlines()
-    assert (
-        f"devflow4qt: format was left out: {project} has no .clang-format and no "
-        ".gersemirc; put one into this folder, and install git"
-    ) in lines
-    assert (
-        f"devflow4qt: clang-tidy was left out: {project} has no .clang-tidy; put one "
-        "into this folder, and install git"
-    ) in lines
+    reasons = {
+        "format": f"{project} has no .clang-format and no .gersemirc",
+        "clang-tidy": f"{project} has no .clang-tidy",
+    }
+    for step, reason in reasons.items():
+        assert line_of(result, step) == f"{step} was left out: {reason}"
+        assert tool("check", step, cwd=project, env={"PATH": path}).last == (
+            f"devflow4qt: the step {step} cannot run: {reason}; put one into this "
+            "folder, and install git"
+        )
 
 
-def test_git_refuses_the_repository(tool: Tool, tmp_path: Path) -> None:
-    project = git_project(tmp_path / "demo", FORMATTED)
-    result = tool(
-        "check", "format", cwd=project, env={"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+REFUSES: Final = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+
+
+def refusal_of_git(project: Path) -> str:
+    """Return what git says about a repository of somebody else."""
+    text = subprocess.run(
+        ["git", "ls-files"],
+        cwd=project,
+        env={**os.environ, **REFUSES},
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stderr
+    assert "detected dubious ownership" in text
+    return text
+
+
+def below_the_question(result: Result) -> str:
+    """Return the standard error of a run that begins with a question to git."""
+    question, _, rest = result.err.partition("\n")
+    assert re.fullmatch(r"env .* \S*git .*ls-files .*", question)
+    return rest
+
+
+def test_git_refuses_the_repository(
+    tool: Tool, programs: Mapping[str, Program], tmp_path: Path
+) -> None:
+    """Its message comes once, and nobody is told to name files."""
+    project = git_project(
+        tmp_path / "demo", {**FORMATTED, ".clang-tidy": "Checks: '*'"}
     )
-    assert result.status == 1
-    message = "fatal: detected dubious ownership in repository at"
-    lines = result.err.splitlines()
-    begin = next(n for n, line in enumerate(lines) if line.startswith(message))
-    (failure,) = [
-        number
-        for number, line in enumerate(lines)
-        if line.startswith("devflow4qt: format failed: ")
-    ]
-    assert begin < failure
-    assert f"git cannot read the repository of {project}" in result.last
+    message = refusal_of_git(project)
+    text = f"git cannot read the repository of {project}; see its message above"
+    result = tool("check", "format", cwd=project, env=REFUSES)
+    assert (result.status, result.out) == (1, "")
+    assert below_the_question(result) == (
+        f"{message}{told(f'format failed: {text}')}{failed(text)[1]}\n"
+    )
+    result = tool("check", "format", "clang-tidy", cwd=project, env=REFUSES)
+    build, *_ = [line for line in result.err.splitlines() if " build passed " in line]
+    lines = (f"format failed: {text}", build.removeprefix("devflow4qt: "))
+    begin, _, rest = below_the_question(result).partition("env ")
+    assert begin == f"{message}{told(lines[0], 'build begins')}"
+    assert rest.endswith(
+        told(
+            *lines,
+            f"clang-tidy failed: {text}",
+            "format and clang-tidy failed; 1 step passed; only format, build and "
+            "clang-tidy were checked; to check again: devflow4qt check format clang-tidy",
+        )
+    )
+    # Now there is a folder to empty, about which git has to answer too.
+    result = tool("check", cwd=project, env=REFUSES)
+    folder = project / "build/check/strict-gcc"
+    last = (
+        f"git does not say whether it knows a file in {folder}; see its message above, "
+        "or move that folder away"
+    )
+    assert (result.status, below_the_question(result)) == (1, f"{message}{told(last)}")
+
+
+def test_a_build_needs_no_answer_of_git(tool: Tool, tmp_path: Path) -> None:
+    """So nobody hears that git refuses, as long as there is no folder to empty."""
+    project = git_project(tmp_path / "demo", FORMATTED)
+    result = tool("check", "build", cwd=project, env=REFUSES)
+    assert (result.status, result.err.partition("\n")[0]) == (
+        0,
+        "devflow4qt: build begins",
+    )
 
 
 # --- The rest

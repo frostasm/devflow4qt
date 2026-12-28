@@ -36,10 +36,15 @@ class Kind(Enum):
 
 
 class NoSettingsError(ToolError):
-    """No file has settings for its program, or there is no file."""
+    """No file has settings for its program, or there is no file.
 
-    def __init__(self, message: str) -> None:
+    Attributes:
+        reason: Which of both it is, in a few words, without how to write settings.
+    """
+
+    def __init__(self, message: str, reason: str) -> None:
         super().__init__(message, Status.WRONG)
+        self.reason = reason
 
 
 class NoRepositoryError(ToolError):
@@ -139,7 +144,6 @@ _GENERATED: Final = (
     ".gitignore, or add the files to git"
 )
 
-_NAME_FILES: Final = "name only files that are there"  # which needs no git
 # In a warning of git about a file that says what to ignore: git then names all that this
 # file would leave out.
 _NOT_READ: Final = "unable to access '"
@@ -153,33 +157,53 @@ class _Words(NamedTuple):
 
     Attributes:
         empty: Why a folder without a file is left out.
-        no_settings: That no file has settings, with `{project}` for the folder.
+        lacking: That no file has settings, in a few words.
+        no_settings: The same with what helps, and with `{project}` for the folder.
+    """
+
+    empty: str
+    lacking: str
+    no_settings: str
+
+
+class _Advice(NamedTuple):
+    """What helps when git does not name the files. Not every run can take their names.
+
+    Attributes:
         no_repository: What helps outside of a repository.
         no_git: What helps besides installing git.
         instead: What helps besides when git cannot give its answer.
     """
 
-    empty: str
-    no_settings: str
     no_repository: str = ""
     no_git: str = ""
     instead: str = ""
 
 
+_NO_ADVICE: Final = _Advice()
+_NAME_FILES: Final = _Advice(
+    no_repository="; name the files to format",
+    no_git=", or name the files to format",
+    instead=", or name only files that are there",  # which needs no git
+)
+
+_ABOVE: Final = "in its folder or above it in the repository"
 _WORDS: Final = {
     Kind.FORMAT: _Words(
         empty=_EMPTY,
+        lacking=(
+            "no C or C++ file has a .clang-format, and no CMake file a .gersemirc, "
+            f"{_ABOVE}"
+        ),
         no_settings=(
             "no file in {project} has settings for its formatter; put a .clang-format "
             "for C and C++, such as one with the line BasedOnStyle: LLVM, or a "
             ".gersemirc, which can be empty, for CMake into this folder"
         ),
-        no_repository="; name the files to format",
-        no_git=", or name the files to format",
-        instead=f", or {_NAME_FILES}",
     ),
     Kind.CLANG_TIDY: _Words(
         empty="it has no C or C++ source, or git ignores it; see .gitignore",
+        lacking=f"no C or C++ source has a .clang-tidy {_ABOVE}",
         no_settings=(
             "no C or C++ source in {project} has settings for clang-tidy; put a "
             ".clang-tidy, such as one with the line Checks: 'bugprone-*', into this "
@@ -204,11 +228,13 @@ def select(project: Path, names: Sequence[str] | None, output: Output) -> Select
         NoSettingsError: No file of the whole project counts or has settings.
         ToolError: A path is wrong, or git gives no list.
     """
-    return _select(project, names, Kind.FORMAT, output)
+    return _select(project, names, Kind.FORMAT, _NAME_FILES, output)
 
 
 def select_for(project: Path, kind: Kind, output: Output) -> Selection:
     """Return the files of the whole project that a kind of program looks at.
+
+    For a run in which nobody can name a file, so no message advises to do it.
 
     Args:
         project: The folder of the project.
@@ -221,7 +247,7 @@ def select_for(project: Path, kind: Kind, output: Output) -> Selection:
         NoSettingsError: No file counts or has settings.
         ToolError: Git is not there, or gives no list.
     """
-    return _select(project, None, kind, output)
+    return _select(project, None, kind, _NO_ADVICE, output)
 
 
 def has_settings_without_git(project: Path, kind: Kind) -> bool:
@@ -294,19 +320,24 @@ def clang_tidy_settings_above(path: Path) -> Path | None:
 
 
 def _select(
-    project: Path, names: Sequence[str] | None, kind: Kind, output: Output
+    project: Path,
+    names: Sequence[str] | None,
+    kind: Kind,
+    advice: _Advice,
+    output: Output,
 ) -> Selection:
     """Do what `select()` does, for the files of a kind of program."""
     project = real_path(project)
-    run = _Run(project, kind, output)
+    run = _Run(project, kind, advice, output)
     run.take_folders((project,) if names is None else run.take_names(names))
     if names is None and not run.files:
-        raise NoSettingsError(
-            f"no file in {shown(project)} counts: {'; '.join(run.left_out)}"
-        )
+        message = f"no file in {shown(project)} counts: {'; '.join(run.left_out)}"
+        raise NoSettingsError(message, message)
     groups = run.groups()
     if names is None and not groups:
-        raise NoSettingsError(_WORDS[kind].no_settings.format(project=shown(project)))
+        words = _WORDS[kind]
+        message = words.no_settings.format(project=shown(project))
+        raise NoSettingsError(message, words.lacking)
     left_out = (
         LeftOut(why, tuple(sorted(paths))) for why, paths in run.left_out.items()
     )
@@ -473,17 +504,17 @@ class _Run:
         left_out: The paths that the user has to hear about, by the reason.
     """
 
-    def __init__(self, project: Path, kind: Kind, output: Output) -> None:
+    def __init__(
+        self, project: Path, kind: Kind, advice: _Advice, output: Output
+    ) -> None:
         """Look for the repository of a project, in whose path is no link."""
         repository = _repository_of(project)
         self._project = project
         self._kind = kind
-        self._words = _WORDS[kind]
+        self._advice = advice
         self._root = repository or project
         self._git = (
-            _Git(project, output, _find_git(), self._words.instead)
-            if repository
-            else None
+            _Git(project, output, _find_git(), advice.instead) if repository else None
         )
         self._folders = _Folders(self._root, project)
         self._holders = {project, *project.parents}
@@ -589,9 +620,9 @@ class _Run:
         if not folders:
             return
         if self._git is None:
-            raise _no_repository(self._project, self._words.no_repository)
+            raise _no_repository(self._project, self._advice.no_repository)
         if not self._git.program:
-            raise _no_git(self._words.no_git)
+            raise _no_git(self._advice.no_git)
         tracked = self._git.tracked(folders)
         wanted = tracked | self.files.keys()  # not only something that a build has made
         not_empty = set[Path]()
@@ -610,7 +641,7 @@ class _Run:
             else:
                 self.files[path] = language
         if empty := set(folders) - _with_parents(not_empty):
-            self.left_out[self._words.empty].update(empty)
+            self.left_out[_WORDS[self._kind].empty].update(empty)
 
     def groups(self) -> tuple[Group, ...]:
         """Return the files with settings, and leave out the others."""

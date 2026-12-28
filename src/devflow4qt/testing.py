@@ -164,7 +164,15 @@ def test(arguments: argparse.Namespace, project: Path, output: Output) -> str:
 
 
 class NoTestError(ToolError):
-    """A build folder has no test at all."""
+    """A build folder has no test at all.
+
+    Attributes:
+        reason: That it has none, without what helps.
+    """
+
+    def __init__(self, reason: str, helps: str, status: Status) -> None:
+        super().__init__(f"{reason}; {helps}", status)
+        self.reason = reason
 
 
 class TestSteps(Steps):
@@ -464,10 +472,9 @@ def _no_test(ready: Ready, status: Status) -> NoTestError:
     """Return the end of a run in a project without tests."""
     chosen, given = ready.chosen, ready.given
     of_type = f" {_for_the(ready.build_type)}" if ready.build_type else ""
-    text = (
-        f"there is no test{of_type} in {shown(chosen.place)}; the CMakeLists.txt of the "
-        "project folder has to call enable_testing(), and an option of the project can "
-        "switch its tests off"
+    helps = (
+        "the CMakeLists.txt of the project folder has to call enable_testing(), and an "
+        "option of the project can switch its tests off"
     )
     value = read_cache(chosen.folder).get(_BUILD_TESTING)
     if value is not None and _is_off(value):
@@ -477,11 +484,12 @@ def _no_test(ready: Ready, status: Status) -> NoTestError:
             if name_and_value(define)[0] != _BUILD_TESTING
         ]
         again = replace(given, defines=[*others, f"{_BUILD_TESTING}=ON"])
-        text += (
+        helps += (
             f"; if it uses {_BUILD_TESTING}, which is off there, switch it on"
             f"{offered(suggest(again))}"
         )
-    return NoTestError(text, status)
+    reason = f"there is no test{of_type} in {shown(chosen.place)}"
+    return NoTestError(reason, helps, status)
 
 
 def _for_the(build_type: str) -> str:

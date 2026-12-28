@@ -32,7 +32,6 @@ from devflow4qt.sources import (
     LeftOut,
     clang_tidy_settings_above,
     files_of_the_project,
-    select_for,
 )
 
 LIMIT_S: Final = 600.0  # for one source
@@ -92,11 +91,7 @@ class ClangTidyPart:
                 project is in no repository.
             ToolError: Git is not there, or gives no list.
         """
-        selection = choose_files(
-            lambda: select_for(self._project, Kind.CLANG_TIDY, self._output),
-            Kind.CLANG_TIDY,
-            self._project,
-        )
+        selection = choose_files(self._project, Kind.CLANG_TIDY, self._output)
         self._groups = selection.groups
         self._left_out += selection.left_out
         self._builds.exports_commands = True
@@ -183,7 +178,7 @@ class ClangTidyPart:
             f"the commands of {CLANG_TIDY}, because they have the options of the build"
         )
         count = _count(len(self._sources), "source")
-        version = f" with version {self._version}" if self._version else ""
+        version = f" with {CLANG_TIDY} {self._version}" if self._version else ""
         return f"{count}{version}, as far as the build compiles them"
 
     def _leave_out(self, sources: Iterable[Path], reason: str) -> None:
@@ -411,7 +406,7 @@ def summary(count: int, version: str, checks: Sequence[str], no_errors: int) -> 
         checks: The check of each finding.
         no_errors: How many of these findings are no errors.
     """
-    text = f"{_count(count, 'source')} with version {version}, "
+    text = f"{_count(count, 'source')} with {CLANG_TIDY} {version}, "
     if not checks:
         return f"{text}no finding"
     numbers = Counter(checks).most_common()

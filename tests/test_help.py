@@ -13,7 +13,7 @@ import pytest
 from devflow4qt.check_result import Step
 from devflow4qt.cli import COMMANDS, OWN, build_parser
 from devflow4qt.output import Status
-from tests.samples_check import FORMATTED
+from tests.samples_check import WHOLE
 from tests.samples_format import (
     CPP,
     CPP_DONE,
@@ -78,12 +78,12 @@ def test_the_overview(tool: Tool, tmp_path: Path) -> None:
     assert (asked.status, asked.err) == (0, "")
     assert bare == asked
     assert list(empty.iterdir()) == []
-    assert "devflow4qt run" in examples(asked.out)
-    assert "devflow4qt format" in examples(asked.out)
+    for command in ("run", "check", "format"):
+        assert f"devflow4qt {command}" in examples(asked.out)
     # What the tool installs for itself.
     about = " ".join(asked.out.split())
-    for program in ("CMake", "Ninja", "clang-format", "gersemi"):
-        assert program in about, program
+    for program in ("CMake", "Ninja", "clang-format", "gersemi", "clang-tidy"):
+        assert program in about.partition(" with uv ")[0], program
     summary = metadata("devflow4qt")["Summary"]
     assert summary in " ".join(asked.out.split())
     # The lines below the one that describes COMMAND itself.
@@ -93,7 +93,10 @@ def test_the_overview(tool: Tool, tmp_path: Path) -> None:
         (name, OWN[name].summary) for name in COMMANDS
     ]
     # Who has seen that a build can remove files wants to know who removes a folder.
-    assert "It never removes a build folder" in " ".join(asked.out.split())
+    assert (
+        "Only check empties build folders, its own below build/check. The tool never "
+        "removes a build folder: delete one that you do not need any more."
+    ) in about
     statuses = asked.out.partition("\nexit status:\n")[2].partition("\n\n")[0]
     assert re.findall(r"^  (\d)  \S", statuses, re.MULTILINE) == [
         str(status.value) for status in Status
@@ -149,6 +152,38 @@ def test_what_differs_in_the_options_of_format(tool: Tool, tmp_path: Path) -> No
     assert "paths of the files that a real run would replace" in said["--dry-run"]
     assert {"-h", "--project", "--dry-run", "--verbose"} <= said.keys()
     assert said.keys().isdisjoint({"-j", "--jobs"})
+
+
+@pytest.mark.parametrize("command", ["build", "test", "run", "check"])
+def test_the_programs_that_get_the_jobs(
+    command: str, tool: Tool, tmp_path: Path
+) -> None:
+    said = descriptions(tool(command, "--help", cwd=tmp_path).out)["--jobs"]
+    default = "as CMake and CTest decide"
+    if command == "check":
+        default = (
+            "as CMake and CTest decide, and for clang-tidy the value of "
+            "CMAKE_BUILD_PARALLEL_LEVEL or the number of processors"
+        )
+    assert said.endswith(f" (default: {default})")
+
+
+def test_what_the_help_of_check_says(tool: Tool, tmp_path: Path) -> None:
+    """The points of the requirement; code of others has a test in `test_checking_all.py`."""
+    text = tool("check", "--help", cwd=tmp_path).out
+    said = " ".join(text.partition("\npositional arguments:")[0].split())
+    for sentence in (
+        "Each run builds the project twice from nothing, also after one that failed or "
+        "was stopped",
+        "The next run removes everything in them, also your changes in the sources of a "
+        "library that CMake has fetched there.",
+        'the commands "build", "test" and "format", and those that a failed check prints',
+        "let a CI name all steps that it expects",
+        "a named step that would be left out is an error",
+    ):
+        assert sentence in said, sentence
+    names = " ".join(step.value for step in Step)
+    assert f"devflow4qt check {names}" in examples(text)
 
 
 def test_the_help_of_check_names_every_step(tool: Tool, tmp_path: Path) -> None:
@@ -245,8 +280,8 @@ def test_the_examples_work_when_pasted(
             sources = {"src/a.cpp": CPP}
             project = git_project(folder, {**SETTINGS, **sources})
             (project / "src/new.cpp").write_text("int  b ;\n", encoding="utf-8")
-        elif "devflow4qt check" in line:  # a CI wants to see that all is formatted
-            project = git_project(folder, FORMATTED)
+        elif "devflow4qt check" in line:  # a CI names every step
+            project = git_project(folder, WHOLE)
         else:
             project = write_project(folder, body, languages=languages, files=files)
         run = paste(line, project, programs_home)
@@ -302,7 +337,7 @@ def test_what_the_help_of_format_says(tool: Tool, tmp_path: Path) -> None:
     assert "format does not check the code" in said
     assert (
         "--dry-run is no check: it ends with 0 also when files would change or cannot be "
-        "formatted."
+        'formatted. The check that fails then is "devflow4qt check format".'
     ) in said
 
 

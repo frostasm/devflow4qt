@@ -4,17 +4,10 @@ import os
 import re
 import subprocess
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from contextlib import ExitStack
 from pathlib import Path
 from typing import Final
 
-import pytest
-
-from devflow4qt import checking
 from devflow4qt.check_result import Step
-from devflow4qt.check_step import Part
-from devflow4qt.output import Output
-from devflow4qt.suggest import Arguments
 from tests.samples_format import CPP_DONE, HEAD, SETTINGS
 from tests.support import Result
 
@@ -31,6 +24,28 @@ FORMATTED: Final = {
     "CMakeLists.txt": HEAD,
     "src/a.cpp": CPP_DONE,
 }
+
+# The settings of clang-tidy with one check, and what this one finds.
+TIDY_SETTINGS: Final = ".clang-tidy"
+NULLPTR: Final = "modernize-use-nullptr"
+CHECKS: Final = f"Checks: '-*,{NULLPTR}'\n"
+# A program in C++ that is its own test, and a project in which every step passes. The
+# project has no settings for `format` and clang-tidy in `PLAIN`.
+MAIN: Final = "int main() { return 0; }\n"
+PLAIN: Final = {
+    ".gitignore": "/build/\n",
+    "CMakeLists.txt": """\
+cmake_minimum_required(VERSION 3.21)
+project(demo LANGUAGES CXX)
+
+add_compile_options(-Wall)
+enable_testing()
+add_executable(app main.cpp)
+add_test(NAME runs COMMAND app)
+""",
+    "main.cpp": MAIN,
+}
+WHOLE: Final = {**PLAIN, **SETTINGS, TIDY_SETTINGS: CHECKS}
 
 # What a stand-in does when it is asked: it raises an error, or something happens.
 type Act = BaseException | Callable[[], None]
@@ -84,38 +99,6 @@ class StandIn:
     def run(self, held: object) -> str:
         self._act("run")
         return f"text of {self.step.value}"
-
-
-def put_stand_ins(monkeypatch: pytest.MonkeyPatch, notes: list[str]) -> None:
-    """Let every step but `format` be a stand-in that passes."""
-    real = checking._parts
-
-    def parts(
-        project: Path, given: Arguments, output: Output, ending: ExitStack
-    ) -> Sequence[Part]:
-        return [
-            part if part.step is FORMAT else StandIn(part.step, notes)
-            for part in real(project, given, output, ending)
-        ]
-
-    monkeypatch.setattr(checking, "_parts", parts)
-
-
-def put_tidy(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Let the step clang-tidy be a stand-in that passes, and return what it is asked."""
-    notes: list[str] = []
-    real = checking._parts
-
-    def parts(
-        project: Path, given: Arguments, output: Output, ending: ExitStack
-    ) -> Sequence[Part]:
-        return [
-            StandIn(TIDY, notes) if part.step is TIDY else part
-            for part in real(project, given, output, ending)
-        ]
-
-    monkeypatch.setattr(checking, "_parts", parts)
-    return notes
 
 
 def line_of(result: Result, step: str) -> str:

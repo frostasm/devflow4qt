@@ -82,15 +82,20 @@ def questions(phase: str, *names: str) -> list[str]:
 def run_lines(lines: Mapping[str, str], *not_started: str) -> list[str]:
     """Return what a run says about its steps before the last line.
 
+    The lines of the steps that have ended stand above the next step that begins. All of
+    them stand together at the end, so those behind the last begin come only there.
+
     Args:
         lines: The line of each step, by its name.
         not_started: The names of those that were known not to run before the first one.
     """
-    said = []
+    said: list[str] = []
+    ended: list[str] = []
     for name, line in lines.items():
         if name not in not_started:
-            said.append(f"{name} begins")
-        said.append(line)
+            said += [*ended, f"{name} begins"]
+            ended = []
+        ended.append(line)
     return [*said, *lines.values()]
 
 
@@ -202,6 +207,23 @@ def test_a_named_step_that_would_be_left_out(
     result = tool("check", *options, "format", "test", cwd=project)
     assert result == (2, "", told("the step test cannot run: WHY"))
     assert not [note for note in notes if note.startswith(RUN)]
+
+
+def test_what_switches_a_step_on_is_for_those_who_have_named_it(
+    stage: Stage, tool: Tool, project: Path
+) -> None:
+    """The line of a step that nobody has named only says why it was left out."""
+    left_out = LeftOutError("WHY", "WHY AND HOW")
+    stage.put(TEST, {CHOOSE: left_out})
+    stage.put(ASAN, {RUN: left_out})
+    whole = tool("check", cwd=project)
+    assert "devflow4qt: test was left out: WHY\n" in whole.err
+    assert "devflow4qt: asan was left out: WHY\n" in whole.err
+    assert "AND HOW" not in whole.err
+    before = tool("check", "test", cwd=project)
+    assert end(before) == (2, "devflow4qt: the step test cannot run: WHY AND HOW")
+    late = tool("check", "asan", cwd=project)
+    assert "devflow4qt: asan failed after 1 s: WHY AND HOW\n" in late.err
 
 
 def test_a_named_step_that_finds_nothing_only_when_it_runs(
@@ -342,13 +364,12 @@ def test_nothing_else_is_built_after_a_build_that_has_not_passed(
         f"asan did not run: build {words}",
         "clang-tidy was left out: no settings",
     ]
-    begins = ["build begins"] if phase == RUN else []
+    begins = [lines[0], "build begins"] if phase == RUN else []
     last = (
         f"build {words}; test and asan did not run; 1 step passed; "
         "clang-tidy was left out; build: WHY; to check again: devflow4qt check"
     )
-    said = ["format begins", lines[0], *begins, *lines[1:], *lines, last]
-    assert result == (status, "", told(*said))
+    assert result == (status, "", told("format begins", *begins, *lines, last))
     assert [note for note in notes if note.startswith(RUN)] == [
         "run format",
         *(["run build"] if phase == RUN else []),
@@ -389,8 +410,36 @@ def test_two_steps(
         "format failed; 1 step passed; only format and build were checked; "
         "format: WHY; to check again: devflow4qt check format"
     )
-    assert result.err == told(lines[0], "build begins", lines[1], *lines, last)
+    assert result.err == told(lines[0], "build begins", *lines, last)
     assert (result.status, result.out) == (1, "output of the build\n")
+
+
+def test_nothing_is_told_twice(
+    monkeypatch: pytest.MonkeyPatch, tool: Tool, project: Path
+) -> None:
+    """Git, or a build, can say the same to several steps."""
+
+    def parts(*arguments: object) -> Sequence[StandIn]:
+        output = arguments[2]
+        assert isinstance(output, Output)
+
+        def tell(line: str, text: str) -> None:
+            output.notice("a warning")
+            output.failure(line, text)
+
+        return [
+            StandIn(FORMAT, [], {CHOOSE: lambda: tell("git a", "fatal: no")}),
+            StandIn(TEST, [], {CHOOSE: lambda: tell("git b", "fatal: no")}),
+            StandIn(ASAN, [], {PREPARE: lambda: tell("ctest a", "")}),
+            StandIn(TIDY, [], {PREPARE: lambda: tell("ctest b", "")}),
+        ]
+
+    monkeypatch.setattr(checking, "_parts", parts)
+    result = tool("check", cwd=project)
+    assert result.status == 0
+    said = result.err.partition("devflow4qt: format begins\n")[0]
+    # Without a message the command is all that there is to tell.
+    assert said == told("notice: a warning") + "git a\nfatal: no\nctest a\nctest b\n"
 
 
 # --- The folders
@@ -659,9 +708,9 @@ def test_a_file_that_changes_during_the_run(
         "",
         told(
             f"notice: project: {project}",
-            *said[:4],
+            *said[:3],
             "notice: changed during the run: a.cpp",
-            *said[4:],
+            *said[3:],
             last,
         ),
     )

@@ -1,17 +1,19 @@
 """What `check` knows of each of its steps, whatever the step does."""
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Final, Protocol
 
 from devflow4qt.check_folders import Held
 from devflow4qt.check_result import Step
-from devflow4qt.output import Status, ToolError, shown
+from devflow4qt.output import Output, Status, ToolError, shown
 from devflow4qt.sources import (
     Kind,
     NoRepositoryError,
     NoSettingsError,
+    Selection,
     has_settings_without_git,
+    select_for,
 )
 
 _ONLY_GIT: Final = "only git tells which files are those of the project"
@@ -25,12 +27,21 @@ _NO_SETTINGS: Final = {
 class LeftOutError(Exception):
     """A step has nothing to look at, or the project does not switch it on.
 
+    Its text is for a user who has named the step, and so expects it.
+
     Attributes:
-        reason: Why, and what switches the step on, in one line.
+        reason: Why, in a few words, for the line of a step that nobody has named: whoever
+            does not want the step reads it in every run.
     """
 
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
+    def __init__(self, reason: str, text: str = "") -> None:
+        """Say why the step is left out.
+
+        Args:
+            reason: As the attribute.
+            text: The same with what switches the step on, when `reason` does not say it.
+        """
+        super().__init__(text or reason)
         self.reason = reason
 
 
@@ -79,16 +90,13 @@ class Part(Protocol):
         ...
 
 
-def choose_files[T](choose: Callable[[], T], kind: Kind, project: Path) -> T:
+def choose_files(project: Path, kind: Kind, output: Output) -> Selection:
     """Choose the files of a step that only git can name.
 
     Args:
-        choose: Chooses them, such as `select_for()`.
-        kind: Whose settings count.
         project: The folder of the project.
-
-    Returns:
-        What `choose` returns.
+        kind: Which names and which settings count.
+        output: Where the message of a git that fails goes.
 
     Raises:
         Stopped: A signal has asked the tool to stop.
@@ -96,14 +104,12 @@ def choose_files[T](choose: Callable[[], T], kind: Kind, project: Path) -> T:
         ToolError: There are settings, but git is not there; or git gives no list.
     """
     try:
-        return choose()
+        return select_for(project, kind, output)
     except NoRepositoryError as error:
-        raise LeftOutError(
-            f"{shown(project)} is in no git repository, and {_ONLY_GIT}; git init makes "
-            "it one"
-        ) from error
+        reason = f"{shown(project)} is in no git repository, and {_ONLY_GIT}"
+        raise LeftOutError(reason, f"{reason}; git init makes it one") from error
     except NoSettingsError as error:
-        raise LeftOutError(str(error)) from error
+        raise LeftOutError(error.reason, str(error)) from error
     except ToolError as error:
         if error.status is not Status.MISSING:
             raise
@@ -111,7 +117,6 @@ def choose_files[T](choose: Callable[[], T], kind: Kind, project: Path) -> T:
             raise ToolError(
                 f"git is not there, and {_ONLY_GIT}; install git", Status.MISSING
             ) from error
-        raise LeftOutError(
-            f"{shown(project)} has {_NO_SETTINGS[kind]}; put one into this folder, and "
-            "install git"
-        ) from error
+        reason = f"{shown(project)} has {_NO_SETTINGS[kind]}"
+        helps = "put one into this folder, and install git"
+        raise LeftOutError(reason, f"{reason}; {helps}") from error

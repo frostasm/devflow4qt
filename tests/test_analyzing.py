@@ -94,7 +94,7 @@ FILES: Final = {
 # The help behind each failure.
 CORRECT: Final = "correct what is shown above"
 SWITCH_OFF: Final = f"{CORRECT}, or switch a check off in .clang-tidy"
-VERSION: Final = "with version 23.1.8"
+VERSION: Final = "with clang-tidy 23.1.8"
 
 # The tool with a command that only does this step, for `started()`.
 PROCESS: Final = """
@@ -286,18 +286,21 @@ def test_a_step_of_the_check(demo: Demo) -> None:
     assert list(part.needed()) == []
 
 
-def left_out(demo: Demo) -> str:
+def left_out(demo: Demo) -> tuple[str, str]:
+    """Return what the line of the step says, and what somebody hears who has named it."""
     with pytest.raises(LeftOutError) as error:
         demo.prepared()
-    return error.value.reason
+    return error.value.reason, str(error.value)
 
 
 def test_a_project_without_settings(demo: Demo) -> None:
     demo.write(SETTINGS, "").unlink()
     demo.write(f"third_party/{SETTINGS}", "").unlink()
     assert left_out(demo) == (
+        "no C or C++ source has a .clang-tidy in its folder or above it in the "
+        "repository",
         f"no C or C++ source in {demo.folder} has settings for clang-tidy; put a "
-        ".clang-tidy, such as one with the line Checks: 'bugprone-*', into this folder"
+        ".clang-tidy, such as one with the line Checks: 'bugprone-*', into this folder",
     )
     assert demo.builds.exports_commands is False
 
@@ -308,10 +311,11 @@ def test_a_project_outside_of_a_repository(
     demo = Demo(tmp_path, capsys)
     demo.write(SETTINGS, CHECKS)
     demo.write("a.cpp", "")
-    assert left_out(demo) == (
+    reason = (
         f"{tmp_path} is in no git repository, and only git tells which files are those "
-        "of the project; git init makes it one"
+        "of the project"
     )
+    assert left_out(demo) == (reason, f"{reason}; git init makes it one")
 
 
 def test_a_computer_without_git(demo: Demo, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -321,9 +325,9 @@ def test_a_computer_without_git(demo: Demo, monkeypatch: pytest.MonkeyPatch) -> 
             demo.prepared()
         demo.write(SETTINGS, "").unlink()
         demo.write(f"third_party/{SETTINGS}", "").unlink()
-        assert left_out(demo) == (
-            f"{demo.folder} has no .clang-tidy; put one into this folder, and install git"
-        )
+        reason = f"{demo.folder} has no .clang-tidy"
+        helps = "put one into this folder, and install git"
+        assert left_out(demo) == (reason, f"{reason}; {helps}")
     assert (error.value.status, str(error.value)) == (
         Status.MISSING,
         "git is not there, and only git tells which files are those of the project; "
@@ -346,9 +350,8 @@ def test_a_repository_that_git_refuses(
 
 def test_only_code_of_others(demo: Demo) -> None:
     demo.write(SETTINGS, NO_CHECKS)
-    assert left_out(demo) == (
-        "each source is below a .clang-tidy that switches off every check"
-    )
+    reason = "each source is below a .clang-tidy that switches off every check"
+    assert left_out(demo) == (reason, reason)
 
 
 # --- The settings

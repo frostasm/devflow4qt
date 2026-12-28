@@ -1073,6 +1073,8 @@ NO_TIDY_SETTINGS: Final = (
     "has settings for clang-tidy; put a .clang-tidy, such as one with the line "
     "Checks: 'bugprone-*', into this folder"
 )
+# How the error of a project without settings begins, in a few words.
+ABOVE: Final = "in its folder or above it in the repository"
 
 
 def refusal_for(project: Path, kind: Kind) -> ToolError:
@@ -1130,29 +1132,44 @@ def test_no_source_has_settings_for_clang_tidy(tmp_path: Path) -> None:
     write(tmp_path, TIDY)
     project = git_project(tmp_path / "demo", {**SETTINGS, "a.cpp": ""})
     error = refusal_for(project, Kind.CLANG_TIDY)
-    assert (type(error), error.status, str(error)) == (
-        NoSettingsError,
+    assert (error.status, str(error)) == (
         Status.WRONG,
         f"no C or C++ source in {project} {NO_TIDY_SETTINGS}",
     )
+    assert isinstance(error, NoSettingsError)
+    assert error.reason == f"no C or C++ source has a .clang-tidy {ABOVE}"
 
 
 def test_no_source_at_all_for_clang_tidy(tmp_path: Path) -> None:
     project = git_project(tmp_path / "demo", {TIDY: "", "a.h": ""})
     error = refusal_for(project, Kind.CLANG_TIDY)
-    assert (type(error), error.status, str(error)) == (
-        NoSettingsError,
-        Status.WRONG,
+    text = (
         f"no file in {project} counts: it has no C or C++ source, or git ignores it; "
-        "see .gitignore",
+        "see .gitignore"
     )
+    assert (error.status, str(error)) == (Status.WRONG, text)
+    assert isinstance(error, NoSettingsError)
+    assert error.reason == text
 
 
 @pytest.mark.parametrize(
-    "files_of_it", [{}, {"a.cpp": ""}], ids=["none", "no settings"]
+    ("files_of_it", "reason"),
+    [
+        (
+            {},
+            "no file in {} counts: it has no C, C++ or CMake file, or git ignores it; "
+            "see .gitignore",
+        ),
+        (
+            {"a.cpp": ""},
+            "no C or C++ file has a .clang-format, and no CMake file a .gersemirc, "
+            f"{ABOVE}",
+        ),
+    ],
+    ids=["none", "no settings"],
 )
 def test_format_says_that_there_are_no_settings(
-    files_of_it: Mapping[str, str], tmp_path: Path
+    files_of_it: Mapping[str, str], reason: str, tmp_path: Path
 ) -> None:
     """By an error of its own, with the same words."""
     project = git_project(tmp_path / "demo", files_of_it)
@@ -1160,7 +1177,12 @@ def test_format_says_that_there_are_no_settings(
     if files_of_it:
         write(project, "CMakeLists.txt")
     error = refusal_for(project, Kind.FORMAT)
-    assert (type(error), error.status) == (NoSettingsError, Status.WRONG)
+    assert (str(error), error.status) == (failure(project)[1], Status.WRONG)
+    assert isinstance(error, NoSettingsError)
+    assert error.reason == reason.format(project)
+
+
+# Nobody can name a file for a run that `select_for()` serves, so no message advises it.
 
 
 @pytest.mark.parametrize("kind", Kind)
@@ -1169,20 +1191,20 @@ def test_an_error_of_its_own_outside_of_a_repository(
 ) -> None:
     project = write_project(tmp_path / "demo", files={**SETTINGS, TIDY: ""})
     error = refusal_for(project, kind)
-    advice = "; name the files to format" if kind is Kind.FORMAT else ""
     assert (type(error), error.status, str(error)) == (
         NoRepositoryError,
         Status.WRONG,
         f"{project} is in no git repository, and only git tells which files of a folder "
-        f"count{advice}",
+        "count",
     )
 
 
-def test_clang_tidy_on_a_computer_without_git(
-    demo: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("kind", Kind)
+def test_the_whole_project_on_a_computer_without_git(
+    kind: Kind, demo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PATH", str(demo / "empty"))
-    error = refusal_for(demo, Kind.CLANG_TIDY)
+    error = refusal_for(demo, kind)
     assert (type(error), error.status, str(error)) == (
         ToolError,
         Status.MISSING,
@@ -1191,9 +1213,10 @@ def test_clang_tidy_on_a_computer_without_git(
     )
 
 
-def test_clang_tidy_in_a_damaged_repository(demo: Path) -> None:
+@pytest.mark.parametrize("kind", Kind)
+def test_the_whole_project_in_a_damaged_repository(kind: Kind, demo: Path) -> None:
     damage_the_index(demo)
-    error = refusal_for(demo, Kind.CLANG_TIDY)
+    error = refusal_for(demo, kind)
     assert (type(error), error.status, str(error)) == (
         ToolError,
         Status.FAILED,

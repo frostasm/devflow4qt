@@ -42,7 +42,7 @@ LIBRARY: Final = "add_library(demo STATIC src/a.cpp)\n"
 ONLY: Final = "only build and clang-tidy were checked"
 BOTH_PASSED: Final = f"2 steps passed; {ONLY}"
 FAILED: Final = f"clang-tidy failed; 1 step passed; {ONLY}; clang-tidy: "
-VERSION: Final = "with version 23.1.8"
+VERSION: Final = "with clang-tidy 23.1.8"
 # Nothing listens on this port, so uv cannot reach its index.
 NO_NETWORK: Final = {
     "UV_DEFAULT_INDEX": "http://127.0.0.1:9/simple",
@@ -95,10 +95,6 @@ def paste(command: str, project: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["sh", "-c", command], cwd=project, capture_output=True, text=True, check=False
     )
-
-
-# None of these tests has run in the worktree where they were written: they need the
-# command `check` and its step `build`.
 
 
 # --- Which sources, and how they are compiled

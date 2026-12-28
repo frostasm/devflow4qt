@@ -9,7 +9,7 @@ import pytest
 
 from devflow4qt import check_files
 from devflow4qt.check_files import changed, look
-from devflow4qt.output import LostOutputError, Output, ToolError
+from devflow4qt.output import Output, ToolError
 from tests.support import git
 
 TIME: Final = 1_000_000_000_123_456_789  # ns
@@ -27,8 +27,10 @@ def named(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     """Let these be the files that git names, or this the end of the question."""
 
     def name(*paths: Path, error: ToolError | None = None) -> None:
-        def answer(_project: Path, _output: Output) -> frozenset[Path]:
+        def answer(_project: Path, output: Output) -> frozenset[Path]:
+            output.notice("git says: a warning")
             if error:
+                output.failure("git ls-files", "fatal: a message")
                 raise error
             return frozenset(paths)
 
@@ -53,27 +55,24 @@ def test_look_at_the_named_files(project: Path, named: Callable[..., None]) -> N
     os.utime(link, ns=(TIME + 2, TIME + 2), follow_symlinks=False)
     (project / "submodule").mkdir()
     named(a, b, link, project / "submodule", project / "removed.cpp", a / "below")
-    assert look(project, Output()) == {
+    assert look(project) == {
         a: (6, TIME),
         b: (0, TIME + 1),
         link: (len(str(a)), TIME + 2),  # the link itself, not what it leads to
     }
 
 
-def test_look_without_an_answer_of_git(
-    project: Path, named: Callable[..., None]
+@pytest.mark.parametrize("error", [None, ToolError("git refuses")])
+def test_a_look_says_nothing(
+    error: ToolError | None,
+    project: Path,
+    named: Callable[..., None],
+    capfd: pytest.CaptureFixture[str],
 ) -> None:
-    named(error=ToolError("git is not there"))
-    assert look(project, Output()) is None
-
-
-def test_look_when_the_output_is_lost(
-    project: Path, named: Callable[..., None]
-) -> None:
-    """It ends the run; it is no answer of git."""
-    named(error=LostOutputError("cannot write to standard error"))
-    with pytest.raises(LostOutputError):
-        look(project, Output())
+    """The steps that need the files ask git too, and say what it answers."""
+    named(error=error)
+    assert look(project) == (None if error else {})
+    assert capfd.readouterr() == ("", "")
 
 
 A: Final = Path("/p/a.cpp")
@@ -109,11 +108,11 @@ def test_a_change_in_a_repository(project: Path) -> None:
     write(project / ".gitignore", "/out/\n")
     write(project / "out/ignored.txt", "")
     write(project / "build/dev/CMakeCache.txt", "")
-    assert look(project, Output()) is None  # no repository yet
+    assert look(project) is None  # no repository yet
     git(project, "init", "--quiet")
-    before = look(project, Output())
+    before = look(project)
     write(source, "int b;", TIME + 1)
     added = write(project / "b.cpp", "")
     write(project / "out/ignored.txt", "a build writes here")
     write(project / "build/dev/CMakeCache.txt", "and here")
-    assert changed(before, look(project, Output())) == (source, added)
+    assert changed(before, look(project)) == (source, added)

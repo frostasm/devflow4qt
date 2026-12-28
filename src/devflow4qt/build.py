@@ -450,7 +450,7 @@ def carry_out(plan: Plan, lock: int | None, output: Output, steps: Steps) -> str
     what = f"building {shown(chosen.place)} with CMake"
     if run(building, output, lock=lock, what=what):
         steps.building_failed(ready)
-        raise _failure(what)
+        raise _failure(what, chosen)
     return steps.after_building(ready)
 
 
@@ -704,7 +704,7 @@ def _configure(plan: Plan, output: Output, lock: int | None) -> Model:
     if no_qt:
         raise no_qt
     name_qts(cache, place, output)
-    raise _failure(configuring)
+    raise _failure(configuring, chosen)
 
 
 def _accept(plan: Plan, model: Model, output: Output) -> str:
@@ -796,10 +796,11 @@ def _building(
     )
 
 
-def _failure(step: str) -> ToolError:
-    return ToolError(
-        f"{step} failed; correct what is reported above and run the command again"
-    )
+def _failure(step: str, chosen: Build) -> ToolError:
+    helps = "correct what is reported above"
+    if not chosen.own:  # a command that brings a build along says itself what to run
+        helps += " and run the command again"
+    return ToolError(f"{step} failed; {helps}")
 
 
 def _several(chosen: Build, build_type: str, configuring: Command) -> ToolError:

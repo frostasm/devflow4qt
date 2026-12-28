@@ -118,7 +118,8 @@ the settings of the project say. It needs no Qt, no compiler and no CMake.
   `disable_formatting: true` leave their folder out. QML files are not formatted yet.
 - It installs clang-format and gersemi for itself with uv, not into the system. A project can
   [fix other versions](docs/project-interface.md#what-the-tool-uses-when-it-is-there).
-- Standard output has the paths of the changed files. The exit status is 0 also when files have changed, so `--dry-run` is no check.
+- Standard output has the paths of the changed files. The exit status is 0 also when files have changed, so `--dry-run` is no check;
+  `devflow4qt check format` is one, and fails then.
 - Do not edit the files meanwhile: a save in the very moment in which a file is replaced is lost.
 
 `devflow4qt format --help` has the rest, also how to format only the files that differ from the last commit.
@@ -148,7 +149,7 @@ failed and what nobody has looked at:
 - A step that fails does not keep the others from running, except `build`: the steps behind it do not run then.
 - After a failure the output has a command that looks only at this error again: it goes on building, runs the failed tests, or looks at one source.
 - The exit status is 0 only when a step has passed and none has failed. A step that the project does not switch on changes nothing, and the last line names it.
-- Code of others can be left out: `set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)` before its `add_subdirectory()`, a `.clang-tidy` with `Checks: '-*'` in its folder, and the
+- Code of others can be left out: `set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)` before its `add_subdirectory()` and `unset()` of it behind, a `.clang-tidy` with `Checks: '-*'` in its folder, and the
   settings that `format` knows for it.
 
 `devflow4qt check --help` has the rest.

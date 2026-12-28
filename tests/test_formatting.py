@@ -22,7 +22,7 @@ from devflow4qt.output import Output, PassingError
 from devflow4qt.process import stop_if_asked
 from devflow4qt.programs import CLANG_FORMAT, GERSEMI, Program
 from devflow4qt.replacing import Original, replace
-from devflow4qt.sources import Group, LeftOut, Selection
+from devflow4qt.sources import Group, LeftOut, Selection, select
 from tests.processes import LIMIT_S
 from tests.samples_format import (
     NOTHING_CHANGED,
@@ -780,7 +780,8 @@ def test_formatting_at_three_moments(
     files = {"a.cpp": REFUSED, "b.cpp": UNFORMATTED, "c.cmake": UNFORMATTED}
     project = git_project(tmp_path / "demo", {**SETTINGS, **files})
     before = snapshot(project)
-    with Formatting(project, None, Output()) as formatting:
+    selection = select(project, None, Output())
+    with Formatting(project, selection, Output()) as formatting:
         formatting.find_programs()
         assert stage.asked == []
         formatting.check()
@@ -815,7 +816,8 @@ def test_the_left_out_files_are_told_when_asked(
     project = git_project(tmp_path / "demo", files)
     (project / "CMakeLists.txt").unlink()
     monkeypatch.chdir(project)
-    with Formatting(project, None, Output()) as formatting:
+    selection = select(project, None, Output())
+    with Formatting(project, selection, Output()) as formatting:
         formatting.find_programs()
         formatting.check()
         assert not formatting.has_files
@@ -828,7 +830,8 @@ def test_the_left_out_files_are_told_when_asked(
 def test_settings_that_change_before_formatting(stage: Stage, tmp_path: Path) -> None:
     """The settings of the moment of the choice count."""
     project = git_project(tmp_path / "demo", {CPP: "", "a.cpp": UNFORMATTED})
-    with Formatting(project, None, Output()) as formatting:
+    selection = select(project, None, Output())
+    with Formatting(project, selection, Output()) as formatting:
         formatting.find_programs()
         formatting.check()
         (project / CPP).write_text("new\n", encoding="utf-8")
@@ -848,7 +851,8 @@ def test_a_dry_run_cannot_know_whether_files_are_left(
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     project = git_project(tmp_path / "demo", {CPP: OFF, "a.cpp": UNFORMATTED})
     (project / "CMakeLists.txt").unlink()
-    with Formatting(project, None, Output(dry_run=True)) as formatting:
+    selection = select(project, None, Output())
+    with Formatting(project, selection, Output(dry_run=True)) as formatting:
         formatting.find_programs()
         formatting.check()
         assert formatting.has_files

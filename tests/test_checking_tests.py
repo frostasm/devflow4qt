@@ -8,13 +8,22 @@ from typing import Final
 import pytest
 
 from devflow4qt.cmake import read_cache
-from tests.samples_check import command_below, line_of, put_tidy, run_in
+from tests.samples_check import (
+    CHECKS,
+    MAIN,
+    PLAIN,
+    TIDY_SETTINGS,
+    command_below,
+    line_of,
+    run_in,
+)
 from tests.samples_format import NOTHING_CHANGED, Tool
 from tests.support import (
     cmake_lines,
     contents,
     ctest_lines,
     end,
+    git_project,
     notices,
     write_presets,
     write_project,
@@ -30,7 +39,6 @@ AGAIN: Final = (
     "devflow4qt: after a correction, this builds and runs the failed tests again:"
 )
 
-MAIN: Final = "int main() { return 0; }\n"
 FAILS: Final = "int main() { return 1; }\n"
 # It passes, and nothing points to the memory any more.
 LOSES: Final = """\
@@ -83,15 +91,14 @@ def test_a_project_without_tests(tool: Tool, tmp_path: Path) -> None:
     result = tool("check", cwd=project)
     assert result.status == 0, result.err
     assert line_of(result, "build").startswith("build passed: ")
-    for step, build_type, folder in (
-        ("test", "Release", STRICT),
-        ("asan", "Debug", ASAN),
-    ):
-        assert line_of(result, step) == (
-            f"{step} was left out: there is no test for the build type {build_type} in "
-            f"{folder}; the CMakeLists.txt of the project folder has to call "
-            "enable_testing(), and an option of the project can switch its tests off"
-        )
+    assert line_of(result, "test") == (
+        f"test was left out: there is no test for the build type Release in {STRICT}; "
+        "the CMakeLists.txt of the project folder has to call enable_testing(), and an "
+        "option of the project can switch its tests off"
+    )
+    assert line_of(result, "asan") == (
+        f"asan was left out: there is no test for the build type Debug in {ASAN}"
+    )
     assert objects(project / STRICT)
     assert objects(project / ASAN) == []
     assert result.last == (
@@ -299,7 +306,7 @@ def test_a_build_of_asan_that_fails(tool: Tool, project: Path) -> None:
     assert line_of(result, "test").startswith("test passed: ")
     assert line_of(result, "asan") == (
         f"asan failed: building {ASAN} with CMake failed; correct what is reported "
-        "above and run the command again"
+        "above"
     )
     assert f" --build {ASAN} " in command_below(result, GO_ON)
 
@@ -467,7 +474,7 @@ def test_a_dry_run(name: str, tool: Tool, project: Path) -> None:
 
     assert started(dry.out) == started(result.err)
     said = [text for text in notices(dry.err) if "whether there are any tests" in text]
-    assert len(said) == (1 if name else 2)
+    assert len(said) == 1  # it holds for both builds
 
 
 def test_a_dry_run_with_presets_before_cmake_is_installed(
@@ -492,13 +499,12 @@ def test_a_dry_run_with_presets_before_cmake_is_installed(
     assert "--test-dir" not in only_build.err
 
 
-def test_what_asan_lacks_does_not_change_the_others(
-    tool: Tool, project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_what_asan_lacks_does_not_change_the_others(tool: Tool, tmp_path: Path) -> None:
     """An error of one build is no error of the other one."""
-    asked = put_tidy(monkeypatch)
+    project = git_project(tmp_path / "demo", {**PLAIN, TIDY_SETTINGS: CHECKS})
     write_presets(project, {"name": "asan"})
     result = tool("check", cwd=project)
     assert result.status == 1
-    assert result.last.startswith("devflow4qt: asan failed; 3 steps passed; ")
-    assert asked[-1] == "run clang-tidy"
+    assert result.last.startswith(
+        "devflow4qt: asan failed; 3 steps passed; format was left out; asan: "
+    )
