@@ -35,8 +35,15 @@ HOOK_VARIABLES: Final = (
 )
 # What every question to git about files begins with. Git starts no program that the
 # setting `core.fsmonitor` can name, and takes no name for a pattern: unlike `:(literal)`,
-# this option also wins over a variable of the caller.
+# this option also wins over `GIT_LITERAL_PATHSPECS` of the caller.
 GIT_OPTIONS: Final = ("-c", "core.fsmonitor=false", "--literal-pathspecs")
+# The variables of the caller that such a question does not get: those of a hook, and
+# those that git refuses beside `--literal-pathspecs`.
+NOT_FOR_GIT: Final = (
+    *HOOK_VARIABLES,
+    "GIT_GLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+)
 # The errors of flock() that say that a file system has no locks.
 _NO_LOCKS: Final = (
     errno.ENOLCK,
@@ -374,9 +381,7 @@ def questions_for_git(folder: Path) -> list[Command]:
     question = (*GIT_OPTIONS, "ls-files", "-z", "--", str(folder))
     return [
         # With -C the line can be pasted in any folder.
-        Command(
-            ("git", "-C", str(root), *question), root, dict.fromkeys(HOOK_VARIABLES)
-        )
+        Command(("git", "-C", str(root), *question), root, dict.fromkeys(NOT_FOR_GIT))
         for root in (folder, *folder.parents)
         if (root / REPOSITORY).exists()
     ]

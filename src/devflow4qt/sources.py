@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Final, NamedTuple
 
 from devflow4qt.cmake import CACHE
-from devflow4qt.folder import GIT_OPTIONS, HOOK_VARIABLES, REPOSITORY, RESERVED
+from devflow4qt.folder import GIT_OPTIONS, NOT_FOR_GIT, REPOSITORY, RESERVED
 from devflow4qt.output import Output, Status, ToolError, shown
 from devflow4qt.process import Command, ask_bytes, stop_if_asked
 from devflow4qt.programs import programs_folder
@@ -778,7 +778,7 @@ class _Git:
             (*start, *question, *(("--", *names) if names else ())),
             self.project,
             # Its warnings are read, so nobody may have translated them.
-            {**dict.fromkeys(HOOK_VARIABLES), "LC_ALL": ("C",)},
+            {**dict.fromkeys(NOT_FOR_GIT), "LC_ALL": ("C",)},
         )
 
     def _ask(self, command: Command) -> subprocess.CompletedProcess[bytes]:

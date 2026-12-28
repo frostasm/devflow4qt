@@ -319,6 +319,10 @@ def lock(folder: Path) -> None:
         subprocess.run(command, cwd=folder, check=True)
 
 
+# What git refuses beside `--literal-pathspecs`, when the caller sets it.
+PATHSPEC_VARIABLES: Final = ("GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS")
+
+
 def git(folder: Path, *arguments: str) -> None:
     """Run git without what a hook or the settings of the caller would add.
 

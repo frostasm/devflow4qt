@@ -517,6 +517,8 @@ def test_programs_that_are_still_running(
         holds.wait(first, moment)
         first.kill()
         first.wait(LIMIT_S)
+    # Ninja ends at once, and only then removes its own lock.
+    wait_until(lambda: not (copy / STRICT / ".ninja_lock").exists())
     before = snapshot(copy / "build")
     result = tool("check", cwd=copy)
     assert (result.status, result.last) == (1, IN_USE.format(copy))

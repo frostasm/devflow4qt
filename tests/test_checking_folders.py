@@ -37,7 +37,14 @@ from devflow4qt.record import (
 )
 from devflow4qt.suggest import Arguments, needed_paths
 from tests.processes import LIMIT_S, read_until, started
-from tests.support import git, git_project, not_as_root, paste, snapshot
+from tests.support import (
+    PATHSPEC_VARIABLES,
+    git,
+    git_project,
+    not_as_root,
+    paste,
+    snapshot,
+)
 
 STRICT: Final = "strict-gcc"
 ASAN: Final = "asan"
@@ -605,6 +612,19 @@ def test_a_file_that_git_knows_behind_a_link(project: Path, tmp_path: Path) -> N
     assert "git knows src/main.o in it" in message
 
 
+def test_a_file_that_only_the_nearest_repository_knows(
+    project: Path, tmp_path: Path
+) -> None:
+    folder = a_build(project)
+    in_a_repository(project)
+    git(project, "add", "--force", str(folder / "src/main.o"))
+    git(tmp_path, "init", "--quiet")
+    with nothing_changes(tmp_path):
+        status, message = refusal(lambda: empty(project))
+    assert status is Status.WRONG
+    assert "git knows src/main.o in it" in message
+
+
 @pytest.mark.parametrize("inner", ["the folder itself", "the project"])
 def test_a_file_that_only_an_outer_repository_knows(
     inner: str, project: Path, tmp_path: Path
@@ -721,6 +741,19 @@ def test_a_name_that_git_could_take_for_a_pattern(
     assert "git knows CMakeCache.txt in it" in message
 
 
+@pytest.mark.parametrize("name", ["d*", "d?mo", "d[e]mo"])
+def test_a_project_whose_name_is_a_pattern_of_another(
+    name: str, tmp_path: Path
+) -> None:
+    """As a pattern, the path of the folder would name a file of `demo`."""
+    a_file(tmp_path / "demo/build/check/asan")
+    folder = a_build(tmp_path / name)
+    git(tmp_path, "init", "--quiet")
+    git(tmp_path, "add", "--force", "demo")
+    empty(tmp_path / name)
+    assert names(folder) == []
+
+
 def in_a_repository(project: Path) -> None:
     git(project, "init", "--quiet")
     git(project, "add", "CMakeLists.txt")
@@ -729,6 +762,18 @@ def in_a_repository(project: Path) -> None:
 def test_files_that_git_knows_beside_the_folder(project: Path) -> None:
     folder = a_build(project)
     in_a_repository(project)
+    empty(project)
+    assert names(folder) == []
+
+
+@pytest.mark.parametrize("variable", PATHSPEC_VARIABLES)
+def test_a_variable_that_changes_how_git_reads_a_name(
+    variable: str, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git refuses each of them beside `--literal-pathspecs`."""
+    folder = a_build(project)
+    in_a_repository(project)
+    monkeypatch.setenv(variable, "1")
     empty(project)
     assert names(folder) == []
 
@@ -1043,6 +1088,7 @@ def test_a_toolchain_file_of_the_folder(named: bool, project: Path) -> None:
         ("CC", "{folder}/tools/file -m64", "tools/file"),
         ("CXX", "ccache {folder}/tools/file", "tools/file"),
         ("CXX", "{folder}/my tools/file", "my tools/file"),
+        ("CXX", "~/tools/file -m64", "tools/file"),  # a command with `~`
         ("CC", "gcc-of-the-folder -m64", "tools/gcc-of-the-folder"),
         ("CXX", '"{folder}/my tools/file" -m64', "my tools/file"),
         ("CXX", "{folder}/my\\ tools/file -m64", "my tools/file"),
@@ -1140,6 +1186,46 @@ def test_a_variable_of_the_caller_that_cmake_does_not_read(
     chosen = Build(project, Path("build/check/asan"))
     empty(project, needed=needed_paths(chosen, Arguments("check")))
     assert names(folder) == []
+
+
+@pytest.mark.parametrize(
+    ("variable", "of_the_caller", "of_the_preset", "needed"),
+    [
+        ("Qt6_DIR", "{folder}/tools", {"CC": "gcc"}, "tools"),
+        # The value of the preset is the one that CMake gets.
+        ("CC", "/none/gcc", {"CC": "{folder}/tools/file"}, "tools/file"),
+    ],
+    ids=["beside a preset", "replaced by a preset"],
+)
+def test_a_variable_of_the_caller_and_the_environment_of_a_preset(
+    *,
+    variable: str,
+    of_the_caller: str,
+    of_the_preset: dict[str, str],
+    needed: str,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    folder = a_build(project)
+    a_file(folder / "tools/file")
+    monkeypatch.setenv(variable, of_the_caller.format(folder=folder))
+    environment = {
+        name: value.format(folder=folder) for name, value in of_the_preset.items()
+    }
+    preset = Preset(
+        name=ASAN,
+        folder=folder,
+        values={},
+        environment=environment,
+        changes={},
+        untold=(),
+    )
+    chosen = Build(project, Path("build/check/asan"), preset=preset)
+    paths = list(needed_paths(chosen, Arguments("check")))
+    with nothing_changes(tmp_path):
+        end = refusal(lambda: empty(project, needed=paths))
+    assert end == needed_refusal(folder, folder / needed)
 
 
 def test_an_option_that_names_the_home_folder(
@@ -1453,6 +1539,21 @@ def test_a_file_that_an_open_folder_does_not_show_at_once(project: Path) -> None
         a_file(folder / "file")
         found.empty()
     assert names(folder) == []
+
+
+# What the system refuses while the folders are emptied.
+
+
+def test_a_link_that_comes_in_the_place_of_build_check(
+    project: Path, tmp_path: Path
+) -> None:
+    (project / "build").mkdir()
+    check = project / "build/check"
+    with held(project, Output()) as found:
+        found.look([ASAN], ())
+        check.symlink_to(tmp_path / "nothing")
+        end = refusal(found.empty)
+    assert end == (Status.FAILED, IS_LINK.format(path=check))
 
 
 # The begin of a build.

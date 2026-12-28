@@ -27,7 +27,13 @@ from devflow4qt.sources import (
     select,
     select_for,
 )
-from tests.support import git, git_project, not_as_root, write_project
+from tests.support import (
+    PATHSPEC_VARIABLES,
+    git,
+    git_project,
+    not_as_root,
+    write_project,
+)
 
 pytestmark = pytest.mark.usefixtures("home")
 
@@ -899,6 +905,16 @@ def test_a_hook_in_a_linked_worktree(
     assert left_out(selection, worktree) == {REMOVED: ["app/src/old.cpp"]}
 
 
+@pytest.mark.parametrize("variable", PATHSPEC_VARIABLES)
+def test_a_variable_that_changes_how_git_reads_a_name(
+    variable: str, demo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git refuses each of them beside `--literal-pathspecs`."""
+    expected = select(demo, ["src"], Output())
+    monkeypatch.setenv(variable, "1")
+    assert select(demo, ["src"], Output()) == expected
+
+
 def test_a_program_that_the_settings_of_git_name(demo: Path) -> None:
     """Git starts the one of `core.fsmonitor` to look for changes."""
     program, mark = demo / ".git/monitor", demo / ".git/started"
@@ -1348,6 +1364,23 @@ def test_the_files_whose_findings_count(tmp_path: Path) -> None:
     assert files_that_count(project, Output()) == frozenset(
         project / name for name in names
     )
+
+
+def test_the_files_whose_findings_count_behind_a_link(
+    demo: Path, tmp_path: Path
+) -> None:
+    (tmp_path / "link").symlink_to(demo)
+    names = (".clang-format", ".gersemirc", "CMakeLists.txt", "src/a.cpp")
+    found = files_that_count(tmp_path / "link", Output())
+    assert found == frozenset(demo / name for name in names)
+
+
+def test_no_new_file_counts_in_a_project_below_a_build(tmp_path: Path) -> None:
+    """The folder with the `CMakeCache.txt` can be above the project."""
+    root = git_project(tmp_path / "repository", {"out/app/CMakeLists.txt": ""})
+    write(root, "out/CMakeCache.txt", "out/app/new.cpp")
+    project = root / "out/app"
+    assert files_that_count(project, Output()) == {project / "CMakeLists.txt"}
 
 
 def test_all_files_of_a_project_behind_a_link(demo: Path, tmp_path: Path) -> None:
