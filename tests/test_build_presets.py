@@ -189,8 +189,8 @@ def test_a_value_that_cannot_be_shown(tool: Tool, tmp_path: Path) -> None:
     )
     assert result.status == 0
     assert notices(result.err) == [
-        "the printed commands of CMake and CTest that follow the one for configuring "
-        "leave out KIND, OTHER of the preset 'mine', because it is not certain which "
+        "the printed commands of CMake, CTest and clang-tidy that follow the one for "
+        "configuring leave out KIND, OTHER of the preset 'mine', because it is not certain which "
         "variables of the caller are in the values; set them yourself when you paste one"
     ]
     assert cmake_lines(result.err)[1].startswith("env EMPTY= /")

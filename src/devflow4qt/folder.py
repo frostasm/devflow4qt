@@ -19,7 +19,7 @@ PLACE_VARIABLE: Final = "CMAKE_CACHEFILE_DIR"  # where the cache was configured
 BUILDS: Final = "build"  # the folder of a project for its build folders
 PRESETS: Final = "CMakePresets.json"
 # The folders below build/ that the tool keeps for itself (docs/project-interface.md).
-_RESERVED: Final = ("check", "install", "pre-push")
+RESERVED: Final = ("check", "install", "pre-push")
 _CMAKE_FILES: Final = "CMakeFiles"
 # The folders of a build in which CMake makes builds of its own: those of FetchContent
 # and of try_compile.
@@ -32,6 +32,17 @@ HOOK_VARIABLES: Final = (
     "GIT_INDEX_FILE",
     "GIT_COMMON_DIR",
     "GIT_PREFIX",
+)
+# What every question to git about files begins with. Git starts no program that the
+# setting `core.fsmonitor` can name, and takes no name for a pattern: unlike `:(literal)`,
+# this option also wins over `GIT_LITERAL_PATHSPECS` of the caller.
+GIT_OPTIONS: Final = ("-c", "core.fsmonitor=false", "--literal-pathspecs")
+# The variables of the caller that such a question does not get: those of a hook, and
+# those that git refuses beside `--literal-pathspecs`.
+NOT_FOR_GIT: Final = (
+    *HOOK_VARIABLES,
+    "GIT_GLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
 )
 # The errors of flock() that say that a file system has no locks.
 _NO_LOCKS: Final = (
@@ -53,25 +64,40 @@ class Owner(Enum):
     NOBODY = auto()
 
 
-def check_place(folder: Path, project: Path) -> None:
+def check_place(folder: Path, project: Path, *, is_own: bool = False) -> None:
     """Refuse a build folder at a place where the tool never builds.
 
     Args:
         folder: The build folder.
         project: The folder of the project.
+        is_own: Whether the command itself has chosen this place below `build/`. Then it
+            can be in a folder that the tool keeps for itself, but a link below `build/`
+            may not lead it elsewhere.
 
     Raises:
         ToolError: With links resolved, the folder is or holds the folder of the
-            project, or is in a folder that the tool keeps for itself.
+            project, or is in a folder that the tool keeps for itself; or there is such
+            a link.
     """
     place = real_path(folder)
+    if is_own:
+        builds = project / BUILDS
+        if place != real_path(builds) / folder.relative_to(builds):
+            link = next(
+                (p for p in (folder, *folder.parents) if p.is_symlink()), folder
+            )
+            raise ToolError(
+                f"{shown(link)} is a link, but a build of this command needs a folder "
+                "of its own there; remove the link",
+                Status.WRONG,
+            )
     if real_path(project).is_relative_to(place):
         raise ToolError(
             f"the build folder {shown(folder)} is or holds the folder of the project; "
             "choose another build folder, such as one below build/",
             Status.WRONG,
         )
-    for name in _RESERVED:
+    for name in () if is_own else RESERVED:
         if place.is_relative_to(real_path(project / BUILDS / name)):
             raise ToolError(
                 f"the build folder {shown(folder)} is in {BUILDS}/{name} of the "
@@ -140,7 +166,7 @@ def locked(folder: Path, output: Output) -> Generator[int | None]:
     """
     try:
         if output.dry_run:
-            _check_usable(folder)
+            check_usable(folder)
         descriptor = None if output.dry_run else _open(folder)
     except OSError as error:
         raise ToolError(
@@ -151,8 +177,12 @@ def locked(folder: Path, output: Output) -> Generator[int | None]:
     if descriptor is None:
         yield None
         return
+    in_use = (
+        f"the folder {shown(folder)} is in use by another run; wait for that run "
+        "to end, which can need up to half a minute after a build was stopped"
+    )
     try:
-        yield descriptor if _lock(descriptor, folder, output) else None
+        yield descriptor if lock_folder(descriptor, folder, output, in_use) else None
     finally:
         # No LOCK_UN: it would release the lock for the keeper too.
         os.close(descriptor)
@@ -193,8 +223,8 @@ def _open(folder: Path) -> int:
     return os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
 
 
-def _check_usable(folder: Path) -> None:
-    """Raise the `OSError` of `_open()`, but make no folder."""
+def check_usable(folder: Path) -> None:
+    """Raise the `OSError` of making and opening a folder, but make none."""
     if folder.exists(follow_symlinks=False):
         os.close(_open(folder))  # makes nothing, whatever is there
         return
@@ -205,20 +235,36 @@ def _check_usable(folder: Path) -> None:
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
 
 
-def _lock(descriptor: int, folder: Path, output: Output) -> bool:
-    """Try once to lock an open folder; False when its file system has no locks."""
+def lock_folder(
+    descriptor: int,
+    folder: Path,
+    output: Output,
+    in_use: str,
+    another: str = "choose another build folder",
+) -> bool:
+    """Try once to lock an open folder.
+
+    Args:
+        descriptor: The number of the open folder.
+        folder: Its path, for a message.
+        output: Where a notice is printed.
+        in_use: The message when another run has the lock.
+        another: What helps when no lock can be had there.
+
+    Returns:
+        Whether it is locked; False when its file system has no locks.
+
+    Raises:
+        ToolError: Another run has the lock, or locking fails.
+    """
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError as error:
-        raise ToolError(
-            f"the folder {shown(folder)} is in use by another run; wait for that run "
-            "to end, which can need up to half a minute after a build was stopped"
-        ) from error
+        raise ToolError(in_use) from error
     except OSError as error:
         if error.errno not in _NO_LOCKS:
             raise ToolError(
-                f"cannot lock {shown(folder)}: {error.strerror}; "
-                "try again, or choose another build folder"
+                f"cannot lock {shown(folder)}: {error.strerror}; try again, or {another}"
             ) from error
         output.notice(
             f"no lock on {shown(folder)}: {error.strerror}; "
@@ -264,7 +310,7 @@ def _is_unused(folder: Path, project: Path) -> bool:
     if not entries:
         return True
     return real_path(folder) == real_path(project / BUILDS) and all(
-        entry.is_dir() and (entry.name in _RESERVED or _holds_only_ours(entry, project))
+        entry.is_dir() and (entry.name in RESERVED or _holds_only_ours(entry, project))
         for entry in entries
     )
 
@@ -291,7 +337,7 @@ def _holds_a_reserved_folder(folder: Path, project: Path) -> bool:
     return any(
         place.exists(follow_symlinks=False)
         and (builds.is_relative_to(folder) or real_path(place).is_relative_to(folder))
-        for place in (builds / name for name in _RESERVED)
+        for place in (builds / name for name in RESERVED)
     )
 
 
@@ -312,19 +358,46 @@ def _holds_more_than_a_build(folder: Path) -> bool:
 
 
 def _may_hold_files_of_git(folder: Path) -> bool:
-    """Whether git knows a file in a folder, or gives no answer.
-
-    Without a repository around the folder, there is nothing to ask.
-    """
-    around = ((above / REPOSITORY).exists() for above in (folder, *folder.parents))
-    if not any(around):
-        return False
-    question = Command(("git", "ls-files"), folder, dict.fromkeys(HOOK_VARIABLES))
+    """Whether git knows a file in a folder, or gives no answer."""
     try:
-        answer = ask(question)
+        answers = [ask(question) for question in questions_for_git(folder)]
     except ToolError:
         return True
-    return answer.returncode != 0 or bool(answer.stdout)
+    return any(answer.returncode != 0 or answer.stdout for answer in answers)
+
+
+def questions_for_git(folder: Path) -> list[Command]:
+    """Return the commands that name the files in a folder that git knows.
+
+    One for each repository around the folder, the nearest first: a repository says nothing
+    about the files that only one around it knows. Of a submodule, that one knows only the
+    folder. Each has the names from the root of its work tree, with a zero byte behind each.
+    That is `folder` of the command, unless `core.worktree` leads elsewhere. When the folder
+    is outside of this work tree, git refuses to answer.
+
+    Args:
+        folder: The folder, with links resolved.
+    """
+    question = (*GIT_OPTIONS, "ls-files", "-z", "--", str(folder))
+    return [
+        # With -C the line can be pasted in any folder.
+        Command(("git", "-C", str(root), *question), root, dict.fromkeys(NOT_FOR_GIT))
+        for root in (folder, *folder.parents)
+        if (root / REPOSITORY).exists()
+    ]
+
+
+def leads_into(path: Path, folder: Path) -> bool:
+    """Whether something is there, and is in a folder or reached through it.
+
+    Args:
+        path: The path; a value that can be none is not there.
+        folder: The folder, with links resolved.
+    """
+    # Unlike `Path.exists()`, this does not raise for a value that is no path.
+    return os.path.exists(path) and any(  # noqa: PTH110
+        real_path(way).is_relative_to(folder) for way in (path, *path.parents)
+    )
 
 
 def _raise(error: OSError) -> NoReturn:

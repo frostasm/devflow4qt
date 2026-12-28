@@ -1,19 +1,14 @@
 """What the formatters of `format` have in common."""
 
-import os
-from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Final, NamedTuple, Protocol
+from typing import NamedTuple, Protocol
 
 from devflow4qt.output import Status, ToolError, shown
 from devflow4qt.process import stop_if_asked
 from devflow4qt.programs import Program
 from devflow4qt.replacing import Original, read
 from devflow4qt.sources import Group, LeftOut, Selection
-
-_MOST_AT_ONCE: Final = 8
-_NEXT_LOOK: Final = 0.1  # seconds
 
 
 class Change(NamedTuple):
@@ -89,51 +84,6 @@ class Formatter(Protocol):
                 written.
         """
         ...
-
-
-def at_once[T, R](work: Callable[[T], R], items: Sequence[T]) -> list[R]:
-    """Call a function for each item, several at the same time.
-
-    They run in threads: as many as the tool has processors, at most eight.
-
-    Args:
-        work: Only asks programs, with `ask()` or `ask_bytes()` and without a lock, and
-            returns a value. It prints nothing and starts nothing else, because writing
-            and a keeper work only in the main thread.
-        items: What it gets, one after the other.
-
-    Returns:
-        The results in the order of the items.
-
-    Raises:
-        Stopped: A signal has asked the tool to stop, and no program is left.
-        Exception: What `work` has raised for the first item with an error. Those that
-            wait then never begin, and nothing is running any more.
-    """
-    pool = ThreadPoolExecutor(min(_processors(), _MOST_AT_ONCE))
-    try:
-        futures = [pool.submit(work, item) for item in items]
-        return [_result_of(future) for future in futures]
-    finally:
-        pool.shutdown(cancel_futures=True)
-
-
-def _processors() -> int:
-    """Return how many processors the tool may use, which can be fewer than there are."""
-    if hasattr(os, "sched_getaffinity"):
-        return len(os.sched_getaffinity(0))
-    return os.cpu_count() or 1  # macOS
-
-
-def _result_of[R](future: Future[R]) -> R:
-    """Wait for a thread, and return or raise what it has come to.
-
-    A signal that comes just before the wait, or to another thread, does not interrupt it,
-    and is noted only afterwards. So there is a look from time to time.
-    """
-    while wait((future,), _NEXT_LOOK).not_done:
-        pass
-    return future.result()
 
 
 def read_all(paths: Iterable[Path]) -> tuple[list[Original], list[Refusal]]:

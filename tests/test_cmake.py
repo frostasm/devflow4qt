@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from devflow4qt.cmake import (
+    Compiler,
     ConfigureLog,
     Executable,
     Model,
@@ -341,6 +342,7 @@ def test_request_model(tmp_path: Path) -> None:
     assert sorted(path.name for path in query.iterdir()) == [
         "cmakeFiles-v1",
         "codemodel-v2",
+        "toolchains-v1",
     ]
 
 
@@ -469,6 +471,70 @@ def test_the_newest_reply_counts(tmp_path: Path) -> None:
     newer = reply / "index-9999-01-01T00-00-00-0000.json"
     newer.write_text(json.dumps(index), encoding="utf-8")
     assert read_model(tmp_path).generator == "Ninja"
+
+
+def toolchains(folder: Path, answer: object) -> None:
+    """Add an answer about the compilers to the sample reply of a folder."""
+    reply = sample_reply(folder)
+    path = next(reply.glob("index-*.json"))
+    index = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(answer, list):
+        data = {"kind": "toolchains", "toolchains": answer}
+        (reply / "toolchains.json").write_text(json.dumps(data), encoding="utf-8")
+        answer = {"jsonFile": "toolchains.json"}
+    index["reply"]["client-devflow4qt"]["toolchains-v1"] = answer
+    path.write_text(json.dumps(index), encoding="utf-8")
+
+
+def test_the_compilers(tmp_path: Path) -> None:
+    """Only those of C and C++ that CMake can name."""
+    toolchains(
+        tmp_path,
+        [
+            {"language": "ASM", "compiler": {"id": "GNU", "version": "13.3.0"}},
+            {"language": "C", "compiler": {"id": "Clang", "version": "18.1.3"}},
+            {"language": "CXX", "compiler": {"id": "Other"}},
+            {"language": "CXX", "compiler": {"implicit": {}}},
+        ],
+    )
+    assert read_model(tmp_path).compilers == (
+        Compiler("C", "Clang", "18.1.3"),
+        Compiler("CXX", "Other", ""),
+    )
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [None, {"error": "unknown request kind 'toolchains'"}],
+    ids=["no answer", "an error"],
+)
+def test_cmake_says_nothing_about_compilers(answer: object, tmp_path: Path) -> None:
+    if answer is None:
+        sample_reply(tmp_path)
+    else:
+        toolchains(tmp_path, answer)
+    assert read_model(tmp_path).compilers is None
+
+
+@pytest.mark.parametrize("languages", ["C CXX", "NONE"])
+def test_the_compilers_of_cmake(
+    languages: str, programs: dict[str, Program], tmp_path: Path
+) -> None:
+    said = (
+        'file(WRITE "${CMAKE_BINARY_DIR}/compilers"\n'
+        '    "C;${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}\\n"\n'
+        '    "CXX;${CMAKE_CXX_COMPILER_ID};${CMAKE_CXX_COMPILER_VERSION}\\n")\n'
+    )
+    project = write_project(tmp_path / "project", said, languages=languages)
+    build = project / "build"
+    request_model(build)
+    run = configure(programs, project)
+    assert run.returncode == 0, run.stderr
+    lines = (build / "compilers").read_text(encoding="utf-8").splitlines()
+    expected = tuple(
+        Compiler(*line.split(";")) for line in lines if languages != "NONE"
+    )
+    assert read_model(build).compilers == expected
 
 
 @pytest.mark.parametrize(

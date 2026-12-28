@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Final
 from xml.etree import ElementTree
 
-from devflow4qt.cmake import CACHE
+from devflow4qt.cmake import CACHE, Executable
 from devflow4qt.output import Output, Status, ToolError, shown
 from devflow4qt.process import Command, ask
 
@@ -126,12 +126,20 @@ class Test:
         name: Its name, exactly.
         labels: Its labels.
         properties: Its properties by their names, as CTest gives them.
+        command: The program and its arguments; empty when CTest names none, as long as
+            the program is not built.
     """
 
     number: int
     name: str
     labels: tuple[str, ...]
     properties: Mapping[str, object]
+    command: tuple[str, ...] = ()
+
+    @property
+    def is_disabled(self) -> bool:
+        """Whether it is switched off, so that no run starts it."""
+        return bool(self.properties.get("DISABLED"))
 
     @property
     def is_fixture(self) -> bool:
@@ -524,7 +532,8 @@ def _tests(answer: str) -> list[Test]:
             each["name"]: each["value"] for each in entry.get("properties", [])
         }
         labels = tuple(properties.get("LABELS", ()))
-        tests.append(Test(number, entry["name"], labels, properties))
+        command = tuple(entry.get("command", ()))
+        tests.append(Test(number, entry["name"], labels, properties, command))
     return tests
 
 
@@ -556,6 +565,39 @@ def missing(
         [name for name in dict.fromkeys(names) if name not in known_names],
         [label for label in dict.fromkeys(labels) if label not in known_labels],
     )
+
+
+def programs_of(
+    tests: Sequence[Test], targets: Sequence[Executable]
+) -> Iterator[Executable | None]:
+    """Return the program of the project that each test starts.
+
+    It is the first word of the command that is the file of a target, so also one behind
+    `cmake -E env`; the words behind it are only its arguments.
+
+    Args:
+        tests: The tests, with their commands.
+        targets: The programs of the project.
+
+    Returns:
+        For each test its program; None when no word is the file of one, by their real
+        paths. A relative word counts from the working folder of the test, when CTest
+        names it.
+    """
+    # Once for all tests: looking up each path again takes seconds in a large project.
+    files = {os.path.realpath(target.path): target for target in targets}
+    return (_program_in(test, files) for test in tests)
+
+
+def _program_in(test: Test, files: Mapping[str, Executable]) -> Executable | None:
+    """Return the program that a test starts; `files` has each by its real path."""
+    folder = test.properties.get("WORKING_DIRECTORY")
+    for word in test.command:
+        if isinstance(folder, str):
+            word = os.path.join(folder, word)  # noqa: PTH118, PLW2901 - a text stays
+        if os.path.isabs(word) and (program := files.get(os.path.realpath(word))):  # noqa: PTH117
+            return program
+    return None
 
 
 def expression(words: Sequence[str]) -> str:

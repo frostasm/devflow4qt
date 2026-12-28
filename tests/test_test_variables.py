@@ -200,8 +200,8 @@ def test_options_of_a_preset_that_cannot_be_shown(tool: Tool, tmp_path: Path) ->
     assert result.status == 1
     assert STACK.search(result.out)
     assert notices(result.err) == [
-        "the printed commands of CMake and CTest that follow the one for configuring "
-        "leave out UBSAN_OPTIONS of the preset 'mine', because it is not certain which "
+        "the printed commands of CMake, CTest and clang-tidy that follow the one for "
+        "configuring leave out UBSAN_OPTIONS of the preset 'mine', because it is not certain which "
         "variables of the caller are in the values; set them yourself when you paste one"
     ]
     (line,) = ctest_lines(result.err)

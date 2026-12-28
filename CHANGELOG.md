@@ -44,9 +44,20 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - A file is replaced as a whole, so it has its old or its new content also when the tool is killed. A file that cannot be formatted
     stays as it is, the others are formatted, and the exit status is 1.
   - QML files are not formatted yet.
-- The tool installs CMake 4.4.5, Ninja 1.13.0, clang-format 23.1.8 and gersemi 0.30.0 for itself with uv, when a run needs them. A
-  project can choose other versions in the group `dev` of its `pyproject.toml`, for gersemi 0.28.0 or newer.
+- `devflow4qt check` runs the checks that a project switches on, on Linux: `format`, `build` with warnings as errors, `test`, `asan` with the
+  sanitizers, and `clang-tidy`:
+  - `STEP...` chooses steps. A named step that the project does not switch on is an error, so a CI sees when one is missing.
+  - It accepts the options of `build` except `--preset`. A preset `strict-gcc` or `asan` of the project counts for the build of this name.
+  - It builds in `build/check`, each time from nothing, and with the Qt of `build/dev` when nobody names another one. Before a run it empties the
+    folders that an earlier `check` of this project has made there, and no other ones.
+  - After the first error the build goes on, and a step that has failed does not keep the others from running, but for `build`. Each
+    step has a line about its result, and after a failure the output has a command that looks only at this error again.
+  - `CXXFLAGS`, `ASAN_OPTIONS`, `GTEST_FILTER` and other variables of the caller that could hide an error do not count, and ccache answers nothing.
+  - A finding of clang-tidy counts when it is in a file of the project, also in a header, and not in one that `moc` or `uic` has made.
+- The tool installs CMake 4.4.5, Ninja 1.13.0, clang-format 23.1.8, clang-tidy 23.1.8 and gersemi 0.30.0 for itself with uv, when a run needs
+  them. A project can choose other versions in the group `dev` of its `pyproject.toml`, for gersemi 0.28.0 or newer, for clang-tidy 15 or newer.
 - Of [what the tool uses of a project](docs/project-interface.md), `build` uses the folder of the project, the presets, the versions
   of CMake and Ninja, and the build folders with their `devflow4qt-info.txt`. `test` uses the same, and the tests that are registered
   for CTest with their labels. `run` uses the same as `build`, and the programs with their rule for the installation. `format` uses the
-  folder of the project, the files that git names, the settings of the formatters and their versions.
+  folder of the project, the files that git names, the settings of the formatters and their versions. `check` uses all of this but the
+  programs, and `.clang-tidy`.

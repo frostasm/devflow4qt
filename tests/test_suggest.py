@@ -528,6 +528,18 @@ def test_what_the_line_needs_is_not_removed(
     assert (line is not None) is is_offered
 
 
+def test_what_a_variable_of_the_caller_names_is_not_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run that follows has it too."""
+    project = write_project(tmp_path / "demo", files={"build/dev/conan.cmake": ""})
+    write_record(project / "build/dev", Record(project, accepted=False))
+    chosen = Build(project, Path("build/dev"))
+    assert remove_and(chosen, Arguments("build"))
+    monkeypatch.setenv("CMAKE_TOOLCHAIN_FILE", "conan.cmake")
+    assert remove_and(chosen, Arguments("build")) is None
+
+
 @pytest.mark.parametrize("cache", [True, False], ids=["cache", "no cache"])
 @pytest.mark.parametrize(
     ("toolchain", "is_offered"),

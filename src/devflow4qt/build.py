@@ -1,17 +1,19 @@
 """The command `build`: configure a project and build it."""
 
 import argparse
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 from devflow4qt.build_choice import (
     DEFAULT_BUILD,
     Build,
+    OwnBuild,
     choose_build,
+    choose_own_build,
     tell_values_for_one_run,
     variables_for_presets,
 )
@@ -30,8 +32,10 @@ from devflow4qt.cmake_commands import (
     configure_command,
     configured_program,
     first_configuration,
+    go_on_options,
     known_build_type,
     quiet_options,
+    tell_unknown_go_on,
 )
 from devflow4qt.defines import (
     DEFINE_FORM,
@@ -43,10 +47,12 @@ from devflow4qt.folder import check_place, locked
 from devflow4qt.foretell import (
     UNKNOWN_FOLDER,
     foretell,
+    tell_unknown_own_preset,
     tell_unknown_preset,
     tell_unknown_program,
 )
 from devflow4qt.found import (
+    Content,
     Found,
     accept_folder,
     check_retry,
@@ -132,7 +138,7 @@ examples, in the folder of a project or below it:
 
 
 @dataclass(frozen=True)
-class _Plan:
+class Plan:
     """What a run knows and has decided before CMake configures.
 
     Attributes:
@@ -142,6 +148,9 @@ class _Plan:
         choice: What names a Qt.
         kept: The Qt that the folder keeps; None when it can still get any.
         command: The command that configures.
+        program: What builds the folder, as far as it is known before CMake has run.
+        cmake: The program CMake.
+        ninja: The Ninja of the tool.
     """
 
     arguments: Arguments
@@ -150,6 +159,27 @@ class _Plan:
     choice: Choice
     kept: KeptQt | None
     command: Command
+    program: BuildProgram
+    cmake: Program
+    ninja: Program
+
+
+class _Wanted(NamedTuple):
+    """Which build a run makes, before a look into its folder.
+
+    Attributes:
+        given: What an offered command repeats of the run.
+        chosen: What is built.
+        choice: What names a Qt.
+        cmake: The program CMake.
+        ninja: The Ninja of the tool.
+    """
+
+    given: Arguments
+    chosen: Build
+    choice: Choice
+    cmake: Program
+    ninja: Program
 
 
 @dataclass(frozen=True)
@@ -160,7 +190,8 @@ class Ready:
         given: What an offered command repeats of the run.
         chosen: What is built.
         cmake: The program CMake.
-        lock: The open build folder with its lock; None without one, as in a dry run.
+        lock: The open folder with the lock of the run, that of the build unless the
+            command has one for several builds; None without one, as in a dry run.
         building: The command that builds, with all its variables.
         build_type: The build type; empty without one, None when a dry run cannot know it.
         model: What CMake has generated. In a dry run it is from the last configuring,
@@ -231,6 +262,9 @@ class Steps:
     def before_building(self, ready: Ready) -> None:
         """Look at the configured folder; a dry run leaves this out."""
 
+    def building_failed(self, ready: Ready) -> None:
+        """Say what helps after an error of the build, which then ends the run."""
+
     def after_building(self, ready: Ready) -> str:
         """Do the rest, still behind the lock, and return the last line.
 
@@ -242,7 +276,8 @@ class Steps:
         """Return the commands after the build, for a dry run without the folder.
 
         Args:
-            building: The command that builds, with `UNKNOWN_FOLDER` as the folder.
+            building: The command that builds. Its folder is `UNKNOWN_FOLDER`, unless
+                the command makes this build for itself.
             build_type: The build type of the options; None when they have none.
         """
         return ()
@@ -315,133 +350,258 @@ def make(
         Stopped: A signal has asked the tool to stop.
         ToolError: As for `build()`, or a step has ended the run.
     """
-    given = Arguments.of(arguments)
-    defines: list[str] = arguments.defines
-    qt_path = arguments.qt_path and arguments.qt_path.absolute()
-    values = values_of(defines)
+    wanted = _choose(Arguments.of(arguments), project, output, steps)
+    if isinstance(wanted, str):
+        return wanted
+    with locked(wanted.chosen.folder, output) as lock:
+        found = look_into(wanted.given, wanted.chosen, wanted.choice)
+        return carry_out(_plan(wanted, found, output), lock, output, steps)
+
+
+def plan_new(
+    given: Arguments,
+    own: OwnBuild,
+    project: Path,
+    output: Output,
+    steps: Steps,
+    *,
+    qt_of_dev: Callable[[], Choice | None],
+    programs: Mapping[str, Program] | None = None,
+) -> Plan | None:
+    """Plan a build in a new folder, which this neither changes nor looks into.
+
+    Args:
+        given: What an offered command repeats of the run; it has no preset.
+        own: Which build it is.
+        project: The folder of the project.
+        output: Where the commands and notices go.
+        steps: What the command adds.
+        qt_of_dev: Returns the Qt of the build `dev`. It is asked only when neither
+            `--qt-path` nor `-D` nor the preset names one. The project need not take it.
+        programs: CMake and Ninja, as `find_programs()` returns them; None to look for
+            them here.
+
+    Returns:
+        The plan for `carry_out()`. None in a dry run that has no CMake to ask about a
+        preset; what is known then has been said.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        ToolError: As for `make()` before it configures.
+    """
+    wanted = _choose(given, project, output, steps, own=own, programs=programs)
+    if isinstance(wanted, str):
+        return None
+    if not wanted.choice.expected and (of_dev := qt_of_dev()):
+        wanted = wanted._replace(choice=replace(of_dev, is_optional=True))
+    plan = _plan(wanted, Found(Content.NEW, {}, None), output)
+    _refuse_several(plan)
+    return plan
+
+
+def carry_out(plan: Plan, lock: int | None, output: Output, steps: Steps) -> str:
+    """Configure and build as planned; a dry run only prints how.
+
+    Args:
+        plan: What the run has decided. In a real run its folder has to be there.
+        lock: The open folder with the lock behind which this runs; None without one, as
+            in a dry run.
+        output: Where the commands and notices go.
+        steps: What the command adds.
+
+    Returns:
+        The last line of the steps.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        ToolError: Something is missing, configuring or building has failed, or a step
+            has ended the run.
+    """
+    chosen, found, program = plan.chosen, plan.found, plan.program
+    if output.dry_run:
+        last = _foretell_folder(plan, steps.task, output)
+        model = _last_model(chosen, found)
+        build_type = known_build_type(plan.command, chosen, found)
+        described = shown(chosen.place)
+    else:
+        steps.before_configuring(chosen)
+        model = _configure(plan, output, lock)
+        described = _accept(plan, model, output)
+        last = f"built {described}"
+        build_type = model.build_type
+        program = configured_program(chosen.folder, model)
+    targets = steps.targets(chosen, model)
+    more = steps.variables(chosen.preset)
+    building = _building(plan, program, more, output, targets=targets)
+    ready = Ready(
+        given=plan.arguments,
+        chosen=chosen,
+        cmake=plan.cmake,
+        lock=lock,
+        building=building,
+        build_type=build_type,
+        model=model,
+        keeps_settings=found.keeps_settings,
+        described=described,
+        last=last,
+    )
+    if not output.dry_run:
+        steps.before_building(ready)
+    what = f"building {shown(chosen.place)} with CMake"
+    if run(building, output, lock=lock, what=what):
+        steps.building_failed(ready)
+        raise _failure(what, chosen)
+    return steps.after_building(ready)
+
+
+def _choose(
+    given: Arguments,
+    project: Path,
+    output: Output,
+    steps: Steps,
+    *,
+    own: OwnBuild | None = None,
+    programs: Mapping[str, Program] | None = None,
+) -> _Wanted | str:
+    """Return which build a run makes, with its programs and what names its Qt.
+
+    Args:
+        given: The arguments of the run.
+        project: The folder of the project.
+        output: Where the commands and notices go.
+        steps: What the command adds.
+        own: The build that the command makes for itself; None for that of `--preset`.
+        programs: CMake and Ninja; None to look for them.
+
+    Returns:
+        The build, or the last line of a dry run that has no CMake to ask about it.
+    """
+    qt_path = given.qt_path and given.qt_path.absolute()
+    values = values_of(given.defines)
     choice = choice_of_options(qt_path, values, project)
-    programs = find_programs((_CMAKE, _NINJA), project, output)
+    programs = programs or find_programs((_CMAKE, _NINJA), project, output)
     cmake, ninja = programs[_CMAKE], programs[_NINJA]
     steps.check_cmake(cmake)
-    chosen = choose_build(arguments.preset, project, cmake.path, ninja.path, output)
+    if own:
+        chosen = choose_own_build(own, project, cmake.path, ninja.path, output)
+    else:
+        chosen = choose_build(given.preset, project, cmake.path, ninja.path, output)
     if chosen is None:
         return _foretell_preset(
-            arguments, cmake.path, ninja, choice, steps, project=project, output=output
-        )
-    choice = choice_with_preset(choice, chosen.preset, values, project)
-    check_place(chosen.folder, project)
-    with locked(chosen.folder, output) as lock:
-        found, choice = count_failed_runs(
-            look_into(given, chosen, choice), choice, defines, chosen
-        )
-        tell_failed_runs(found, defines, output)
-        fresh = check_retry(given, chosen, found, cmake)
-        kept = kept_qt(given, chosen, found, choice)
-        tell_values_for_one_run(chosen, defines, output)
-        command, program = configure_command(
+            given,
             cmake.path,
             ninja,
-            chosen,
-            found,
             choice,
-            kept=kept,
-            defines=defines,
-            fresh=fresh,
-            short=output.short,
+            steps,
+            own=own,
+            project=project,
+            output=output,
         )
-        plan = _Plan(given, chosen, found, choice, kept, command)
-        if qt := (kept or choice).certain:
-            output.detail(str(qt))
-        if output.dry_run:
-            last = _foretell_folder(plan, program, steps.task, output)
-            model = _last_model(chosen, found)
-            build_type = known_build_type(command, chosen, found)
-            described = shown(chosen.place)
-        else:
-            steps.before_configuring(chosen)
-            model = _configure(plan, output, lock)
-            described = _accept(plan, model, output)
-            last = f"built {described}"
-            build_type = model.build_type
-            program = configured_program(chosen.folder, model)
-        targets = steps.targets(chosen, model)
-        more = steps.variables(chosen.preset)
-        building = _building(plan, program, ninja, more, output, targets=targets)
-        ready = Ready(
-            given=given,
-            chosen=chosen,
-            cmake=cmake,
-            lock=lock,
-            building=building,
-            build_type=build_type,
-            model=model,
-            keeps_settings=found.keeps_settings,
-            described=described,
-            last=last,
-        )
-        if not output.dry_run:
-            steps.before_building(ready)
-        what = f"building {shown(chosen.place)} with CMake"
-        if run(building, output, lock=lock, what=what):
-            raise _failure(what)
-        return steps.after_building(ready)
+    choice = choice_with_preset(choice, chosen.preset, values, project)
+    check_place(chosen.folder, project, is_own=own is not None)
+    return _Wanted(given, chosen, choice, cmake, ninja)
+
+
+def _plan(wanted: _Wanted, found: Found, output: Output) -> Plan:
+    """Decide how the folder of a build is configured, and say what the user should know.
+
+    Args:
+        wanted: Which build it is.
+        found: What is in its folder.
+        output: Where the notices go.
+    """
+    given, chosen, choice, cmake, ninja = wanted
+    defines = given.defines
+    found, choice = count_failed_runs(found, choice, defines, chosen)
+    tell_failed_runs(found, defines, output)
+    fresh = check_retry(given, chosen, found, cmake)
+    kept = kept_qt(given, chosen, found, choice)
+    tell_values_for_one_run(chosen, defines, output)
+    command, program = configure_command(
+        cmake.path,
+        ninja,
+        chosen,
+        found,
+        choice,
+        kept=kept,
+        defines=defines,
+        fresh=fresh,
+        short=output.short,
+    )
+    if qt := (kept or choice).certain:
+        output.detail(str(qt))
+    return Plan(
+        arguments=given,
+        chosen=chosen,
+        found=found,
+        choice=choice,
+        kept=kept,
+        command=command,
+        program=program,
+        cmake=cmake,
+        ninja=ninja,
+    )
 
 
 def _foretell_preset(
-    arguments: argparse.Namespace,
+    given: Arguments,
     cmake: Path,
     ninja: Program,
     choice: Choice,
     steps: Steps,
     *,
+    own: OwnBuild | None,
     project: Path,
     output: Output,
 ) -> str:
     """Say what a dry run knows about a preset before CMake is installed.
 
-    Only CMake can say whether this computer has the preset, and which folder.
+    Only CMake can say whether this computer has the preset, and which folder. That of a
+    build of the command is known.
 
     Args:
-        arguments: The options of the run.
+        given: The arguments of the run.
         cmake: Where CMake will be.
         ninja: The Ninja of the tool.
         choice: What names a Qt in the options.
         steps: What the command adds.
+        own: The build that the command makes for itself; None for that of `--preset`.
         project: The folder of the project.
         output: Where the notices go.
 
     Returns:
         The last line of the run.
     """
-    name = arguments.preset
-    options = ["--preset", name, "-B", UNKNOWN_FOLDER]
-    options += define_options(arguments.defines)
+    name = own.name if own else given.preset
+    place = own.place if own else Path(UNKNOWN_FOLDER)
+    options = ["--preset", name, "-B", str(place)]
+    options += define_options(given.defines)
     if output.short:
         options.append(LOG_LEVEL)
     variables = variables_for_presets(ninja.path) | choice.variables
     configuring = Command((str(cmake), *options), project, variables)
-    unknown = Build(project, Path(UNKNOWN_FOLDER))
     more = steps.variables(None)
-    building = build_command(cmake, unknown, arguments.jobs, variables=more)
-    build_type = values_of(arguments.defines).get(BUILD_TYPE)
+    building = build_command(cmake, Build(project, place), given.jobs, variables=more)
+    build_type = values_of(given.defines).get(BUILD_TYPE)
     commands = [configuring, building, *steps.foretell(building, build_type)]
-    tell_unknown_preset(name, commands, output)
+    if own:
+        tell_unknown_own_preset(name, commands, output)
+        tell_unknown_go_on(place, output)
+    else:
+        tell_unknown_preset(name, commands, output)
     if output.short:
         tell_unknown_program(output)
     if choice.certain:
         output.detail(str(choice.certain))
-    what, named = f"the preset {name!r}", choice.expected
-    return foretell(what, choice.certain, named, steps.task, output)
+    what = str(place) if own else f"the preset {name!r}"
+    return foretell(what, choice.certain, choice.expected, steps.task, output)
 
 
-def _foretell_folder(
-    plan: _Plan, program: BuildProgram, task: str, output: Output
-) -> str:
+def _foretell_folder(plan: Plan, task: str, output: Output) -> str:
     """Print how the build folder would be configured, and say what is not known.
 
     Args:
         plan: What the run knows, with the command.
-        program: What builds the folder, as far as it is known.
         task: What a real run would do after configuring.
         output: Where the command and the notices go.
 
@@ -451,14 +611,19 @@ def _foretell_folder(
     Raises:
         ToolError: The folder would have several configurations.
     """
-    chosen, found, choice = plan.chosen, plan.found, plan.choice
+    chosen, choice = plan.chosen, plan.choice
     qt = (plan.kept or choice).certain
     last = foretell(shown(chosen.place), qt, choice.expected, task, output)
     run(plan.command, output)
-    defines = plan.arguments.defines
-    if first := first_configuration(program, chosen, found, defines):
-        raise _several(chosen, first, plan.command)
+    _refuse_several(plan)
     return last
+
+
+def _refuse_several(plan: Plan) -> None:
+    """Refuse a folder that is going to have several configurations, if that is known."""
+    chosen, defines = plan.chosen, plan.arguments.defines
+    if first := first_configuration(plan.program, chosen, plan.found, defines):
+        raise _several(chosen, first, plan.command)
 
 
 def _last_model(chosen: Build, found: Found) -> Model | None:
@@ -475,7 +640,7 @@ def _last_model(chosen: Build, found: Found) -> Model | None:
     return None
 
 
-def _configure(plan: _Plan, output: Output, lock: int | None) -> Model:
+def _configure(plan: Plan, output: Output, lock: int | None) -> Model:
     """Configure the build folder, and refuse a wrong Qt that CMake has taken.
 
     Args:
@@ -539,10 +704,10 @@ def _configure(plan: _Plan, output: Output, lock: int | None) -> Model:
     if no_qt:
         raise no_qt
     name_qts(cache, place, output)
-    raise _failure(configuring)
+    raise _failure(configuring, chosen)
 
 
-def _accept(plan: _Plan, model: Model, output: Output) -> str:
+def _accept(plan: Plan, model: Model, output: Output) -> str:
     """Accept the build folder with the Qt of CMake, and say what the user should know.
 
     Args:
@@ -564,10 +729,11 @@ def _accept(plan: _Plan, model: Model, output: Output) -> str:
     accept_folder(chosen, found, qt, choice.path)
     if (plan.kept or choice).certain is None:
         output.detail(_described_qt(qt, choice))
-    if qt and found.is_new and not choice.expected:
+    if qt and found.is_new and not choice.expected and not chosen.own:
         name_other_qts(plan.arguments, chosen, found, qt, output)
     if chosen.tool_build:
         _report_build_type(chosen, model, output)
+    if chosen.tool_build and not chosen.own:
         report_lacking_checks(chosen, model, output)
     return _described(chosen, model, qt)
 
@@ -595,9 +761,8 @@ def _report_build_type(chosen: Build, model: Model, output: Output) -> None:
 
 
 def _building(
-    plan: _Plan,
+    plan: Plan,
     program: BuildProgram,
-    ninja: Program,
     more: Mapping[str, Value],
     output: Output,
     *,
@@ -608,26 +773,34 @@ def _building(
     Args:
         plan: What the run has known before CMake configures.
         program: What builds the folder.
-        ninja: The Ninja of the tool.
         more: The variables that the command adds.
         output: Where the details go, and what a dry run cannot know.
         targets: The targets to build; none is the default target.
     """
-    chosen, cmake = plan.chosen, Path(plan.command.args[0])
+    chosen, ninja = plan.chosen, plan.ninja
     if program.path not in ("", str(ninja.path)):
         output.detail(
             f"build program of {shown(chosen.place)}: {shown(program.path)} "
             f"({program.generator})"
         )
-    quiet = quiet_options(program, ninja, chosen.project, output)
+    options = quiet_options(program, ninja, chosen.project, output)
+    if chosen.own:
+        options += go_on_options(program)
+        if not program.generator:
+            tell_unknown_go_on(chosen.place, output)
+    if options:
+        options = ("--", *options)
     jobs = plan.arguments.jobs
-    return build_command(cmake, chosen, jobs, *quiet, targets=targets, variables=more)
-
-
-def _failure(step: str) -> ToolError:
-    return ToolError(
-        f"{step} failed; correct what is reported above and run the command again"
+    return build_command(
+        plan.cmake.path, chosen, jobs, *options, targets=targets, variables=more
     )
+
+
+def _failure(step: str, chosen: Build) -> ToolError:
+    helps = "correct what is reported above"
+    if not chosen.own:  # a command that brings a build along says itself what to run
+        helps += " and run the command again"
+    return ToolError(f"{step} failed; {helps}")
 
 
 def _several(chosen: Build, build_type: str, configuring: Command) -> ToolError:
@@ -638,11 +811,17 @@ def _several(chosen: Build, build_type: str, configuring: Command) -> ToolError:
         build_type: The first of them.
         configuring: The command that has configured the folder.
     """
+    problem = (
+        f"{shown(chosen.place)} has several configurations, which this command does not "
+        "build"
+    )
+    if chosen.own:
+        helps = "choose a generator with only one, such as Ninja"
+        return ToolError(f"{problem}; {helps}", Status.WRONG)
     cmake = Path(configuring.args[0])
     command = build_command(cmake, chosen, None, "--config", build_type)
     return ToolError(
-        f"{shown(chosen.place)} has several configurations, which this command does not "
-        "build; choose another preset, or build one of them with CMake: "
+        f"{problem}; choose another preset, or build one of them with CMake: "
         f"{command.text()}",
         Status.WRONG,
     )

@@ -1,4 +1,4 @@
-"""Which files a run of `format` is about, and which settings count for them."""
+"""Which files of a project a program looks at, and which settings count for them."""
 
 import errno
 import os
@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Final, NamedTuple
 
 from devflow4qt.cmake import CACHE
-from devflow4qt.folder import HOOK_VARIABLES, REPOSITORY
+from devflow4qt.folder import GIT_OPTIONS, NOT_FOR_GIT, REPOSITORY, RESERVED
 from devflow4qt.output import Output, Status, ToolError, shown
 from devflow4qt.process import Command, ask_bytes, stop_if_asked
 from devflow4qt.programs import programs_folder
@@ -26,6 +26,31 @@ class Language(Enum):
     C = auto()
     CXX = auto()
     CMAKE = auto()
+
+
+class Kind(Enum):
+    """What the files of a run are for."""
+
+    FORMAT = auto()
+    CLANG_TIDY = auto()
+
+
+class NoSettingsError(ToolError):
+    """No file has settings for its program, or there is no file.
+
+    Attributes:
+        reason: Which of both it is, in a few words, without how to write settings.
+    """
+
+    def __init__(self, message: str, reason: str) -> None:
+        super().__init__(message, Status.WRONG, reason=reason)
+
+
+class NoRepositoryError(ToolError):
+    """A project is in no git repository, so nobody can name its files."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, Status.WRONG)
 
 
 class Group(NamedTuple):
@@ -56,7 +81,7 @@ class LeftOut(NamedTuple):
 
 
 class Selection(NamedTuple):
-    """What is formatted, and what is not.
+    """What a program looks at, and what it does not.
 
     Attributes:
         groups: The files that count. No group is empty, and no two have the same settings
@@ -84,11 +109,19 @@ _LANGUAGES: Final = {
 # The names that the settings of each formatter can have. In a folder the first one counts.
 _CLANG_FORMAT_SETTINGS: Final = (".clang-format", "_clang-format")
 _GERSEMI_SETTINGS: Final = (".gersemirc",)
-_SETTINGS: Final = {
-    Language.C: _CLANG_FORMAT_SETTINGS,
-    Language.CXX: _CLANG_FORMAT_SETTINGS,
-    Language.CMAKE: _GERSEMI_SETTINGS,
+_CLANG_TIDY_SETTINGS: Final = (".clang-tidy",)
+_SETTINGS: Final[Mapping[Kind, Mapping[Language, tuple[str, ...]]]] = {
+    Kind.FORMAT: {
+        Language.C: _CLANG_FORMAT_SETTINGS,
+        Language.CXX: _CLANG_FORMAT_SETTINGS,
+        Language.CMAKE: _GERSEMI_SETTINGS,
+    },
+    Kind.CLANG_TIDY: dict.fromkeys((Language.C, Language.CXX), _CLANG_TIDY_SETTINGS),
 }
+# The names of sources that a compiler gets; clang-tidy sees headers only through these.
+_COMPILED: Final = (".c", ".cc", ".cpp", ".cxx", ".C")
+# The folder of a project that holds the builds of the tool.
+_BUILDS: Final = "build"
 _READ_BY_CLANG_FORMAT: Final = (*_CLANG_FORMAT_SETTINGS, ".clang-format-ignore")
 # All that a formatter reads in the folder of a file and in those above it.
 _READ: Final = {
@@ -110,7 +143,6 @@ _GENERATED: Final = (
     ".gitignore, or add the files to git"
 )
 
-_NAME_FILES: Final = "name only files that are there"  # which needs no git
 # In a warning of git about a file that says what to ignore: git then names all that this
 # file would leave out.
 _NOT_READ: Final = "unable to access '"
@@ -119,8 +151,69 @@ _NOT_READ: Final = "unable to access '"
 _IS_LINK: Final = f": {os.strerror(errno.ELOOP)}"
 
 
+class _Words(NamedTuple):
+    """What the messages of a run say that depends on its kind.
+
+    Attributes:
+        empty: Why a folder without a file is left out.
+        lacking: That no file has settings, in a few words.
+        no_settings: The same with what helps, and with `{project}` for the folder.
+    """
+
+    empty: str
+    lacking: str
+    no_settings: str
+
+
+class _Advice(NamedTuple):
+    """What helps when git does not name the files. Not every run can take their names.
+
+    Attributes:
+        no_repository: What helps outside of a repository.
+        no_git: What helps besides installing git.
+        instead: What helps besides when git cannot give its answer.
+    """
+
+    no_repository: str = ""
+    no_git: str = ""
+    instead: str = ""
+
+
+_NO_ADVICE: Final = _Advice()
+_NAME_FILES: Final = _Advice(
+    no_repository="; name the files to format",
+    no_git=", or name the files to format",
+    instead=", or name only files that are there",  # which needs no git
+)
+
+ABOVE: Final = "in its folder or above it in the repository"
+_WORDS: Final = {
+    Kind.FORMAT: _Words(
+        empty=_EMPTY,
+        lacking=(
+            "no C or C++ file has a .clang-format, and no CMake file a .gersemirc, "
+            f"{ABOVE}"
+        ),
+        no_settings=(
+            "no file in {project} has settings for its formatter; put a .clang-format "
+            "for C and C++, such as one with the line BasedOnStyle: LLVM, or a "
+            ".gersemirc, which can be empty, for CMake into this folder"
+        ),
+    ),
+    Kind.CLANG_TIDY: _Words(
+        empty="it has no C or C++ source, or git ignores it; see .gitignore",
+        lacking=f"no C or C++ source has a .clang-tidy {ABOVE}",
+        no_settings=(
+            "no C or C++ source in {project} has settings for clang-tidy; put a "
+            ".clang-tidy, such as one with the line Checks: 'bugprone-*', into this "
+            "folder"
+        ),
+    ),
+}
+
+
 def select(project: Path, names: Sequence[str] | None, output: Output) -> Selection:
-    """Return the files of a run.
+    """Return the files of a run of `format`.
 
     Args:
         project: The folder of the project.
@@ -130,25 +223,138 @@ def select(project: Path, names: Sequence[str] | None, output: Output) -> Select
 
     Raises:
         Stopped: A signal has asked the tool to stop.
-        ToolError: A path is wrong, git gives no list, or no file of the whole project
-            counts or has settings.
+        NoRepositoryError: The files of a folder count, and it is in no repository.
+        NoSettingsError: No file of the whole project counts or has settings.
+        ToolError: A path is wrong, or git gives no list.
+    """
+    return _select(project, names, Kind.FORMAT, _NAME_FILES, output)
+
+
+def select_for(project: Path, kind: Kind, output: Output) -> Selection:
+    """Return the files of the whole project that a kind of program looks at.
+
+    For a run in which nobody can name a file, so no message advises to do it.
+
+    Args:
+        project: The folder of the project.
+        kind: Which names and which settings count.
+        output: Where the message of a git that fails goes.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        NoRepositoryError: The project is in no repository.
+        NoSettingsError: No file counts or has settings.
+        ToolError: Git is not there, or gives no list.
+    """
+    return _select(project, None, kind, _NO_ADVICE, output)
+
+
+def has_settings_without_git(project: Path, kind: Kind) -> bool:
+    """Whether a kind of program has settings for which git would have to name the files.
+
+    They are looked for in the folder of the project, without its build folders and other
+    repositories, and above it up to the root of the git work tree.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
     """
     project = real_path(project)
-    run = _Run(project, output)
+    folders = _Folders(_repository_of(project) or project, project)
+    wanted = set(_SETTINGS[kind].values())
+    for folder, below, _ in os.walk(project):
+        stop_if_asked()
+        path = Path(folder)
+        around = folders[path]
+        is_build = path != project and _is_seen((path / CACHE).is_file)
+        if around.is_foreign or around.is_of_the_tool or is_build:
+            below.clear()
+            continue
+        if wanted & around.settings.keys():
+            return True
+        if REPOSITORY in below:
+            below.remove(REPOSITORY)  # git keeps its data there
+    return False
+
+
+def files_of_the_project(project: Path, output: Output) -> frozenset[Path]:
+    """Return all files of a project that git tracks or would add, as absolute paths.
+
+    Whatever their names are, and also those that git names but the disk does not have.
+    Nothing below the folder `build` of the project is among them.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        NoRepositoryError: The project is in no repository.
+        ToolError: Git is not there, or gives no list.
+    """
+    project = real_path(project)
+    builds, git = project / _BUILDS, _git_of(project, output)
+    found = git.tracked((project,)) | git.untracked((project,))
+    return frozenset(path for path in found if builds not in path.parents)
+
+
+def files_that_count(project: Path, output: Output) -> frozenset[Path]:
+    """Return the files of a project in which a finding counts, as absolute paths.
+
+    These are all that git tracks, and those that it would add, but for what a build has
+    made: that is below a folder with a `CMakeCache.txt`, whatever its name is, or in one
+    of the folders below `build` that the tool keeps for itself.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        NoRepositoryError: The project is in no repository.
+        ToolError: Git is not there, or gives no list.
+    """
+    project = real_path(project)
+    git = _git_of(project, output)
+    folders = _Folders(_repository_of(project) or project, project)
+    of_the_tool = {project / _BUILDS / name for name in RESERVED}
+    added = (
+        path
+        for path in git.untracked((project,))
+        if not folders[path.parent].is_build and of_the_tool.isdisjoint(path.parents)
+    )
+    return frozenset(git.tracked((project,)).union(added))
+
+
+def clang_tidy_settings_above(path: Path) -> Path | None:
+    """Return the settings of clang-tidy nearest to a file that is in no group.
+
+    That is a header: the sources with their settings are in the groups of `select_for()`.
+
+    Args:
+        path: The absolute path of the file, its links resolved.
+
+    Returns:
+        The settings file; None when there is none up to the root of the work tree.
+    """
+    for folder in path.parents:
+        if settings := _settings_in(folder).get(_CLANG_TIDY_SETTINGS):
+            return settings
+        if _has_repository(folder):
+            break
+    return None
+
+
+def _select(
+    project: Path,
+    names: Sequence[str] | None,
+    kind: Kind,
+    advice: _Advice,
+    output: Output,
+) -> Selection:
+    """Do what `select()` does, for the files of a kind of program."""
+    project = real_path(project)
+    run = _Run(project, kind, advice, output)
     run.take_folders((project,) if names is None else run.take_names(names))
     if names is None and not run.files:
-        raise ToolError(
-            f"no file in {shown(project)} counts: {'; '.join(run.left_out)}",
-            Status.WRONG,
-        )
+        message = f"no file in {shown(project)} counts: {'; '.join(run.left_out)}"
+        raise NoSettingsError(message, message)
     groups = run.groups()
     if names is None and not groups:
-        raise ToolError(
-            f"no file in {shown(project)} has settings for its formatter; put a "
-            ".clang-format for C and C++, such as one with the line BasedOnStyle: LLVM, "
-            "or a .gersemirc, which can be empty, for CMake into this folder",
-            Status.WRONG,
-        )
+        words = _WORDS[kind]
+        message = words.no_settings.format(project=shown(project))
+        raise NoSettingsError(message, words.lacking)
     left_out = (
         LeftOut(why, tuple(sorted(paths))) for why, paths in run.left_out.items()
     )
@@ -181,8 +387,10 @@ def _content(path: Path) -> bytes | str:
         return str(error.strerror)
 
 
-def _language(path: Path) -> Language | None:
+def _language(path: Path, kind: Kind) -> Language | None:
     """Return the language of a file by its name; None when it does not count."""
+    if kind is Kind.CLANG_TIDY:
+        return _LANGUAGES[path.suffix] if path.suffix in _COMPILED else None
     if path.name == _CMAKE_LISTS:
         return Language.CMAKE
     return _LANGUAGES.get(path.suffix)
@@ -211,7 +419,7 @@ class _Folder(NamedTuple):
         is_foreign: It is in another repository than the root.
         is_build: CMake has configured a build in it or above it.
         is_of_the_tool: It is that of the installed programs of the tool, or below it.
-        settings: The nearest settings file of a formatter, by the names of such files.
+        settings: The nearest settings file of a program, by the names of such files.
     """
 
     is_outside: bool
@@ -286,10 +494,10 @@ def _is_seen(question: Callable[[], bool]) -> bool:
 
 
 def _settings_in(folder: Path) -> dict[tuple[str, ...], Path]:
-    """Return the settings file of each formatter that stands in a folder itself."""
+    """Return the settings file of each program that stands in a folder itself."""
     return {
         names: folder / name
-        for names in (_CLANG_FORMAT_SETTINGS, _GERSEMI_SETTINGS)
+        for names in (_CLANG_FORMAT_SETTINGS, _GERSEMI_SETTINGS, _CLANG_TIDY_SETTINGS)
         for name in reversed(names)
         if _is_settings(folder / name)
     }
@@ -313,12 +521,18 @@ class _Run:
         left_out: The paths that the user has to hear about, by the reason.
     """
 
-    def __init__(self, project: Path, output: Output) -> None:
+    def __init__(
+        self, project: Path, kind: Kind, advice: _Advice, output: Output
+    ) -> None:
         """Look for the repository of a project, in whose path is no link."""
-        repository = next(filter(_has_repository, (project, *project.parents)), None)
+        repository = _repository_of(project)
         self._project = project
+        self._kind = kind
+        self._advice = advice
         self._root = repository or project
-        self._git = _Git(project, output, _find_git()) if repository else None
+        self._git = (
+            _Git(project, output, _find_git(), advice.instead) if repository else None
+        )
         self._folders = _Folders(self._root, project)
         self._holders = {project, *project.parents}
         self.files: dict[Path, Language] = {}
@@ -330,7 +544,7 @@ class _Run:
         for name in names:
             stop_if_asked()
             path, mode = self._find(name)
-            language = _language(path)
+            language = _language(path, self._kind)
             if mode is None:
                 missing[path] = name
             elif reason := self._why_not(path, mode):
@@ -423,23 +637,15 @@ class _Run:
         if not folders:
             return
         if self._git is None:
-            raise ToolError(
-                f"{shown(self._project)} is in no git repository, and only git tells "
-                "which files of a folder count; name the files to format",
-                Status.WRONG,
-            )
+            raise _no_repository(self._project, self._advice.no_repository)
         if not self._git.program:
-            raise ToolError(
-                "git is not there, and only git tells which files of a folder count; "
-                "install git, or name the files to format",
-                Status.MISSING,
-            )
+            raise _no_git(self._advice.no_git)
         tracked = self._git.tracked(folders)
         wanted = tracked | self.files.keys()  # not only something that a build has made
         not_empty = set[Path]()
         for path in tracked | self._git.untracked(folders):
             stop_if_asked()
-            language, around = _language(path), self._folders[path.parent]
+            language, around = _language(path, self._kind), self._folders[path.parent]
             if language is None or around.is_link or around.is_of_the_tool:
                 continue
             if not _is_file(path):
@@ -452,13 +658,13 @@ class _Run:
             else:
                 self.files[path] = language
         if empty := set(folders) - _with_parents(not_empty):
-            self.left_out[_EMPTY].update(empty)
+            self.left_out[_WORDS[self._kind].empty].update(empty)
 
     def groups(self) -> tuple[Group, ...]:
         """Return the files with settings, and leave out the others."""
         found = defaultdict[tuple[Path, Language], list[Path]](list)
         for path, language in sorted(self.files.items()):
-            names = _SETTINGS[language]
+            names = _SETTINGS[self._kind][language]
             settings = self._folders[path.parent].settings.get(names)
             if settings is None:
                 kind = "CMake" if language is Language.CMAKE else "C and C++"
@@ -469,6 +675,47 @@ class _Run:
             else:
                 found[settings, language].append(path)
         return tuple(Group(*key, tuple(paths)) for key, paths in found.items())
+
+
+def _repository_of(folder: Path) -> Path | None:
+    """Return the root of the git work tree around a folder; None when there is none."""
+    return next(filter(_has_repository, (folder, *folder.parents)), None)
+
+
+def _no_repository(project: Path, helps: str) -> NoRepositoryError:
+    """Return the end of a run that needs the files of a project outside of git."""
+    return NoRepositoryError(
+        f"{shown(project)} is in no git repository, and only git tells which files of a "
+        f"folder count{helps}"
+    )
+
+
+def _no_git(helps: str) -> ToolError:
+    """Return the end of a run that needs git on a computer without it."""
+    return ToolError(
+        "git is not there, and only git tells which files of a folder count; install "
+        f"git{helps}",
+        Status.MISSING,
+    )
+
+
+def _git_of(project: Path, output: Output) -> "_Git":
+    """Return git for the questions about all files of a project.
+
+    Args:
+        project: The folder of the project, its links resolved.
+        output: Where messages of git go.
+
+    Raises:
+        NoRepositoryError: The project is in no repository.
+        ToolError: Git is not there.
+    """
+    if _repository_of(project) is None:
+        raise _no_repository(project, "")
+    program = _find_git()
+    if program is None:
+        raise _no_git("")
+    return _Git(project, output, program)
 
 
 def _find_git() -> str | None:
@@ -488,11 +735,13 @@ class _Git:
         project: The folder of the project, in which git starts.
         output: Where messages of git go.
         program: The path of git; None when it is not there, and then nothing can be asked.
+        instead: What a message says besides that helps without an answer of git.
     """
 
     project: Path
     output: Output
     program: str | None
+    instead: str = ""
 
     def tracked(self, paths: Iterable[Path]) -> set[Path]:
         """Return the names in the index that are one of the paths or below it."""
@@ -523,18 +772,17 @@ class _Git:
 
     def _command(self, *question: str, paths: Iterable[Path] = ()) -> Command:
         names = [os.path.relpath(path, self.project) for path in paths]
-        # Otherwise git starts the program that this setting can name.
         assert self.program is not None  # noqa: S101 - see `program`
-        start = (self.program, "-c", "core.fsmonitor=false", "--literal-pathspecs")
+        start = (self.program, *GIT_OPTIONS)
         return Command(
             (*start, *question, *(("--", *names) if names else ())),
             self.project,
             # Its warnings are read, so nobody may have translated them.
-            {**dict.fromkeys(HOOK_VARIABLES), "LC_ALL": ("C",)},
+            {**dict.fromkeys(NOT_FOR_GIT), "LC_ALL": ("C",)},
         )
 
     def _ask(self, command: Command) -> subprocess.CompletedProcess[bytes]:
-        return ask_bytes(command, helps=f"try it again, or {_NAME_FILES}")
+        return ask_bytes(command, helps=f"try it again{self.instead}")
 
     def _names(
         self, command: Command, answer: subprocess.CompletedProcess[bytes]
@@ -550,13 +798,13 @@ class _Git:
             self.output.failure(command.text(), errors)
             raise ToolError(
                 f"git cannot read the repository of {shown(self.project)}; see its "
-                f"message above, or {_NAME_FILES}"
+                f"message above{self.instead}"
             )
         for line in errors.splitlines():
             if _NOT_READ in line and not line.endswith(_IS_LINK):
                 raise ToolError(
-                    f"git cannot read what it has to ignore: {shown(line)}; correct this, "
-                    f"or {_NAME_FILES}"
+                    f"git cannot read what it has to ignore: {shown(line)}; correct this"
+                    f"{self.instead}"
                 )
             self.output.notice(f"git says: {shown(line)}")
         return {

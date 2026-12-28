@@ -9,7 +9,7 @@ from typing import IO, Final
 
 import pytest
 
-from devflow4qt import clang_format, formatters
+from devflow4qt import clang_format
 from devflow4qt.clang_format import ClangFormat
 from devflow4qt.formatters import Refusal, Result
 from devflow4qt.output import Output, Status, ToolError
@@ -408,7 +408,7 @@ def test_the_order_of_the_results(
     tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The first file is done last, and still comes first."""
-    monkeypatch.setattr(formatters, "_processors", lambda: 2)
+    monkeypatch.setattr("devflow4qt.at_once.processors", lambda: 2)
     done = tmp_path / "b is done"
     formatter = stand_in(
         tmp_path,

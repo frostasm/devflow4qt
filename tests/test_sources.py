@@ -13,8 +13,27 @@ import pytest
 from devflow4qt import sources
 from devflow4qt.output import Output, Status, Stopped, ToolError
 from devflow4qt.process import Command, ask_bytes, stop_by_signals
-from devflow4qt.sources import Group, Language, LeftOut, Selection, select
-from tests.support import git, git_project, not_as_root, write_project
+from devflow4qt.sources import (
+    Group,
+    Kind,
+    Language,
+    LeftOut,
+    NoRepositoryError,
+    NoSettingsError,
+    Selection,
+    files_of_the_project,
+    files_that_count,
+    has_settings_without_git,
+    select,
+    select_for,
+)
+from tests.support import (
+    PATHSPEC_VARIABLES,
+    git,
+    git_project,
+    not_as_root,
+    write_project,
+)
 
 pytestmark = pytest.mark.usefixtures("home")
 
@@ -886,6 +905,16 @@ def test_a_hook_in_a_linked_worktree(
     assert left_out(selection, worktree) == {REMOVED: ["app/src/old.cpp"]}
 
 
+@pytest.mark.parametrize("variable", PATHSPEC_VARIABLES)
+def test_a_variable_that_changes_how_git_reads_a_name(
+    variable: str, demo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git refuses each of them beside `--literal-pathspecs`."""
+    expected = select(demo, ["src"], Output())
+    monkeypatch.setenv(variable, "1")
+    assert select(demo, ["src"], Output()) == expected
+
+
 def test_a_program_that_the_settings_of_git_name(demo: Path) -> None:
     """Git starts the one of `core.fsmonitor` to look for changes."""
     program, mark = demo / ".git/monitor", demo / ".git/started"
@@ -1052,3 +1081,335 @@ def test_no_file_counts(more: Mapping[str, str], reason: str, tmp_path: Path) ->
     project = write_project(root / "app")
     expected = f"no file in {project} counts: {reason}"
     assert failure(project) == (Status.WRONG, expected)
+
+
+# --- The sources for clang-tidy
+
+TIDY: Final = ".clang-tidy"
+NO_TIDY_SETTINGS: Final = (
+    "has settings for clang-tidy; put a .clang-tidy, such as one with the line "
+    "Checks: 'bugprone-*', into this folder"
+)
+# How the error of a project without settings begins, in a few words.
+ABOVE: Final = "in its folder or above it in the repository"
+
+
+def refusal_for(project: Path, kind: Kind) -> ToolError:
+    with pytest.raises(ToolError) as error:
+        select_for(project, kind, Output())
+    return error.value
+
+
+def test_the_sources_for_clang_tidy(tmp_path: Path) -> None:
+    """Those that a compiler gets: no header, nothing of CMake, no module."""
+    sources_of_a_compiler = ("a.C", "a.c", "a.cc", "a.cpp", "a.cxx", "x/b.cpp")
+    others = (
+        *("a.h", "a.hh", "a.hpp", "a.hxx", "a.inl", "a.ipp", "a.tpp", "a.ixx"),
+        *("a.cppm", "a.cmake", "a.CPP", "a.qml"),
+    )
+    names = (TIDY, f"x/{TIDY}", *sources_of_a_compiler, *others)
+    project = git_project(tmp_path / "demo", {**SETTINGS, **dict.fromkeys(names, "")})
+    assert select_for(project, Kind.CLANG_TIDY, Output()) == Selection(
+        (
+            Group(
+                project / TIDY,
+                CXX,
+                tuple(project / name for name in ("a.C", "a.cc", "a.cpp", "a.cxx")),
+            ),
+            Group(project / TIDY, C, (project / "a.c",)),
+            Group(project / "x" / TIDY, CXX, (project / "x/b.cpp",)),
+        )
+    )
+
+
+def test_the_files_for_format_are_those_of_select(demo: Path) -> None:
+    write(demo, TIDY, "src/b.h")
+    assert select_for(demo, Kind.FORMAT, Output()) == select(demo, None, Output())
+
+
+def test_the_places_of_the_sources_for_clang_tidy(tmp_path: Path) -> None:
+    """The same as for `format`: links, other repositories, builds, ignored files."""
+    project = git_project(tmp_path / "demo", {f"src/{TIDY}": "", "src/a.cpp": ""})
+    add_submodule(project, "src/sub", tmp_path / "library")
+    (project / "src/link.cpp").symlink_to("a.cpp")
+    (project / ".gitignore").write_text("gen/\n", encoding="utf-8")
+    write(project, "build/CMakeCache.txt", "build/moc_a.cpp", "gen/b.cpp", "c.cpp")
+    selection = select_for(project, Kind.CLANG_TIDY, Output())
+    assert files(selection, project) == {(f"src/{TIDY}", CXX): ["src/a.cpp"]}
+    assert left_out(selection, project) == {
+        GENERATED: ["build/moc_a.cpp"],
+        f"no {TIDY} for C and C++ in the folder or above it, up to {project}": [
+            "c.cpp"
+        ],
+    }
+
+
+def test_no_source_has_settings_for_clang_tidy(tmp_path: Path) -> None:
+    """Also when only a folder above the repository has some."""
+    write(tmp_path, TIDY)
+    project = git_project(tmp_path / "demo", {**SETTINGS, "a.cpp": ""})
+    error = refusal_for(project, Kind.CLANG_TIDY)
+    assert (error.status, str(error)) == (
+        Status.WRONG,
+        f"no C or C++ source in {project} {NO_TIDY_SETTINGS}",
+    )
+    assert isinstance(error, NoSettingsError)
+    assert error.reason == f"no C or C++ source has a .clang-tidy {ABOVE}"
+
+
+def test_no_source_at_all_for_clang_tidy(tmp_path: Path) -> None:
+    project = git_project(tmp_path / "demo", {TIDY: "", "a.h": ""})
+    error = refusal_for(project, Kind.CLANG_TIDY)
+    text = (
+        f"no file in {project} counts: it has no C or C++ source, or git ignores it; "
+        "see .gitignore"
+    )
+    assert (error.status, str(error)) == (Status.WRONG, text)
+    assert isinstance(error, NoSettingsError)
+    assert error.reason == text
+
+
+@pytest.mark.parametrize(
+    ("files_of_it", "reason"),
+    [
+        (
+            {},
+            "no file in {} counts: it has no C, C++ or CMake file, or git ignores it; "
+            "see .gitignore",
+        ),
+        (
+            {"a.cpp": ""},
+            "no C or C++ file has a .clang-format, and no CMake file a .gersemirc, "
+            f"{ABOVE}",
+        ),
+    ],
+    ids=["none", "no settings"],
+)
+def test_format_says_that_there_are_no_settings(
+    files_of_it: Mapping[str, str], reason: str, tmp_path: Path
+) -> None:
+    """By an error of its own, with the same words."""
+    project = git_project(tmp_path / "demo", files_of_it)
+    (project / "CMakeLists.txt").unlink()
+    if files_of_it:
+        write(project, "CMakeLists.txt")
+    error = refusal_for(project, Kind.FORMAT)
+    assert (str(error), error.status) == (failure(project)[1], Status.WRONG)
+    assert isinstance(error, NoSettingsError)
+    assert error.reason == reason.format(project)
+
+
+# Nobody can name a file for a run that `select_for()` serves, so no message advises it.
+
+
+@pytest.mark.parametrize("kind", Kind)
+def test_an_error_of_its_own_outside_of_a_repository(
+    kind: Kind, tmp_path: Path
+) -> None:
+    project = write_project(tmp_path / "demo", files={**SETTINGS, TIDY: ""})
+    error = refusal_for(project, kind)
+    assert (type(error), error.status, str(error)) == (
+        NoRepositoryError,
+        Status.WRONG,
+        f"{project} is in no git repository, and only git tells which files of a folder "
+        "count",
+    )
+
+
+@pytest.mark.parametrize("kind", Kind)
+def test_the_whole_project_on_a_computer_without_git(
+    kind: Kind, demo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(demo / "empty"))
+    error = refusal_for(demo, kind)
+    assert (type(error), error.status, str(error)) == (
+        ToolError,
+        Status.MISSING,
+        "git is not there, and only git tells which files of a folder count; install "
+        "git",
+    )
+
+
+@pytest.mark.parametrize("kind", Kind)
+def test_the_whole_project_in_a_damaged_repository(kind: Kind, demo: Path) -> None:
+    damage_the_index(demo)
+    error = refusal_for(demo, kind)
+    assert (type(error), error.status, str(error)) == (
+        ToolError,
+        Status.FAILED,
+        f"git cannot read the repository of {demo}; see its message above",
+    )
+
+
+# --- Settings without git
+
+# A settings file of each name, and the kinds of run that it switches on.
+SWITCHES: Final = {
+    ".clang-format": {Kind.FORMAT},
+    "_clang-format": {Kind.FORMAT},
+    ".gersemirc": {Kind.FORMAT},
+    TIDY: {Kind.CLANG_TIDY},
+    ".clang-format-ignore": set[Kind](),
+}
+
+
+def switched_on(project: Path) -> set[Kind]:
+    return {kind for kind in Kind if has_settings_without_git(project, kind)}
+
+
+@pytest.mark.parametrize(("name", "kinds"), SWITCHES.items())
+@pytest.mark.parametrize("place", ["", "src/deep/", "../"])
+def test_settings_that_are_found_without_git(
+    name: str,
+    kinds: set[Kind],
+    place: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In the project and below it, and above it in its repository."""
+    root = tmp_path / "repository"
+    project = write_project(root / "app", files={"src/deep/a.cpp": ""})
+    git(root, "init", "--quiet")
+    write(project, f"{place}{name}")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert switched_on(project) == kinds
+
+
+@pytest.mark.parametrize(
+    "place",
+    [
+        "../../",  # above the repository
+        "build/dev/",  # in a build
+        "build/dev/x/",
+        "sub/",  # in another repository
+        "link/",  # behind a link
+        ".git/",
+    ],
+)
+def test_settings_that_do_not_count_without_git(place: str, tmp_path: Path) -> None:
+    root = tmp_path / "repository"
+    project = write_project(root / "app")
+    git(root, "init", "--quiet")
+    write(project, "build/dev/CMakeCache.txt")
+    git_project(project / "sub")
+    (tmp_path / "other").mkdir()
+    (project / "link").symlink_to(tmp_path / "other")
+    write(project, f"{place}.clang-format", f"{place}{TIDY}")
+    assert switched_on(project) == set()
+
+
+def test_settings_of_a_build_in_the_folder_of_the_sources(tmp_path: Path) -> None:
+    """Git could name its files that it tracks."""
+    project = write_project(tmp_path / "demo")
+    write(project, "CMakeCache.txt", TIDY)
+    assert switched_on(project) == {Kind.CLANG_TIDY}
+
+
+def test_settings_behind_a_link_to_a_file(tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo")
+    write(tmp_path, "shared")
+    (project / "src").mkdir()
+    (project / "src" / TIDY).symlink_to(tmp_path / "shared")
+    assert switched_on(project) == {Kind.CLANG_TIDY}
+
+
+def test_no_settings_in_the_programs_of_the_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = write_project(tmp_path / "demo")
+    monkeypatch.setenv("XDG_DATA_HOME", str(project / "data"))
+    write(project, f"data/devflow4qt/programs/x/{TIDY}")
+    assert switched_on(project) == set()
+
+
+# --- All files of a project
+
+
+def test_all_files_that_git_names(tmp_path: Path) -> None:
+    """Of the project, tracked or not ignored, and none below its folder `build`.
+
+    Also those of a build in another folder, which a run can have changed.
+    """
+    root = git_project(tmp_path / "repository", {"beside.txt": ""})
+    project = write_project(root / "app", files={"gone.txt": "", "tracked.log": ""})
+    write(project, "build/tracked.txt")
+    git(root, "add", "--all")
+    (project / ".gitignore").write_text("*.log\n", encoding="utf-8")
+    (project / "gone.txt").unlink()
+    write(project, "new.txt", "new.log", "build/new.txt", "src/build/a.txt", "a\nb")
+    write(project, "out/CMakeCache.txt", "out/made.h")
+    names = (
+        *(".gitignore", "CMakeLists.txt", "a\nb", "gone.txt", "new.txt"),
+        *("out/CMakeCache.txt", "out/made.h", "src/build/a.txt", "tracked.log"),
+    )
+    assert files_of_the_project(project, Output()) == frozenset(
+        project / name for name in names
+    )
+
+
+def test_the_files_whose_findings_count(tmp_path: Path) -> None:
+    """All but what a build has made, whatever the folders are called."""
+    root = git_project(tmp_path / "repository", {"build/beside.txt": ""})
+    project = write_project(root / "app")
+    tracked = ("build/a.h", "build/check/a.h", "build/dev/a.h", "out/a.h")
+    write(project, *tracked)
+    git(root, "add", "--all")
+    new = ("b.cpp", "build/b.h", "build/deep/check/b.h", "src/build/check/b.h")
+    write(project, *new)
+    write(project, "build/dev/CMakeCache.txt", "build/dev/b.h", "build/dev/deep/b.h")
+    write(project, "out/CMakeCache.txt", "out/b.h")
+    # Those of the tool have no such file yet, or not any more.
+    write(project, *(f"build/{name}/b.h" for name in ("check", "install", "pre-push")))
+    names = ("CMakeLists.txt", *tracked, *new)
+    assert files_that_count(project, Output()) == frozenset(
+        project / name for name in names
+    )
+
+
+def test_the_files_whose_findings_count_behind_a_link(
+    demo: Path, tmp_path: Path
+) -> None:
+    (tmp_path / "link").symlink_to(demo)
+    names = (".clang-format", ".gersemirc", "CMakeLists.txt", "src/a.cpp")
+    found = files_that_count(tmp_path / "link", Output())
+    assert found == frozenset(demo / name for name in names)
+
+
+def test_no_new_file_counts_in_a_project_below_a_build(tmp_path: Path) -> None:
+    """The folder with the `CMakeCache.txt` can be above the project."""
+    root = git_project(tmp_path / "repository", {"out/app/CMakeLists.txt": ""})
+    write(root, "out/CMakeCache.txt", "out/app/new.cpp")
+    project = root / "out/app"
+    assert files_that_count(project, Output()) == {project / "CMakeLists.txt"}
+
+
+def test_all_files_of_a_project_behind_a_link(demo: Path, tmp_path: Path) -> None:
+    (tmp_path / "link").symlink_to(demo)
+    names = (".clang-format", ".gersemirc", "CMakeLists.txt", "src/a.cpp")
+    found = files_of_the_project(tmp_path / "link", Output())
+    assert found == frozenset(demo / name for name in names)
+
+
+def test_no_list_of_files_without_a_repository(tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo")
+    with pytest.raises(NoRepositoryError) as error:
+        files_of_the_project(project, Output())
+    assert str(error.value).startswith(f"{project} is in no git repository, and only ")
+
+
+def test_no_list_of_files_without_git(
+    demo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(demo / "empty"))
+    with pytest.raises(ToolError) as error:
+        files_of_the_project(demo, Output())
+    assert error.value.status == Status.MISSING
+
+
+def test_no_list_of_files_in_a_damaged_repository(demo: Path) -> None:
+    damage_the_index(demo)
+    with pytest.raises(ToolError) as error:
+        files_of_the_project(demo, Output())
+    assert str(error.value) == (
+        f"git cannot read the repository of {demo}; see its message above"
+    )

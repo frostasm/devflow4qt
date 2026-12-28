@@ -1,0 +1,45 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the requirements of check after a second review"
+note: >-
+  Tried for it with clang-tidy 18.1.3 and 23.1.8, GCC 13.3 and CMake: `--dump-config` without settings has `WarningsAsErrors: ''` in both and `HeaderFilterRegex: ''` or `'.*'`; a copy of the commands without `-Werror`, `-Werror=NAME` and the options that clang does not know
+  gives the same findings and ends with 0 for a clean file; a unity build has only the commands of its own files.
+  The first review counted as taken over what no text had: `HeaderFilterRegex`, a failed installation and unity builds. They are in now.
+findings: 43
+taken_over: all others
+same:
+  - [claude-opus-5-6 C1, gpt-6.3-astra I13]
+  - [claude-opus-5-6 C2, gpt-6.3-astra C03]
+  - [claude-opus-5-6 I1, gpt-6.3-astra I06]
+  - [claude-opus-5-6 I2, gpt-6.3-astra I05]
+  - [claude-opus-5-6 I3, gpt-6.3-astra I12]
+  - [claude-opus-5-6 I4, gpt-6.3-astra I08 and I09]
+  - [claude-opus-5-6 I5, gpt-6.3-astra I09]
+  - [claude-opus-5-6 I7, gpt-6.3-astra I01]
+  - [claude-opus-5-6 I11, gpt-6.3-astra I11]
+  - [claude-opus-5-6 M1, gpt-6.3-astra I03]
+  - [claude-opus-5-6 M6, gpt-6.3-astra I04]
+  - [claude-opus-5-6 M7, gpt-6.3-astra C04]
+  - [claude-opus-5-6 M8, gpt-6.3-astra I07]
+rejected:
+  - finding: gpt-6.3-astra C01, in part
+    reason: >-
+      A mounted folder is refused now. Files that a user leaves in a build of `check` are removed: nobody can tell them from what the build has made, the page about the project reserves this folder for the tool, and the help says it. The other reviewer accepts this.
+  - finding: gpt-6.3-astra C02
+    reason: >-
+      On a file system without locks `check` goes on with a notice, which the requirement names now. Refusing would take the command from everybody with such a disk, for the rare case of two runs at the same time, which can only harm folders of the tool. The other reviewer agrees.
+  - finding: gpt-6.3-astra C03, in part
+    reason: >-
+      The step fails when no program of a test has the sanitizer, not when one of them lacks it: a project can leave a single test out, and the result names it.
+  - finding: gpt-6.3-astra C04, in part
+    reason: >-
+      A target with `EXPORT_COMPILE_COMMANDS=OFF` was left out by the project itself, so a notice names its sources. Only a unity build, which nobody chooses for this, fails the step.
+  - finding: gpt-6.3-astra I08, in part
+    reason: >-
+      No notice for a name in `WarningsAsErrors` that fits no check: the line of the step has the number of the findings that are no errors.
+  - finding: gpt-6.3-astra I10, in part
+    reason: >-
+      An option such as `-fno-weak` changes which code is compiled, but hardly any project has one. It is left out with a notice, and does not fail the step.
+  - finding: gpt-6.3-astra, two qualifications of section 6, in part
+    reason: >-
+      The last line says now that files have changed. The Qt of the build `dev` is only asked for when nobody names one, as the requirement said already.

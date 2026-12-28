@@ -26,7 +26,7 @@ context: |
 
 rules:
   proposal:
-    - One command is one change with one capability, so that a review stays small. `hook` belongs to `check`. The parts `qt`,
+    - One command is one change with one capability, so that a review stays small. The parts `qt`,
       `system` and `vscode` of `setup` are changes of their own. What holds for all commands is in the capability `cli`, and a command only says what is special about it.
   specs:
     - Describe what a user or an agent can observe, not how the code is divided.

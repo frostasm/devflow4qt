@@ -1,0 +1,37 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "fix: correct check after a second review of its code"
+note: >-
+  The findings were read in the code. Neither reviewer could write a file, so none of them has run the command.
+findings: 22
+taken_over: all others
+same:
+  - [gpt-6.3-astra C2, claude-sonnet-5-6 B]
+  - [gpt-6.3-astra C3, claude-sonnet-5-6 F]
+  - [gpt-6.3-astra I8, claude-sonnet-5-6 A]
+  - [gpt-6.3-astra M3, claude-sonnet-5-6 C and D, in part]
+rejected:
+  - finding: gpt-6.3-astra C1
+    reason: >-
+      Somebody moves the storage of the own repository into a folder that belongs to the tool. As with C4 of the first round, the help says that everything in it is removed, and nobody can tell what a user has put there from what the build has made.
+  - finding: gpt-6.3-astra C3, the compiler that only PATH finds
+    reason: >-
+      GCC in a folder that an earlier check has made, and this folder in PATH.
+  - finding: gpt-6.3-astra I1
+    reason: >-
+      Somebody exchanges a folder of the tool in the microseconds between two calls. The new file would lie in an empty folder of the same user.
+  - finding: gpt-6.3-astra I2
+    reason: >-
+      It needs a folder of an earlier check, no CMake on the same computer, and a preset that needs a file in this folder. The dry run changes nothing, and a real run refuses.
+  - finding: gpt-6.3-astra I6
+    reason: >-
+      The copy of the commands disappears only when somebody removes it during the run, or when a later check has failed before clang-tidy; then its own error comes first.
+  - finding: gpt-6.3-astra I7
+    reason: >-
+      Only a command of the project that reads CXXFLAGS itself would notice it, because CMake has kept the flags of the configuring. Naming all variables in every printed line would make each of them three times as long.
+  - finding: gpt-6.3-astra M3, the tests of a Debug build
+    reason: >-
+      The table says what switches the step on, not that both builds have the same tests.
+  - finding: gpt-6.3-astra M5
+    reason: >-
+      Milliseconds, and only after a failure.
