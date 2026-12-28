@@ -14,6 +14,7 @@ from devflow4qt import sources
 from devflow4qt.output import Output, Status, Stopped, ToolError
 from devflow4qt.process import Command, ask_bytes, stop_by_signals
 from devflow4qt.sources import (
+    C_AND_CPP,
     Group,
     Kind,
     Language,
@@ -23,10 +24,14 @@ from devflow4qt.sources import (
     Selection,
     files_of_the_project,
     files_that_count,
+    git_of,
     has_settings_without_git,
+    is_c_or_cpp,
     select,
     select_for,
+    would_add,
 )
+from tests.samples_push import complaint
 from tests.support import (
     PATHSPEC_VARIABLES,
     git,
@@ -869,9 +874,11 @@ def test_the_language_of_git(demo: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         monkeypatch.setenv(name, "de")
     languages = []
 
-    def ask(command: Command, *, helps: str) -> subprocess.CompletedProcess[bytes]:
+    def ask(
+        command: Command, *, limit: float, helps: str
+    ) -> subprocess.CompletedProcess[bytes]:
         languages.append(command.environment(os.environ)["LC_ALL"])
-        return ask_bytes(command, helps=helps)
+        return ask_bytes(command, limit=limit, helps=helps)
 
     monkeypatch.setattr(sources, "ask_bytes", ask)
     select(demo, None, Output())
@@ -939,11 +946,13 @@ def test_git_is_asked_once_for_all(demo: Path, monkeypatch: pytest.MonkeyPatch) 
     git(demo, "rm", "--quiet", "-r", "src/1", "src/2")
     asked = []
 
-    def ask(command: Command, *, helps: str) -> subprocess.CompletedProcess[bytes]:
+    def ask(
+        command: Command, *, limit: float, helps: str
+    ) -> subprocess.CompletedProcess[bytes]:
         asked.append(
             [part for part in command.args if part.startswith(("ls-", "--c", "--o"))]
         )
-        return ask_bytes(command, helps=helps)
+        return ask_bytes(command, limit=limit, helps=helps)
 
     monkeypatch.setattr(sources, "ask_bytes", ask)
     select(demo, ["src/a.cpp", "CMakeLists.txt"], Output())
@@ -1413,3 +1422,92 @@ def test_no_list_of_files_in_a_damaged_repository(demo: Path) -> None:
     assert str(error.value) == (
         f"git cannot read the repository of {demo}; see its message above"
     )
+
+
+# --- Questions of other modules
+
+
+def test_the_endings_of_c_and_cpp() -> None:
+    """Those of `docs/project-interface.md`; the hook for a commit names them too."""
+    endings = (
+        *(".c", ".cc", ".cpp", ".cxx", ".C", ".h", ".hh", ".hpp", ".hxx"),
+        *(".inl", ".ipp", ".tpp", ".ixx", ".cppm"),
+    )
+    assert sorted(C_AND_CPP) == sorted(endings)
+    assert all(is_c_or_cpp(Path(f"src/a{ending}")) for ending in endings)
+    others = ("CMakeLists.txt", "a.cmake", "a.CPP", "a.cpp.in", ".cpp", "cpp", "a.qml")
+    assert not any(is_c_or_cpp(Path(name)) for name in others)
+
+
+def test_the_top_of_a_repository(demo: Path, tmp_path: Path) -> None:
+    """It is that of the nearest repository, with the links in its path resolved."""
+    add_submodule(demo, "sub", tmp_path / "library")
+    write(demo, "sub/app/a.cpp")
+    git(demo, "worktree", "add", "--quiet", str(tmp_path / "tree"))
+    (tmp_path / "link").symlink_to(demo)
+    tops = {
+        demo: demo,
+        demo / "src": demo,
+        demo / "sub/app": demo / "sub",
+        tmp_path / "tree/src": tmp_path / "tree",
+        tmp_path / "link/src": demo,
+    }
+    assert {place: git_of(place, Output()).root for place in tops} == tops
+    with pytest.raises(NoRepositoryError):
+        git_of(tmp_path, Output())
+
+
+def test_an_answer_of_git(demo: Path, capfd: pytest.CaptureFixture[str]) -> None:
+    """Its bytes stay; what it says besides is a notice, and a failure ends the run."""
+    questions = git_of(demo, Output())
+    assert questions.read("ls-files", "-z", "src") == b"src/a.cpp\0"
+    assert questions.read("version", variables={"GIT_TRACE": "1"}).startswith(b"git ")
+    assert "devflow4qt: notice: git says: " in capfd.readouterr().err
+    with pytest.raises(ToolError) as error:
+        questions.read("rev-list", "none")
+    assert str(error.value) == (
+        f"git cannot read the repository of {demo}; see its message above"
+    )
+    assert complaint(demo, "rev-list", "none") in capfd.readouterr().err
+
+
+def test_something_that_git_does_not_find(demo: Path) -> None:
+    """Git then ends with 1. Every other failure ends the run."""
+    questions = git_of(demo, Output())
+    head = questions.commit("HEAD")
+    assert head is not None
+    assert questions.find("merge-base", "--is-ancestor", head, head) == b""
+    git(demo, "commit", "--quiet", "--allow-empty", "--message", "next")
+    assert questions.find("merge-base", "--is-ancestor", "HEAD", head) is None
+    assert questions.commit("HEAD~1") == head
+    assert questions.commit("HEAD^{tree}") is None
+    assert questions.commit("none") is None
+    with pytest.raises(ToolError):
+        questions.find("merge-base", "--is-ancestor", "none", head)
+
+
+def test_a_question_leaves_the_index_as_it_is(demo: Path) -> None:
+    """Git writes down there what it has seen, unless nobody else may have to wait."""
+    os.utime(demo / "src/a.cpp", (1, 1))
+    index = (demo / ".git/index").read_bytes()
+    assert git_of(demo, Output()).read("status", "--porcelain") == b""
+    assert (demo / ".git/index").read_bytes() == index
+    git(demo, "status")
+    assert (demo / ".git/index").read_bytes() != index
+
+
+def test_what_git_would_add(tmp_path: Path) -> None:
+    """In the whole repository, but not what a build has made."""
+    root = git_project(tmp_path / "all", {".gitignore": "*.o\n", "app/a.cpp": ""})
+    kept = ("new.txt", "a b\nc.h", "app/.clang-tidy", "app/build/a.txt", "lib/b.cpp")
+    write(root, *kept, "a.o", "app/b.o")
+    write(root, "out/CMakeCache.txt", "out/gen/ui_a.h", "lib/build/dev/CMakeCache.txt")
+    write(root, *(f"app/build/{name}/x.h" for name in ("check", "install", "pre-push")))
+    git_project(root / "other", {"c.h": ""})
+    questions = git_of(root / "app", Output())
+    assert would_add(questions, root / "app", root) == {
+        root / name for name in (*kept, "other")
+    }
+    assert would_add(questions, root / "app", root / "app") == {
+        root / name for name in kept if name.startswith("app/")
+    }

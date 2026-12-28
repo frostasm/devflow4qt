@@ -15,7 +15,7 @@ from typing import Final, NamedTuple
 from devflow4qt.cmake import CACHE
 from devflow4qt.folder import GIT_OPTIONS, NOT_FOR_GIT, REPOSITORY, RESERVED
 from devflow4qt.output import Output, Status, ToolError, shown
-from devflow4qt.process import Command, ask_bytes, stop_if_asked
+from devflow4qt.process import QUESTION_LIMIT, Command, ask_bytes, stop_if_asked
 from devflow4qt.programs import programs_folder
 from devflow4qt.qt import real_path
 
@@ -106,6 +106,10 @@ _LANGUAGES: Final = {
     ),
     ".cmake": Language.CMAKE,
 }
+_AGAIN: Final = "try it again"
+C_AND_CPP: Final = tuple(
+    ending for ending, language in _LANGUAGES.items() if language is not Language.CMAKE
+)
 # The names that the settings of each formatter can have. In a folder the first one counts.
 _CLANG_FORMAT_SETTINGS: Final = (".clang-format", "_clang-format")
 _GERSEMI_SETTINGS: Final = (".gersemirc",)
@@ -288,7 +292,7 @@ def files_of_the_project(project: Path, output: Output) -> frozenset[Path]:
         ToolError: Git is not there, or gives no list.
     """
     project = real_path(project)
-    builds, git = project / _BUILDS, _git_of(project, output)
+    builds, git = project / _BUILDS, git_of(project, output)
     found = git.tracked((project,)) | git.untracked((project,))
     return frozenset(path for path in found if builds not in path.parents)
 
@@ -306,15 +310,37 @@ def files_that_count(project: Path, output: Output) -> frozenset[Path]:
         ToolError: Git is not there, or gives no list.
     """
     project = real_path(project)
-    git = _git_of(project, output)
-    folders = _Folders(_repository_of(project) or project, project)
+    git = git_of(project, output)
+    return would_add(git, project, project) | git.tracked((project,))
+
+
+def would_add(git: "Git", project: Path, place: Path) -> frozenset[Path]:
+    """Return what git does not track and does not ignore, but for the work of a build.
+
+    What a build has made is said at `files_that_count()`. A link is named by its own
+    path, and another repository by its folder.
+
+    Args:
+        git: The questions to git.
+        project: The folder of the project, its links resolved.
+        place: The folder in the repository in which it is looked for, such as `git.root`.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        ToolError: Git gives no list.
+    """
+    folders = _Folders(git.root, project)
     of_the_tool = {project / _BUILDS / name for name in RESERVED}
-    added = (
+    return frozenset(
         path
-        for path in git.untracked((project,))
+        for path in git.untracked((place,))
         if not folders[path.parent].is_build and of_the_tool.isdisjoint(path.parents)
     )
-    return frozenset(git.tracked((project,)).union(added))
+
+
+def is_c_or_cpp(path: Path) -> bool:
+    """Whether a file is one of C or C++ by its name, also a header."""
+    return path.suffix in C_AND_CPP
 
 
 def clang_tidy_settings_above(path: Path) -> Path | None:
@@ -531,7 +557,9 @@ class _Run:
         self._advice = advice
         self._root = repository or project
         self._git = (
-            _Git(project, output, _find_git(), advice.instead) if repository else None
+            Git(repository, project, output, _find_git(), advice.instead)
+            if repository
+            else None
         )
         self._folders = _Folders(self._root, project)
         self._holders = {project, *project.parents}
@@ -699,23 +727,25 @@ def _no_git(helps: str) -> ToolError:
     )
 
 
-def _git_of(project: Path, output: Output) -> "_Git":
-    """Return git for the questions about all files of a project.
+def git_of(project: Path, output: Output) -> "Git":
+    """Return git for the questions about the repository of a project.
 
     Args:
-        project: The folder of the project, its links resolved.
+        project: The folder of the project.
         output: Where messages of git go.
 
     Raises:
         NoRepositoryError: The project is in no repository.
         ToolError: Git is not there.
     """
-    if _repository_of(project) is None:
+    project = real_path(project)
+    root = _repository_of(project)
+    if root is None:
         raise _no_repository(project, "")
     program = _find_git()
     if program is None:
         raise _no_git("")
-    return _Git(project, output, program)
+    return Git(root, project, output, program)
 
 
 def _find_git() -> str | None:
@@ -725,23 +755,61 @@ def _find_git() -> str | None:
 
 
 @dataclass(frozen=True)
-class _Git:
+class Git:
     """The questions to git about the repository of a project.
 
-    Its names are bytes of any kind, and are never taken for patterns. All questions get
-    at least one path: without one, git would tell about the whole project.
+    Its names are bytes of any kind, and are never taken for patterns. All questions for
+    names get at least one path: without one, git would tell about the whole project. None
+    of them waits for a lock of the repository, or writes down there what git has seen.
 
     Attributes:
+        root: The top of the work tree, its links resolved.
         project: The folder of the project, in which git starts.
         output: Where messages of git go.
         program: The path of git; None when it is not there, and then nothing can be asked.
         instead: What a message says besides that helps without an answer of git.
     """
 
+    root: Path
     project: Path
     output: Output
     program: str | None
     instead: str = ""
+
+    def read(
+        self,
+        *question: str,
+        variables: Mapping[str, str | None] = {},
+        limit: float = QUESTION_LIMIT,
+        helps: str = _AGAIN,
+    ) -> bytes:
+        """Return an answer as it is, and pass on what git says besides.
+
+        Args:
+            question: The command of git and its arguments. Options of git itself can stand
+                before the command.
+            variables: The variables that git gets besides; None removes one.
+            limit: How many seconds git has.
+            helps: What a message says when they are over.
+
+        Raises:
+            Stopped: A signal has asked the tool to stop.
+            ToolError: Git has failed, below its message, or its time is over.
+        """
+        command = self._command(*question, variables=variables)
+        return self._checked(command, self._ask(command, limit, helps))
+
+    def find(self, *question: str) -> bytes | None:
+        """Return an answer as `read()` does; None when git ends with 1, which says no."""
+        command = self._command(*question)
+        answer = self._ask(command)
+        return None if answer.returncode == 1 else self._checked(command, answer)
+
+    def commit(self, name: str) -> str | None:
+        """Return the full name of the commit to which a name leads; None without one."""
+        question = ("rev-parse", "--verify", "--quiet", "--end-of-options")
+        answer = self.find(*question, f"{name}^{{commit}}")
+        return None if answer is None else os.fsdecode(answer).strip()
 
     def tracked(self, paths: Iterable[Path]) -> set[Path]:
         """Return the names in the index that are one of the paths or below it."""
@@ -770,24 +838,45 @@ class _Git:
         command = self._command(*question, paths=paths)
         return self._names(command, self._ask(command))
 
-    def _command(self, *question: str, paths: Iterable[Path] = ()) -> Command:
+    def _command(
+        self,
+        *question: str,
+        paths: Iterable[Path] = (),
+        variables: Mapping[str, str | None] = {},
+    ) -> Command:
         names = [os.path.relpath(path, self.project) for path in paths]
         assert self.program is not None  # noqa: S101 - see `program`
-        start = (self.program, *GIT_OPTIONS)
+        start = (self.program, *GIT_OPTIONS, "--no-optional-locks")
+        changes = {
+            name: None if value is None else (value,)
+            for name, value in variables.items()
+        }
         return Command(
             (*start, *question, *(("--", *names) if names else ())),
             self.project,
             # Its warnings are read, so nobody may have translated them.
-            {**dict.fromkeys(NOT_FOR_GIT), "LC_ALL": ("C",)},
+            {**dict.fromkeys(NOT_FOR_GIT), "LC_ALL": ("C",), **changes},
         )
 
-    def _ask(self, command: Command) -> subprocess.CompletedProcess[bytes]:
-        return ask_bytes(command, helps=f"try it again{self.instead}")
+    def _ask(
+        self, command: Command, limit: float = QUESTION_LIMIT, helps: str = _AGAIN
+    ) -> subprocess.CompletedProcess[bytes]:
+        return ask_bytes(command, limit=limit, helps=f"{helps}{self.instead}")
 
     def _names(
         self, command: Command, answer: subprocess.CompletedProcess[bytes]
     ) -> set[Path]:
-        """Return the names in an answer, and pass on what git says besides.
+        """Return the names in an answer, and pass on what git says besides."""
+        return {
+            Path(os.path.normpath(self.project / os.fsdecode(name)))
+            for name in self._checked(command, answer).split(b"\0")
+            if name
+        }
+
+    def _checked(
+        self, command: Command, answer: subprocess.CompletedProcess[bytes]
+    ) -> bytes:
+        """Return the output of an answer, and pass on what git says besides.
 
         Raises:
             ToolError: Git has failed, below its message, or it names files that it would
@@ -807,8 +896,4 @@ class _Git:
                     f"{self.instead}"
                 )
             self.output.notice(f"git says: {shown(line)}")
-        return {
-            Path(os.path.normpath(self.project / os.fsdecode(name)))
-            for name in answer.stdout.split(b"\0")
-            if name
-        }
+        return answer.stdout

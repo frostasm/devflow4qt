@@ -4,9 +4,9 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 1. The parts
 
-- [ ] 1.1 `pushed.py`: what a runner has told, the pushed commit, the commits to compare with
-- [ ] 1.2 `changed_lines.py`: the added lines from the answer of git, for a commit and for the files on the disk
-- [ ] 1.3 `work_tree.py`, `sources.py`: whether the work tree is that of a commit, and which files git does not know
+- [x] 1.1 `pushed.py`: what a runner has told, the pushed commit, the commits to compare with
+- [x] 1.2 `changed_lines.py`: the added lines from the answer of git, for a commit and for the files on the disk
+- [x] 1.3 `work_tree.py`, `sources.py`: whether the work tree is that of a commit, and which files git does not know
 - [ ] 1.4 `process.py`, `folder.py`, `suggest.py`: the variables of git that do not count, the folder of a runner in `PATH`
 - [ ] 1.5 `check_folders.py`: the place and the words as arguments, a folder that is kept, the proof that a run has finished; `check` stays as it is
 - [ ] 1.6 `build.py`, `build_choice.py`, `cmake_commands.py`: `carry_out()` in two parts, settings that win over a preset; the other commands stay as they are
