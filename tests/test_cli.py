@@ -6,7 +6,7 @@ import runpy
 import signal
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from importlib.metadata import version
 from pathlib import Path
 
@@ -316,6 +316,55 @@ def test_what_format_does_not_know_is_refused(
     assert end(tool("format", *argv, cwd=tmp_path)) == (
         2,
         f"devflow4qt: unrecognized arguments: {problem}; see devflow4qt format --help",
+    )
+
+
+@pytest.mark.parametrize(
+    ("argv", "names"),
+    [
+        ([], ()),
+        (["format", "--jobs", "2", "test"], ["format", "test"]),
+        (["--", "format"], ["format"]),
+    ],
+)
+def test_the_steps_of_check(
+    argv: list[str],
+    names: Sequence[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tool: Callable[..., Result],
+    tmp_path: Path,
+) -> None:
+    seen = []
+
+    def look(arguments: argparse.Namespace, project: Path, output: Output) -> str:
+        seen.append(arguments.names)
+        return "done"
+
+    write_project(tmp_path)
+    monkeypatch.setattr(cli, "COMMANDS", {"check": look})
+    assert end(tool("check", *argv, cwd=tmp_path)) == (0, "devflow4qt: done")
+    assert [tuple(given) for given in seen] == [tuple(names)]
+
+
+@pytest.mark.parametrize(
+    ("argv", "problem"),
+    [
+        (["format", "--dry"], "--dry (did you mean --dry-run?)"),
+        # No step begins with a dash, so there is no advice about `--`.
+        (["--lint"], "--lint"),
+    ],
+)
+def test_what_check_does_not_know_is_refused(
+    argv: list[str],
+    problem: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: Callable[..., Result],
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(cli, "COMMANDS", {"check": never})
+    assert end(tool("check", *argv, cwd=tmp_path)) == (
+        2,
+        f"devflow4qt: unrecognized arguments: {problem}; see devflow4qt check --help",
     )
 
 

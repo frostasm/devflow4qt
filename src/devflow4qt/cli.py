@@ -12,7 +12,7 @@ from importlib.metadata import metadata, version
 from pathlib import Path
 from typing import Any, Final, NamedTuple, NoReturn, Self, cast, override
 
-from devflow4qt import build, formatting, running, testing
+from devflow4qt import build, checking, formatting, running, testing
 from devflow4qt.output import (
     COMMAND,
     LostOutputError,
@@ -79,6 +79,7 @@ COMMANDS: Mapping[str, Handler] = {
     "build": build.build,
     "test": testing.test,
     "run": running.run,
+    "check": checking.check,
     "format": formatting.format_sources,
 }
 
@@ -91,6 +92,8 @@ class Own(NamedTuple):
     description: str
     examples: str
     has_names: bool = False  # whether it takes any words, such as names of tests
+    # Whether one of these words can begin with a dash, and then stands behind `--`.
+    has_dashes: bool = True
     # Whether it takes one NAME, and gives what stands behind `--` to a program.
     starts_program: bool = False
     # Whether it takes any paths. An empty list behind `--` differs from none at all.
@@ -115,6 +118,14 @@ OWN: Mapping[str, Own] = {
         running.DESCRIPTION,
         running.EXAMPLES,
         starts_program=True,
+    ),
+    "check": Own(
+        checking.SUMMARY,
+        checking.add_arguments,
+        checking.DESCRIPTION,
+        checking.EXAMPLES,
+        has_names=True,
+        has_dashes=False,
     ),
     "format": Own(
         formatting.SUMMARY,
@@ -156,6 +167,7 @@ class Parser(argparse.ArgumentParser):
         )
         self.commands: dict[str, Parser] = {}
         self.has_names = False
+        self.has_dashes = True
         self.starts_program = False
         self.has_paths = False
         self.has_result = False
@@ -211,7 +223,7 @@ class Parser(argparse.ArgumentParser):
             line = suggest(Arguments.of(given), dry_run=dry_run)
             example = f", as in {line}" if line.isprintable() else ""
             hints.append(f"arguments of the program stand after --{example}")
-        elif (self.has_names or self.has_paths) and not similar:
+        elif (self.has_names or self.has_paths) and self.has_dashes and not similar:
             word = "NAME" if self.has_names else "PATH"
             hints.append(f"a {word} that begins with a dash stands behind --")
         hint = f" ({' '.join(hints)})" if hints else ""
@@ -321,6 +333,7 @@ def build_parser() -> Parser:
         if own:
             own.add_arguments(chosen)
             chosen.has_names = own.has_names
+            chosen.has_dashes = own.has_dashes
             chosen.starts_program = own.starts_program
             chosen.has_paths = own.has_paths
             chosen.has_result = own.has_result

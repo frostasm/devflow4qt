@@ -10,8 +10,10 @@ from pathlib import Path
 
 import pytest
 
+from devflow4qt.check_result import Step
 from devflow4qt.cli import COMMANDS, OWN, build_parser
 from devflow4qt.output import Status
+from tests.samples_check import FORMATTED
 from tests.samples_format import (
     CPP,
     CPP_DONE,
@@ -149,6 +151,18 @@ def test_what_differs_in_the_options_of_format(tool: Tool, tmp_path: Path) -> No
     assert said.keys().isdisjoint({"-j", "--jobs"})
 
 
+def test_the_help_of_check_names_every_step(tool: Tool, tmp_path: Path) -> None:
+    text = tool("check", "--help", cwd=tmp_path).out
+    said = descriptions(text)
+    for step in Step:
+        assert re.search(rf"^  {step.value} +\S", text, re.MULTILINE), step
+        assert re.search(rf"\b{step.value}\b", said["STEP"]), step
+    # What switches on a step that a project does not have by itself.
+    described = text.partition("\npositional arguments:")[0]
+    for name in (".clang-format", ".gersemirc", ".clang-tidy", "enable_testing()"):
+        assert name in described, name
+
+
 @pytest.mark.parametrize("command", HELPED)
 def test_every_help_has_the_statuses_and_an_example(
     command: tuple[str, ...], tool: Tool, tmp_path: Path
@@ -231,6 +245,8 @@ def test_the_examples_work_when_pasted(
             sources = {"src/a.cpp": CPP}
             project = git_project(folder, {**SETTINGS, **sources})
             (project / "src/new.cpp").write_text("int  b ;\n", encoding="utf-8")
+        elif "devflow4qt check" in line:  # a CI wants to see that all is formatted
+            project = git_project(folder, FORMATTED)
         else:
             project = write_project(folder, body, languages=languages, files=files)
         run = paste(line, project, programs_home)

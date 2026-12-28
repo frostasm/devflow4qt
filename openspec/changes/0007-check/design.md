@@ -12,6 +12,7 @@ New are: two builds in folders of the tool, which it may empty; clang-tidy; and 
 | Module | Task |
 |---|---|
 | `checking.py` | new, the command `check`: its arguments, the order of a run, which steps run |
+| `check_step.py` | new: what a run knows of a step, and choosing the files that only git can name |
 | `check_result.py` | new: what has become of each step, the lines about it, the last line, the exit status, the command that runs the rest again |
 | `check_builds.py` | new: the builds `strict-gcc` and `asan` of `check`, their Qt, what `Steps` do for them, the lines about them |
 | `check_folders.py` | new: the lock of `build/check`, which folders may be emptied, and emptying them |
@@ -36,7 +37,7 @@ New are: two builds in folders of the tool, which it may empty; clang-tidy; and 
 2. The list of all files that git names, with size and time. What `format` and `clang-tidy` have to look at. A named step without settings ends the run here.
 3. The programs of each step, one step after the other. A `ToolError` with status 2 ends the run; every other one becomes the result of the steps that need this program.
 4. A look at everything that can be wrong: the settings files of the formatters and of clang-tidy, and the plan of each build (2). A `ToolError` with status 2 ends the run. Every other one becomes the result of its step, which then does not start.
-5. The folders of all builds of this run are looked at, and only then emptied (3). `build/check` is made and locked when it was not there.
+5. The folders of all builds of this run are looked at, and only then emptied (3). `build/check` is made and locked when it was not there. A build that is known not to start, such as without a compiler, keeps its folder.
 6. The steps in their order. A `ToolError` is the result of its step, whatever its status is. `Stopped` and `LostOutputError` end the run; the text of `Stopped` names the step.
 7. The list of 2 again, the notices, the lines of all steps, the last line.
 

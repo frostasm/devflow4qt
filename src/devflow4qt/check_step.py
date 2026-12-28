@@ -1,0 +1,117 @@
+"""What `check` knows of each of its steps, whatever the step does."""
+
+from collections.abc import Callable, Iterable, Sequence
+from pathlib import Path
+from typing import Final, Protocol
+
+from devflow4qt.check_folders import Held
+from devflow4qt.check_result import Step
+from devflow4qt.output import Status, ToolError, shown
+from devflow4qt.sources import (
+    Kind,
+    NoRepositoryError,
+    NoSettingsError,
+    has_settings_without_git,
+)
+
+_ONLY_GIT: Final = "only git tells which files are those of the project"
+# What a project lacks when a step that looks at files has no settings in it.
+_NO_SETTINGS: Final = {
+    Kind.FORMAT: "no .clang-format and no .gersemirc",
+    Kind.CLANG_TIDY: "no .clang-tidy",
+}
+
+
+class LeftOutError(Exception):
+    """A step has nothing to look at, or the project does not switch it on.
+
+    Attributes:
+        reason: Why, and what switches the step on, in one line.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class Part(Protocol):
+    """A step as a run of `check` uses it.
+
+    A run asks all of its steps to `choose()`, then all that are left to `prepare()`, then
+    looks at the folders and empties them, and only then does one step after the other
+    `run()`. A step that has raised something is not asked again.
+
+    Any of the three can raise `LeftOutError`, and `ToolError` for what is wrong. Before
+    the first step, one with `Status.WRONG` ends the run; every other one is the result of
+    the step.
+
+    Attributes:
+        step: Which one it is.
+        folders: The names of the builds below `build/check` that it needs, such as
+            "strict-gcc".
+    """
+
+    step: Step
+    folders: Sequence[str]
+
+    def choose(self) -> None:
+        """Find out what there is to look at; this starts nothing but git."""
+        ...
+
+    def prepare(self) -> None:
+        """Find the programs, and look at everything that can be wrong before the run."""
+        ...
+
+    def needed(self) -> Iterable[Path]:
+        """Return what may not be in a folder that is emptied."""
+        ...
+
+    def run(self, held: Held) -> str:
+        """Do the work of the step; a dry run only prints what a real run would start.
+
+        Args:
+            held: The folders of the run. Only a step with `folders` may use it.
+
+        Returns:
+            What stands in the line of the step behind "passed", such as what it has
+            looked at. A step that has looked at nothing raises `LeftOutError` instead.
+        """
+        ...
+
+
+def choose_files[T](choose: Callable[[], T], kind: Kind, project: Path) -> T:
+    """Choose the files of a step that only git can name.
+
+    Args:
+        choose: Chooses them, such as `select_for()`.
+        kind: Whose settings count.
+        project: The folder of the project.
+
+    Returns:
+        What `choose` returns.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        LeftOutError: The project is in no repository, or no file has settings.
+        ToolError: There are settings, but git is not there; or git gives no list.
+    """
+    try:
+        return choose()
+    except NoRepositoryError as error:
+        raise LeftOutError(
+            f"{shown(project)} is in no git repository, and {_ONLY_GIT}; git init makes "
+            "it one"
+        ) from error
+    except NoSettingsError as error:
+        raise LeftOutError(str(error)) from error
+    except ToolError as error:
+        if error.status is not Status.MISSING:
+            raise
+        if has_settings_without_git(project, kind):
+            raise ToolError(
+                f"git is not there, and {_ONLY_GIT}; install git", Status.MISSING
+            ) from error
+        raise LeftOutError(
+            f"{shown(project)} has {_NO_SETTINGS[kind]}; put one into this folder, and "
+            "install git"
+        ) from error

@@ -24,7 +24,7 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 3. The command
 
-- [ ] 3.1 `checking.py` and `cli.py`: the arguments, which steps a run has, the order of a run with the step `format`. Scenarios: File that is not formatted, File that cannot be formatted, One step, Named step without settings, Two steps, Archive without a repository, Computer without git
+- [x] 3.1 `checking.py` and `cli.py`: the arguments, which steps a run has, the order of a run with the step `format`. Scenarios: File that is not formatted, File that cannot be formatted, One step, Named step without settings, Two steps, Archive without a repository, Computer without git
 - [ ] 3.2 `check_builds.py`, the step `build` and its settings. Scenarios: Build of the daily work, Warning, Computer without a compiler, Warning that Debug does not show, Two warnings, Library of others, Computer with only clang, Older CMake of a project, Option of the project, Preset of the project, Preset that is less strict, Wrong argument for a build, Warnings that are switched off, Warning that was corrected
 - [ ] 3.3 The Qt of the builds. Scenarios: Qt of the daily work, Fresh clone in a CI, Qt that was removed
 - [ ] 3.4 The steps `test` and `asan`. Scenarios: Project without tests, Tests of one build type, Tests that CTest cannot list, Named step without tests, Test that only passes in Debug, Memory that is lost, Preset without sanitizers, Flags of the project, Library without sanitizers, Leaks that are switched off, After failed tests, One test
