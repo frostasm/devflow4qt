@@ -22,6 +22,10 @@ The repository of the tool SHALL offer the hooks `devflow4qt-format` and `devflo
 - **WHEN** a commit has `src/a.cpp`, which is not formatted, and the user adds the file again after the refusal and commits once more
 - **THEN** the first commit is refused and `src/a.cpp` is formatted, and the second one is accepted
 
+#### Scenario: File with the name of an option
+- **WHEN** a commit has only a new file `--project=other.cpp`, and `other.cpp` is a folder with another project
+- **THEN** no file of this other project is changed
+
 ### Requirement: Hook for a push
 `devflow4qt hook pre-push` SHALL look with clang-tidy at the lines of C and C++ that a push brings to the project, with the settings of the project, and refuse the push with 1 when a finding in them is an error by the rules of `check`. The tool itself SHALL change nothing in the project but the folder `build/pre-push`, and nothing in the repository.
 
@@ -42,7 +46,7 @@ The repository of the tool SHALL offer the hooks `devflow4qt-format` and `devflo
 - **THEN** the library is fetched, and `HEAD`, the index and the branches of the user are unchanged
 
 ### Requirement: Lines of a push
-A line SHALL count when it is in the pushed commit, and git shows it as added against each commit at which the new commits leave the history that the remotes have, as the clone knows them. For a rewritten branch this holds also for its old tip when the clone has it. When there is no such commit, all lines count; a shallow clone SHALL then lead to a notice with `git fetch --unshallow`. The hook SHALL ask no remote itself; in a partial clone git MAY fetch a file that is missing.
+A line SHALL count when it is in the pushed commit, and git shows it as added against each of the newest commits below the new ones that the remotes have, as the clone knows them. For a rewritten branch this holds also for its old tip when the clone has it. When there is no such commit, all lines count; a shallow clone SHALL then lead to a notice with `git fetch --unshallow`. The hook SHALL ask no remote itself; in a partial clone git MAY fetch a file that is missing.
 
 #### Scenario: New branch
 - **WHEN** a branch with one commit on top of a pushed `main` is pushed for the first time
@@ -51,6 +55,10 @@ A line SHALL count when it is in the pushed commit, and git shows it as added ag
 #### Scenario: Error that comes back
 - **WHEN** a pushed commit has corrected a line, and a new commit on top of it reverts this correction
 - **THEN** the line counts, although an older commit that the remote has contains it
+
+#### Scenario: Error that a merge brings back
+- **WHEN** a branch began at a pushed commit with an error, `main` has corrected it since, and the branch merges `main` but keeps the error
+- **THEN** the line counts
 
 #### Scenario: Merge of main
 - **WHEN** a pushed `main` with findings was merged into the branch with a conflict, and the branch is pushed
@@ -107,7 +115,7 @@ The hook reads the work tree, so this has to be that of the pushed commit. When 
 - **THEN** the push is refused, and the output names the submodule and `git submodule update`
 
 ### Requirement: Files that are not in the commit
-The push SHALL also be refused with 1 when a `.clang-tidy` for a changed file, a source of the build, or a header that a source looked at includes is in the repository, but neither in git nor ignored by it. Files below the folder `build` of the project SHALL NOT count here. At the end the hook SHALL compare the work tree once more, and refuse the push when it is not that of the pushed commit any more.
+The push SHALL also be refused with 1 when a `.clang-tidy` in the project or above it, a source of the build, or a header that a source looked at includes is in the repository, but neither in git nor ignored by it, and when a changed file is not on the disk. What the build has made SHALL NOT count here. At the end the hook SHALL compare the work tree once more, and refuse the push when it is not that of the pushed commit any more.
 
 #### Scenario: Forgotten header
 - **WHEN** a pushed source includes the new file `src/b.h`, which nobody has added to git
@@ -116,6 +124,10 @@ The push SHALL also be refused with 1 when a `.clang-tidy` for a changed file, a
 #### Scenario: Forgotten settings
 - **WHEN** `.clang-tidy` is in git, the new file `src/.clang-tidy` with `Checks: '-*'` is not, and a push changes `src/a.cpp`
 - **THEN** the push is refused, and the output names `src/.clang-tidy`
+
+#### Scenario: Source that is not on the disk
+- **WHEN** a sparse checkout leaves out `src/`, and a push of the commit that is checked out changes `src/a.cpp`
+- **THEN** the push is refused, and the output names `src/a.cpp`
 
 #### Scenario: Build that git does not ignore
 - **WHEN** a project has no `.gitignore`, and a changed source includes `ui_form.h`, which the build makes below `build/pre-push`
@@ -152,7 +164,7 @@ A changed source SHALL be looked at when the build has a command for it, also wh
 - **THEN** the push is refused, and the output names the source and the target property
 
 ### Requirement: Headers of a push
-A changed header SHALL be looked at through one source of the project that includes it and whose settings let a finding in it count, with the options and the settings of this source. It SHALL be one that is looked at anyway if there is one, and for the same push always the same. The output SHALL name it. Before the hook says that no source includes a header, it SHALL have made the files that the sources need.
+A changed header SHALL be looked at through one source of the project that includes it and has a `.clang-tidy` that switches a check on, with the options and the settings of this source. It SHALL be one that is looked at anyway if there is one, and for the same push always the same. The output SHALL name it. When the compiler cannot say what a source includes, and no other one includes the header, the push SHALL be refused with 1.
 
 #### Scenario: Finding in a header
 - **WHEN** a push changes only `include/a.h`, there is only `src/.clang-tidy`, clang-tidy finds something in the changed line, and `src/a.cpp` and `src/b.cpp` include it
@@ -163,18 +175,18 @@ A changed header SHALL be looked at through one source of the project that inclu
 - **THEN** the header is looked at through `src/a.cpp`
 
 ### Requirement: Files that are not looked at
-A changed file SHALL be named with the reason, and change nothing in the exit status, when the build has no command for this source, no source includes this header, no finding in it can count by its settings or `HeaderFilterRegex`, or it is a module of C++. When every changed file is such a one, the last line SHALL say that nothing was looked at.
+A changed file SHALL be named with the reason, and change nothing in the exit status, when the build has no command for this source, no source includes this header, no check is switched on for it, or it is a module of C++. When every changed file is such a one, the last line SHALL say that nothing was looked at. When a header was looked at with settings that have a `HeaderFilterRegex`, a notice SHALL say that this decides whether findings in headers count.
 
 #### Scenario: Source for another system
 - **WHEN** a push changes only `src/port_win.cpp`, which is built only on Windows
 - **THEN** the push is not refused, and the last line says that nothing was looked at, and names this file
 
 #### Scenario: Header that the settings leave out
-- **WHEN** `.clang-tidy` has `HeaderFilterRegex: 'src/.*'`, and a push changes `src/a.cpp` without a finding and `include/a.h`
-- **THEN** the push is not refused, a notice names `include/a.h` and `HeaderFilterRegex`, and the last line counts one file that was looked at and one that was not
+- **WHEN** `.clang-tidy` has `HeaderFilterRegex: 'src/.*'`, and a push changes `include/a.h`, in which clang-tidy would find something without this filter
+- **THEN** the push is not refused, and a notice names `HeaderFilterRegex`
 
 ### Requirement: Build of the hook
-The hook SHALL configure the project in `build/pre-push` as `check` does for its step `build`, but always with Ninja, without a unity build, and without making warnings errors. It SHALL build nothing but what the targets of the sources that it looks at need before they are compiled, such as generated headers. This can compile a program or a library of the project with which a file is made.
+The hook SHALL configure the project in `build/pre-push` as `check` does for its step `build`, but always with Ninja, without a unity build, and without making warnings errors. It SHALL build only what the sources that it looks at need before they are compiled, such as generated headers, and before it says that no source includes a header, what the other sources need. This can compile a program or a library of the project with which a file is made.
 
 #### Scenario: Generated header
 - **WHEN** a changed source includes `ui_form.h`, which `uic` makes from `form.ui`, and `build/pre-push` is not there yet
@@ -185,29 +197,33 @@ The hook SHALL configure the project in `build/pre-push` as `check` does for its
 - **THEN** the exit status is 3, and the output has a command that chooses this Qt also for later pushes
 
 ### Requirement: Build that is used again
-The hook SHALL use `build/pre-push` again when the Qt, the compiler, the options and the preset are those with which it was configured, and otherwise empty it first. When the project cannot be configured, or a file cannot be made, in a folder that was used before, the hook SHALL empty it and try once more before it ends with 1.
+What a push has made in `build/pre-push` SHALL stay for the next one, and be made again when that of which it is made has changed. But every run SHALL be configured as in a new folder: no option, Qt or compiler of an earlier run counts. When the project cannot be configured, or a file cannot be made, in a folder that was used before, the hook SHALL empty it and try once more. When clang cannot read a source there, the output SHALL say that a file in this folder can be out of date.
 
 #### Scenario: Second push
-- **WHEN** a push was not refused, and a second one changes one other source
-- **THEN** only this source is looked at, and the project is not configured from nothing
+- **WHEN** a push was not refused, for which a program of the project had to be built, and a second one changes one other source
+- **THEN** only this source is looked at, and the program is not built again
 
 #### Scenario: Another Qt
 - **WHEN** `build/dev` was made anew with another Qt since the last push
-- **THEN** `build/pre-push` is emptied and configured with this Qt, and the output names it
+- **THEN** the project is configured with this Qt, its programs make the generated files again, and the output names it
 
 #### Scenario: Option of a start by hand
 - **WHEN** a user starts `devflow4qt hook pre-push -D WITH_GUI=OFF` by hand, and then pushes a changed source that is built only with this option on
 - **THEN** the push is configured without the option of the user, and the source is looked at
 
+#### Scenario: Option that the project changes
+- **WHEN** a push switches an option in `CMakeLists.txt` on by default, and changes a source that is built only with it
+- **THEN** the source is looked at, also when an earlier push has used the folder
+
 #### Scenario: Build that is broken
-- **WHEN** a file that the configuration has written into `build/pre-push` is damaged, so that Ninja refuses it, and the user pushes
-- **THEN** the folder is emptied, and the push ends as in a new folder
+- **WHEN** a file of Ninja in `build/pre-push` is damaged, so that Ninja refuses to work, and the user pushes
+- **THEN** the push ends as in a new folder
 
 ### Requirement: Folder of the hook
 The rules of `check` for its folders SHALL hold for `build/pre-push`: only a folder that the hook of this project has made is used or emptied, no link, nothing with a file that git knows or that the run needs, and not without an answer of git. While one run of the hook works in it, a second one SHALL end at once with 1.
 
 #### Scenario: Folder of somebody else
-- **WHEN** `build/pre-push` holds files and was not made by the hook
+- **WHEN** `build/pre-push/strict-gcc` holds files and was not made by the hook
 - **THEN** the exit status is 2, the output names the folder and what helps, and the files are unchanged
 
 #### Scenario: Two at the same time
@@ -281,7 +297,7 @@ The help SHALL have an example for `.pre-commit-config.yaml` with which a plain 
 - **THEN** the output has the example with both hooks and `default_install_hook_types`
 
 ### Requirement: Limits in the help
-The help SHALL say what the hook does not see: findings outside of the changed lines, another branch of the same push, and lines that a remote got without the hook, which never count again. It SHALL name `devflow4qt check clang-tidy`, which looks at all sources of the build. It SHALL also say that a server can close the connection of a push whose hook takes minutes, and which setting of ssh keeps it open.
+The help SHALL say what the hook does not see: findings outside of the changed lines, another branch of the same push, and lines that a remote has got without the hook. It SHALL name `devflow4qt check clang-tidy`, which looks at all sources of the build. It SHALL also say that a server can close the connection of a push whose hook takes minutes, and which setting of ssh keeps it open.
 
 #### Scenario: What the hook does not see
 - **WHEN** a user runs `devflow4qt hook pre-push --help`

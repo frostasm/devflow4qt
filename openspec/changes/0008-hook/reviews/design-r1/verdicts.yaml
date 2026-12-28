@@ -1,0 +1,45 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the design of the hooks after a review"
+note: >-
+  Neither reviewer could make a repository or a build. What they only thought was tried afterwards, where the correction depends on it. Several findings are solved by leaving something out: no comparison of configurations, no judging of `HeaderFilterRegex`, no name of the inside of CMake, no answer of the compiler from before a file was made.
+findings: 51
+taken_over: all others
+same:
+  - [gpt-6.3-astra C2, claude-sonnet-5-6 17]
+  - [gpt-6.3-astra C3 and I2, claude-sonnet-5-6 1]
+  - [gpt-6.3-astra C4, claude-sonnet-5-6 2]
+  - [gpt-6.3-astra C5 and I13, claude-sonnet-5-6 3 and 12]
+  - [gpt-6.3-astra C6, claude-sonnet-5-6 11]
+  - [gpt-6.3-astra C7, claude-sonnet-5-6 20]
+  - [gpt-6.3-astra I4, claude-sonnet-5-6 4 and 15]
+  - [gpt-6.3-astra I5, claude-sonnet-5-6 18]
+  - [gpt-6.3-astra I6, claude-sonnet-5-6 19]
+  - [gpt-6.3-astra I7, claude-sonnet-5-6 10]
+  - [gpt-6.3-astra I8, claude-sonnet-5-6 8]
+  - [gpt-6.3-astra I9 and I18, claude-sonnet-5-6 5 and 14]
+  - [gpt-6.3-astra I10, claude-sonnet-5-6 7]
+  - [gpt-6.3-astra I11, claude-sonnet-5-6 6]
+  - [gpt-6.3-astra I12, claude-sonnet-5-6 13]
+rejected:
+  - finding: gpt-6.3-astra C2, the fetch mapping of the remote is resolved
+    reason: >-
+      Only the ordinary mapping counts. With another one the lines that were pushed before count once more, and nothing passes unseen. An old tip that the remote no longer has was pushed too, so D03 holds for it.
+  - finding: gpt-6.3-astra I5 and claude-sonnet-5-6 18, files hidden with --assume-unchanged
+    reason: >-
+      The user has told git not to look at them, and wants this in every push. A refusal would come for ever. A changed file that is not on the disk now refuses the push.
+  - finding: gpt-6.3-astra I5, one more comparison before the ends without a look
+    reason: >-
+      Nothing was read from the work tree but the settings, some milliseconds after the first comparison.
+  - finding: gpt-6.3-astra I7, somebody's files directly in build/pre-push
+    reason: >-
+      Nothing is changed there: only the folder in it is emptied. The scenario now names that folder.
+  - finding: gpt-6.3-astra I14, a header is bound to one compilation
+    reason: >-
+      A source with several entries is looked at with each, as in "check". When two sources that are looked at include the header, the findings of both count. The requirement asks for at least one.
+  - finding: gpt-6.3-astra I16, a source with an entry of its own that is also hidden in a unity build
+    reason: >-
+      It is looked at in the way of its own entry, as in "check".
+  - finding: claude-sonnet-5-6 9, a second try after an error of clang
+    reason: >-
+      The usual reason for such an error is the code. Everything would be built twice for it. The output names the folder instead.
