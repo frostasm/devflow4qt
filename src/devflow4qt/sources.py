@@ -274,6 +274,25 @@ def files_of_the_project(project: Path, output: Output) -> frozenset[Path]:
     return frozenset(path for path in found if builds not in path.parents)
 
 
+def clang_tidy_settings_above(path: Path) -> Path | None:
+    """Return the settings of clang-tidy nearest to a file that is in no group.
+
+    That is a header: the sources with their settings are in the groups of `select_for()`.
+
+    Args:
+        path: The absolute path of the file, its links resolved.
+
+    Returns:
+        The settings file; None when there is none up to the root of the work tree.
+    """
+    for folder in path.parents:
+        if settings := _settings_in(folder).get(_CLANG_TIDY_SETTINGS):
+            return settings
+        if _has_repository(folder):
+            break
+    return None
+
+
 def _select(
     project: Path, names: Sequence[str] | None, kind: Kind, output: Output
 ) -> Selection:

@@ -22,7 +22,6 @@ from devflow4qt.compile_commands import (
     read_entries,
     write_copy,
 )
-from devflow4qt.folder import REPOSITORY
 from devflow4qt.names import some
 from devflow4qt.output import Output, ToolError, listed, shown, write
 from devflow4qt.process import Command, NoAnswerError, ask_bytes
@@ -31,6 +30,7 @@ from devflow4qt.sources import (
     Group,
     Kind,
     LeftOut,
+    clang_tidy_settings_above,
     files_of_the_project,
     select_for,
 )
@@ -268,18 +268,8 @@ class _SettingsFiles(dict[Path, Settings]):
 
         For a header clang-tidy itself takes the settings of the source.
         """
-        settings = _settings_above(path)
+        settings = clang_tidy_settings_above(path)
         return settings is None or self[settings].has_checks
-
-
-def _settings_above(path: Path) -> Path | None:
-    """Return the settings file nearest to a file, up to the root of the work tree."""
-    for folder in path.parents:
-        if os.access(folder / _SETTINGS, os.F_OK):
-            return folder / _SETTINGS
-        if os.path.lexists(folder / REPOSITORY):
-            break
-    return None
 
 
 class _Look:
