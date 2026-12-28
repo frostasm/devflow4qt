@@ -63,7 +63,9 @@ _OWN: Final = OwnBuild(
     name=STRICT,
     place=PLACE / STRICT,
     build_type="Release",
-    defaults={},
+    # Otherwise moc and uic of a target wait until every library that it is linked with
+    # has been compiled.
+    defaults={"CMAKE_AUTOGEN_ORIGIN_DEPENDS": "OFF"},
     fills_preset=True,
     is_sanitized=False,
     prefers_gcc=True,

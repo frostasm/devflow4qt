@@ -77,6 +77,7 @@ FORCED: Final = (
 )
 NEW: Final = (
     f"-B {PLACE} -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON "
+    "-DCMAKE_AUTOGEN_ORIGIN_DEPENDS=OFF "
     f"{FORCED} --log-level=NOTICE"
 )
 ONCE_MORE: Final = f"{MARK}{PLACE} is emptied, and all is done once more, because "
@@ -996,8 +997,9 @@ set(CMAKE_CXX_STANDARD 17)
 find_package(Qt6 REQUIRED COMPONENTS DBus Qml Widgets)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
+add_library(base STATIC base.cpp)
 add_library(form STATIC form.cpp form.ui)
-target_link_libraries(form PRIVATE Qt6::Widgets)
+target_link_libraries(form PRIVATE base Qt6::Widgets)
 add_library(moc STATIC moc.cpp)
 target_link_libraries(moc PRIVATE Qt6::Core)
 qt_add_dbus_interface(ping ping.xml ping)
@@ -1012,6 +1014,7 @@ QT_FILES: Final = {
     "form.ui": """\
 <ui version="4.0"><class>Form</class><widget class="QWidget" name="Form"/></ui>
 """,
+    "base.cpp": "int base;\n",
     "form.cpp": '#include "ui_form.h"\nvoid form(QWidget *w) { Ui::Form().setupUi(w); }\n',
     "moc.cpp": """\
 #include <QObject>
@@ -1059,6 +1062,7 @@ def test_what_a_source_with_qt_needs(
     assert after == list(names)
     assert {"ping.h", registered, "form_autogen/include/ui_form.h"} <= came
     assert "moc_autogen/include/moc.moc" in came
+    # Also not the library that one of them is linked with.
     assert not [name for name in came if name.endswith((".o", ".a"))]
 
 
