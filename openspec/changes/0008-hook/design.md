@@ -49,6 +49,7 @@ Started by hand the steps 3 and 7 are left out, and 2 reads the files on the dis
 - The commits to compare with: the lines with `-` of `git rev-list --boundary COMMIT --not --remotes`, and of these only those that no other one contains (`git merge-base --independent`). An old one beside a newer one comes from a branch that has merged `main`; with it a line that `main` has corrected, and the merge brings back, would not count. When the branch itself was pushed with this line, it does not count: the user has not written it in this push.
   When `rev-list` prints nothing, a remote has the commit, and no line counts. When it prints commits and no boundary, all lines count; `git rev-parse --is-shallow-repository` decides about the notice.
 - The old tip of a rewritten branch is `refs/remotes/<remote name>/<branch>`, when it is there and no ancestor of the commit. The runners name the remote branch in full, `refs/heads/feat` (tried). Another mapping of the remote is not looked at: then the lines of this branch that were pushed before count once more. By hand it is `@{push}`; without one there is no old tip.
+- Each question to git has `--no-replace-objects`: `git replace` changes only what this clone sees, and not what a push sends.
 - By hand the tip is `HEAD` for these questions. When a remote has it, `HEAD` itself is the one commit to compare with. A repository without a commit has none, and all lines count.
 
 ### 3. The added lines
@@ -101,7 +102,7 @@ Started by hand the steps 3 and 7 are left out, and 2 reads the files on the dis
 - An error of clang counts wherever it stands. After it the push is refused with 1.
 - A finding that is no error by the settings is shown and counted for the last line.
 - With C++20 a source can need the file of a scan for modules; Ninja names it like any other input (tried with clang 18). A source that imports a module is not looked at, like the module itself: the compiled module is no target of Ninja, and clang-tidy could not read that of another compiler.
-- CMake begins the text of a precompiled header with `#pragma GCC system_header`, and clang shows no finding in the headers of the project that stand in it. So the copy of the commands names a copy of this file without the line. This holds for `check` too.
+- CMake begins the text of a precompiled header with `#pragma GCC system_header`, or `clang` in the place of `GCC`, and clang shows no finding in the headers of the project that stand in it. So the copy of the commands names a copy of this file without the line; a header of a folder for system headers stays one there. This holds for `check` too.
 - For each changed file the result has what became of it: looked at, through which source, or why not. The last line counts files, not sources.
 
 ### 8. The two hooks

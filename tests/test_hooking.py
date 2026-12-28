@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,6 +63,11 @@ AT_END: Final = ", so the result is not for the pushed commit; "
 STASH: Final = (
     "put your changes away with git stash, push again, and get them back with git stash "
     "pop --index"
+)
+# What helps when a tracked file differs after the look.
+WRITTEN: Final = (
+    "push again without changing it; when the project writes it while it is configured, "
+    "let it write into the build folder instead"
 )
 
 
@@ -437,7 +443,7 @@ def test_another_branch(tool: Tool, feat: Repository, stand_in: StandIn) -> None
     assert end(push_of(tool, feat)) == said(
         1,
         f"feat is pushed, but another commit is checked out{START}switch to it first "
-        "with git switch feat, and push again",
+        "with git switch feat, and push again, or push from the worktree that has it",
     )
     assert stand_in.lines is None
 
@@ -453,7 +459,7 @@ def test_the_first_push_of_another_branch(
     assert end(tool(*HOOK, cwd=repo.folder, env=env)) == said(
         1,
         f"topic is pushed, but another commit is checked out{START}switch to it first "
-        "with git switch topic, and push again",
+        "with git switch topic, and push again, or push from the worktree that has it",
     )
 
 
@@ -480,6 +486,27 @@ def test_a_change_in_a_project_without_settings(tool: Tool, repo: Repository) ->
     assert end(push_of(tool, repo)) == said(
         1, f"{TIDY_SETTINGS} is not as in the pushed commit{START}{STASH}"
     )
+
+
+@pytest.mark.scenario("hook", "Merge that is not finished")
+def test_a_merge_that_is_not_finished(
+    tool: Tool, feat: Repository, stand_in: StandIn
+) -> None:
+    feat.git("switch", "--quiet", MAIN)
+    feat.commit_lines(A, 5, to="main")
+    feat.git("switch", "--quiet", FEAT)
+    with pytest.raises(subprocess.CalledProcessError):
+        feat.git("merge", "--quiet", "--no-edit", MAIN)
+    write(feat.folder, {A: text(30, {5: "solved"})})
+    feat.git("add", A)
+    result = push_of(tool, feat)
+    assert end(result) == said(
+        1,
+        f"{A} is not as in the pushed commit while a merge is not finished{START}finish "
+        "the merge with a commit, or give it up with git merge --abort, and push again",
+    )
+    assert "stash" not in result.err
+    assert stand_in.lines is None
 
 
 @pytest.mark.scenario("hook", "Submodule of another commit")
@@ -523,6 +550,29 @@ def test_a_source_that_is_not_on_the_disk(tool: Tool, feat: Repository) -> None:
     )
 
 
+def test_settings_that_are_not_on_the_disk(
+    tool: Tool, feat: Repository, stand_in: StandIn
+) -> None:
+    """Without them the run would find no settings, and pass."""
+    feat.git("sparse-checkout", "set", "--no-cone", f"/{LISTS}", f"/{A}", f"/{B}")
+    assert end(push_of(tool, feat)) == said(
+        1,
+        f"{TIDY_SETTINGS} is not on the disk{START}add its folder with git "
+        "sparse-checkout add, and push again",
+    )
+    assert stand_in.lines is None
+
+
+def test_a_commit_that_is_replaced(
+    tool: Tool, feat: Repository, stand_in: StandIn
+) -> None:
+    """git replace counts only in this clone, and a push sends the commit itself."""
+    empty = feat.git("commit-tree", f"{MAIN}^{{tree}}", "-p", MAIN, "-m", "nothing")
+    feat.git("replace", FEAT, empty)
+    assert end(push_of(tool, feat)) == said(0, LOOKED)
+    assert stand_in.lines == {A: {5}}
+
+
 # --- By hand
 
 
@@ -557,9 +607,11 @@ def test_a_change_during_the_look(
     """Nobody can trust the result, so its line does not come."""
     stand_in.act = lambda: feat.change(B, 1)
     stand_in.error = ToolError("a finding")
-    assert end(push_of(tool, feat)) == said(
-        1, f"{B} is not as in the pushed commit{AT_END}{STASH}"
+    result = push_of(tool, feat)
+    assert end(result) == said(
+        1, f"{B} has changed while the hook ran{AT_END}{WRITTEN}{ONLY_FEAT}"
     )
+    assert "a finding" not in result.err
 
 
 def test_a_change_that_keeps_the_hook_from_looking(
@@ -569,9 +621,22 @@ def test_a_change_that_keeps_the_hook_from_looking(
     stand_in.act = lambda: feat.change(A, 5, to="half of")
     stand_in.error = ToolError("the compiler cannot read a source")
     assert end(push_of(tool, feat)) == said(
-        1, f"{A} is not as in the pushed commit{AT_END}{STASH}"
+        1, f"{A} has changed while the hook ran{AT_END}{WRITTEN}{ONLY_FEAT}"
     )
     assert end(tool(*HOOK, cwd=feat.folder)) == said(1, str(stand_in.error))
+
+
+def test_settings_that_come_during_the_look(
+    tool: Tool, feat: Repository, stand_in: StandIn
+) -> None:
+    """clang-tidy can have read them."""
+    stand_in.act = lambda: write(feat.folder, {f"src/{TIDY_SETTINGS}": NO_CHECKS})
+    assert end(push_of(tool, feat)) == said(
+        1,
+        f"src/{TIDY_SETTINGS} is new, and git neither knows nor ignores it, so the push "
+        "would come without these settings; add it to git and commit it, or let git "
+        f"ignore it{ONLY_FEAT}",
+    )
 
 
 def test_a_warning_of_git_comes_once(
@@ -610,13 +675,15 @@ def test_a_used_file_that_git_does_not_know(
     stand_in.act = write_more
     stand_in.used = frozenset(feat.folder / f"src/{name}" for name in ("b.h", "a.h"))
     stand_in.used |= {feat.folder / A}
-    stand_in.error = ToolError("a finding")
-    assert end(push_of(tool, feat)) == said(
-        1,
+    unknown = (
         "src/a.h is new, and git neither knows nor ignores it, so the push would come "
         "without this file, which was used here; add it to git and commit it, or let "
-        "git ignore it",
+        "git ignore it"
     )
+    # The findings hold, so the same line tells them too.
+    assert end(push_of(tool, feat)) == said(1, f"{unknown}; {LOOKED}")
+    stand_in.error = ToolError("a finding")
+    assert end(push_of(tool, feat)) == said(1, f"{unknown}; a finding")
     write(feat.folder, {".git/info/exclude": "*.h\n"})
     assert end(push_of(tool, feat)) == said(1, "a finding")
 
@@ -749,7 +816,8 @@ def test_a_dry_run_for_a_push(tool: Tool, feat: Repository, stand_in: StandIn) -
     assert result.err.splitlines() == [
         f"devflow4qt: {A} has new or changed lines",
         "devflow4qt: a real run would fail: feat is pushed, but another commit is "
-        f"checked out{START}switch to it first with git switch feat, and push again",
+        f"checked out{START}switch to it first with git switch feat, and push again, or "
+        "push from the worktree that has it",
     ]
     assert result.status == 0
 
@@ -762,13 +830,28 @@ def test_the_arguments_of_a_run(
 ) -> None:
     """A line that repeats the run has all of them, and the hook."""
     options = ("--project", "demo", "--qt-path", "Qt", "-DA=1", "--jobs", "2")
-    env = told(feat.git("rev-parse", FEAT))
     top = feat.folder.parent
-    assert tool(*HOOK, *options, cwd=top, env=env).status == 0
+    assert tool(*HOOK, *options, cwd=top).status == 0
     assert stand_in.given is not None
     line = f"devflow4qt hook {' '.join(options)} pre-push"
     assert suggest(stand_in.given) == line
-    assert tool(*line.split()[1:], cwd=top, env=env).status == 0
+    assert tool(*line.split()[1:], cwd=top).status == 0
+
+
+def test_the_project_in_the_command_of_a_push(
+    tool: Tool, feat: Repository, stand_in: StandIn
+) -> None:
+    """git starts a hook in the root, and the user can be anywhere else."""
+    env = told(feat.git("rev-parse", FEAT))
+    top = feat.folder.parent
+    assert tool(*HOOK, "--project", "demo", cwd=top, env=env).status == 0
+    assert stand_in.given is not None
+    line = f"devflow4qt hook --project {feat.folder} pre-push"
+    assert suggest(stand_in.given) == line
+    assert tool(*line.split()[1:], cwd=feat.folder / "src", env=env).status == 0
+    # Without the option the command has none.
+    assert tool(*HOOK, cwd=feat.folder, env=env).status == 0
+    assert suggest(stand_in.given) == "devflow4qt hook pre-push"
 
 
 @pytest.mark.parametrize(
@@ -836,9 +919,11 @@ def test_the_limits_in_the_help(tool: Tool, tmp_path: Path) -> None:
         "outside of the new lines",
         "more than one branch of a push",
         "lines that a remote has got without the hook",
-        "headers that only clang includes",
+        "headers that only clang includes, or only clang leaves out",
+        "code of the repository outside of the folder of the project",
         '"devflow4qt check clang-tidy" looks at all sources of the build',
     ):
         assert words in limits, words
+    assert "one in the root with the line Checks: 'bugprone-*' is enough" in said_there
     assert "A server can close the connection meanwhile" in said_there
     assert "Host * ServerAliveInterval 30 " in said_there

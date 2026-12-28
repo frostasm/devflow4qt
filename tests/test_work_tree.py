@@ -9,7 +9,12 @@ import pytest
 from devflow4qt.output import Output, Status, ToolError
 from devflow4qt.pushed import Push, find_push
 from devflow4qt.sources import git_of
-from devflow4qt.work_tree import check_settings_known, check_work_tree, unknown_files
+from devflow4qt.work_tree import (
+    check_settings_known,
+    check_work_tree,
+    unknown_files,
+    unknown_paths,
+)
 from tests.samples_format import write
 from tests.samples_push import (
     FEAT,
@@ -32,6 +37,11 @@ END = ", so the result is not for the pushed commit; "
 STASH = (
     "put your changes away with git stash, push again, and get them back with git stash "
     "pop --index"
+)
+# What the end of a run says about a tracked file that differs.
+WRITTEN = (
+    "push again without changing it; when the project writes it while it is configured, "
+    "let it write into the build folder instead"
 )
 
 
@@ -65,17 +75,24 @@ def check(repo: Repository, *files: str, at_end: bool = False) -> None:
     check_work_tree(git, push_of(repo), paths, at_end=at_end)
 
 
-def refusal(repo: Repository, *files: str) -> str:
-    """Return why the push is refused; at the end the reason is the same."""
-    messages = []
-    for at_end in (False, True):
-        with pytest.raises(ToolError) as error:
-            check(repo, *files, at_end=at_end)
-        assert error.value.status == Status.FAILED
-        messages.append(str(error.value))
-    start, end = messages
+def refusal(repo: Repository, *files: str, at_end: bool = False) -> str:
+    """Return why the push is refused."""
+    with pytest.raises(ToolError) as error:
+        check(repo, *files, at_end=at_end)
+    assert error.value.status == Status.FAILED
+    return str(error.value)
+
+
+def same_refusal(repo: Repository, *files: str) -> str:
+    """Return why the push is refused, for a reason that the end gives in the same words."""
+    start, end = refusal(repo, *files), refusal(repo, *files, at_end=True)
     assert end == start.replace(START, END) != start
     return start
+
+
+def changed(what: str) -> str:
+    """Return what the end of a run says about a tracked file that differs."""
+    return f"{what} has changed while the hook ran{END}{WRITTEN}"
 
 
 # --- The pushed commit
@@ -99,19 +116,28 @@ def test_another_commit(repo: Repository) -> None:
     """The same files are not enough: what a build says can depend on the commit."""
     expected = (
         f"feat is pushed, but another commit is checked out{START}switch to it first "
-        "with git switch feat, and push again"
+        "with git switch feat, and push again, or push from the worktree that has it"
     )
     repo.git("switch", "--quiet", MAIN)
-    assert refusal(repo, A) == expected
+    assert same_refusal(repo, A) == expected
     repo.git("switch", "--quiet", "--create", "same", FEAT)
     repo.commit()
-    assert refusal(repo) == expected
+    assert same_refusal(repo) == expected
+
+
+def test_a_branch_of_another_worktree(repo: Repository, tmp_path: Path) -> None:
+    """git switch refuses then, and the push works from there."""
+    repo.git("switch", "--quiet", MAIN)
+    repo.git("worktree", "add", "--quiet", "../tree", FEAT)
+    assert complaint(repo.folder, "switch", FEAT)
+    assert same_refusal(repo).endswith(", or push from the worktree that has it")
+    check(Repository(tmp_path / "tree"), A)
 
 
 def test_a_branch_that_has_gone_on(repo: Repository) -> None:
     """It is checked out, so nobody can switch to it."""
     repo.commit()
-    assert refusal(repo) == (
+    assert same_refusal(repo) == (
         f"feat has another commit than the pushed one now{START}push again"
     )
 
@@ -130,8 +156,8 @@ def test_the_command_for_another_commit(
         tell(monkeypatch, told("", ref))
         push = push_of(repo)
         assert push.commit is not None
-        message = refusal(repo)
-        command = message.split(" first with ")[1].removesuffix(", and push again")
+        message = same_refusal(repo)
+        command = message.split(" first with ")[1].partition(", and push again")[0]
         *options, target = shlex.split(command)
         if called is None:
             assert options == ["git", "switch", "--detach"]
@@ -144,7 +170,9 @@ def test_the_command_for_another_commit(
 
 def test_a_head_without_a_commit(repo: Repository) -> None:
     repo.git("switch", "--quiet", "--orphan", "empty")
-    assert refusal(repo).startswith("feat is pushed, but another commit is checked out")
+    assert same_refusal(repo).startswith(
+        "feat is pushed, but another commit is checked out"
+    )
 
 
 # --- Tracked files
@@ -155,6 +183,7 @@ def test_a_change_that_is_not_staged(repo: Repository) -> None:
     repo.change(B, 1)
     repo.change(A, 1)
     assert refusal(repo) == f"{A} is not as in the pushed commit{START}{STASH}"
+    assert refusal(repo, at_end=True) == changed(A)
 
 
 def test_a_staged_change(repo: Repository) -> None:
@@ -162,6 +191,7 @@ def test_a_staged_change(repo: Repository) -> None:
     repo.git("add", ".clang-tidy")
     expected = f".clang-tidy is not as in the pushed commit{START}{STASH}"
     assert refusal(repo) == expected
+    assert refusal(repo, at_end=True) == changed(".clang-tidy")
     # Also when the file on the disk is the right one again.
     write(repo.folder, {".clang-tidy": "Checks: 'bugprone-*'\n"})
     assert refusal(repo) == expected
@@ -218,10 +248,68 @@ def test_a_conflict(repo: Repository, monkeypatch: pytest.MonkeyPatch) -> None:
     repo.git("switch", "--quiet", FEAT)
     tell(monkeypatch, told(repo.commit_lines(B, 5)))
     complaint(repo.folder, "-c", "user.name=t", "-c", "user.email=t", "merge", "other")
-    assert refusal(repo) == (
+    assert same_refusal(repo) == (
         f"{B} has a conflict that is not solved{START}solve it and commit, or give up "
         "what has led to it, and push again"
     )
+
+
+def unfinished(what: str, name: str) -> str:
+    """Return why a push is refused while a merge or its like is not finished."""
+    return (
+        f"{what} is not as in the pushed commit while a {name} is not finished{START}"
+        f"finish the {name} with a commit, or give it up with git {name} --abort, and "
+        "push again"
+    )
+
+
+IDENTITY = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+IDENTITY_OF_SHELL = {
+    "GIT_AUTHOR_NAME": "test",
+    "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "test",
+    "GIT_COMMITTER_EMAIL": "t@example.com",
+}
+
+
+@pytest.mark.parametrize("way", ["commit", "abort"])
+@pytest.mark.parametrize("name", ["merge", "cherry-pick", "revert"])
+def test_what_is_not_finished(
+    name: str, way: str, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """git stash would end it for good, so the line does not name it."""
+    repo.git("switch", "--quiet", "--create", "other")
+    repo.commit_lines(B, 5, to="other")
+    repo.git("switch", "--quiet", FEAT)
+    repo.commit_lines(B, 5, to="first")
+    tell(monkeypatch, told(repo.commit_lines(B, 5, to="second")))
+    target = "HEAD~1" if name == "revert" else "other"
+    complaint(repo.folder, *IDENTITY, name, target)
+    repo.change(B, 5, to="solved")
+    repo.git("add", B)
+    assert refusal(repo, B) == unfinished(B, name)
+    assert refusal(repo, B, at_end=True) == changed(B)
+    if way == "commit":
+        paste(["git commit --no-edit"], repo.folder, IDENTITY_OF_SHELL)
+        tell(monkeypatch, told(repo.git("rev-parse", "HEAD")))
+    else:
+        paste([f"git {name} --abort"], repo.folder)
+    check(repo, A, B)
+
+
+def test_a_submodule_of_an_unfinished_merge(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`git restore --staged` would take back what the merge has staged."""
+    repo.git("switch", "--quiet", "--create", "other")
+    library(repo).git("switch", "--quiet", "--detach", "HEAD~1")
+    repo.commit()
+    repo.git("switch", "--quiet", FEAT)
+    repo.git("submodule", "--quiet", "update")
+    tell(monkeypatch, told(repo.commit_lines(A, 5)))
+    repo.git("merge", "--quiet", "--no-commit", "--no-ff", "other")
+    assert refusal(repo) == unfinished(f"the submodule {LIB}", "merge")
+    assert refusal(repo, at_end=True) == changed(f"the submodule {LIB}")
 
 
 def test_a_file_that_is_not_on_the_disk(repo: Repository) -> None:
@@ -231,12 +319,30 @@ def test_a_file_that_is_not_on_the_disk(repo: Repository) -> None:
         tell(patch, told(repo.commit()))
         repo.git("sparse-checkout", "set", "docs")
         check(repo, "docs/a.txt")
-        assert refusal(repo, "docs/a.txt", B, A) == (
+        assert same_refusal(repo, "docs/a.txt", B, A) == (
             f"{A} is not on the disk{START}add its folder with git sparse-checkout add, "
             "and push again"
         )
         paste(["git sparse-checkout add src"], repo.folder)
         check(repo, A, B)
+
+
+def test_settings_that_are_not_on_the_disk(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Those above a changed file count, up to the top of the repository."""
+    others = ("docs/.clang-tidy", "src/x/.clang-tidy")
+    repo.commit(dict.fromkeys(("src/.clang-tidy", *others), "Checks: '-*'\n"))
+    tell(monkeypatch, told(repo.git("rev-parse", FEAT)))
+    repo.git("sparse-checkout", "set", "--no-cone", f"/{A}", f"/{B}")
+    for name in (".clang-tidy", "src/.clang-tidy"):
+        assert same_refusal(repo, A) == (
+            f"{name} is not on the disk{START}add its folder with git sparse-checkout "
+            "add, and push again"
+        )
+        paste([f"git sparse-checkout add /{name}"], repo.folder)
+    check(repo, A)
+    assert not any((repo.folder / name).exists() for name in others)
 
 
 # --- Submodules
@@ -248,6 +354,7 @@ def test_a_submodule_at_another_commit(repo: Repository) -> None:
         f"the submodule {LIB} is not at the commit that the pushed one names{START}"
         "commit it, or take it back with git submodule update, and push again"
     )
+    assert refusal(repo, at_end=True) == changed(f"the submodule {LIB}")
     paste(["git submodule update"], repo.folder)
     check(repo)
 
@@ -357,7 +464,7 @@ def test_nothing_is_written_and_no_remote_is_asked(
 def unknown(repo: Repository, project: str = ".") -> set[str]:
     """Return the unknown files by their paths from the top of the repository."""
     git = git_of(repo.folder / project, Output())
-    found = unknown_files(git, repo.folder / project)
+    found = unknown_files(unknown_paths(git, repo.folder / project))
     return {str(path.relative_to(repo.folder)) for path in found}
 
 
@@ -378,12 +485,12 @@ def test_unknown_files_of_a_later_moment(repo: Repository) -> None:
     """A run asks twice, and a build can have made something meanwhile."""
     git = git_of(repo.folder, Output())
     write(repo.folder, {"a.h": "", "out/b.h": ""})
-    assert unknown_files(git, repo.folder) == {
+    assert unknown_paths(git, repo.folder) == {
         repo.folder / name for name in ("a.h", "out/b.h")
     }
     write(repo.folder, {"c.h": "", "out/CMakeCache.txt": ""})
     (repo.folder / "a.h").unlink()
-    assert unknown_files(git, repo.folder) == {repo.folder / "c.h"}
+    assert unknown_paths(git, repo.folder) == {repo.folder / "c.h"}
 
 
 def test_unknown_files_in_another_repository(repo: Repository) -> None:
@@ -393,6 +500,8 @@ def test_unknown_files_in_another_repository(repo: Repository) -> None:
     made.git("init", "--quiet")
     made.commit()
     assert unknown(repo) == {"cloned/a.h", "cloned/x/b.h", "cloned/c.o"}
+    git = git_of(repo.folder, Output())
+    assert unknown_paths(git, repo.folder) == {repo.folder / "cloned"}
 
 
 def test_an_unknown_link(repo: Repository) -> None:
@@ -405,8 +514,7 @@ def test_an_unknown_link(repo: Repository) -> None:
 def look_at_settings(repo: Repository, project: str) -> None:
     folder = repo.folder / project
     folder.mkdir(exist_ok=True)
-    unknown = unknown_files(git_of(folder, Output()), folder)
-    check_settings_known(unknown, folder)
+    check_settings_known(unknown_paths(git_of(folder, Output()), folder), folder)
 
 
 def unknown_settings(repo: Repository, project: str) -> str:
@@ -439,6 +547,22 @@ def test_unknown_settings_that_do_not_count(repo: Repository) -> None:
     look_at_settings(repo, "oth")
 
 
+@pytest.mark.parametrize("project", [".", "app"])
+def test_unknown_settings_of_another_repository(project: str, repo: Repository) -> None:
+    """Those of a clone or of a worktree below the project count for no file of it."""
+    repo.git("worktree", "add", "--quiet", "--detach", f"{project}/third/tree")
+    write(repo.folder / project, {"third/clone/x/.clang-tidy": "Checks: '-*'\n"})
+    made = Repository(repo.folder / project / "third/clone")
+    made.git("init", "--quiet")
+    write(made.folder, {".clang-tidy": ""})
+    assert (repo.folder / project / "third/tree/.clang-tidy").is_file()
+    look_at_settings(repo, project)
+    # Beside them one of the project still counts.
+    write(repo.folder / project, {"third/.clang-tidy": ""})
+    name = os.path.normpath(f"{project}/third/.clang-tidy")
+    assert unknown_settings(repo, project).startswith(f"{name} is new, and git ")
+
+
 def test_unknown_settings_that_are_a_link(repo: Repository) -> None:
     """The name counts, also when git knows the file to which it leads."""
     (repo.folder / "src/.clang-tidy").symlink_to("../.clang-tidy")
@@ -451,6 +575,6 @@ def test_unknown_settings_of_a_project_behind_a_link(
     write(repo.folder, {"src/.clang-tidy": ""})
     (tmp_path / "link").symlink_to(repo.folder / "src")
     git = git_of(tmp_path / "link", Output())
-    unknown = unknown_files(git, tmp_path / "link")
+    unknown = unknown_paths(git, tmp_path / "link")
     with pytest.raises(ToolError):
         check_settings_known(unknown, tmp_path / "link")

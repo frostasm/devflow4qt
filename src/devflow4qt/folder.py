@@ -54,8 +54,12 @@ LOCAL_TO_GIT: Final = (
 )
 # What every question to git about files begins with. Git starts no program that the
 # setting `core.fsmonitor` can name, and takes no name for a pattern: unlike `:(literal)`,
-# this option also wins over `GIT_LITERAL_PATHSPECS` of the caller.
-GIT_OPTIONS: Final = ("-c", "core.fsmonitor=false", "--literal-pathspecs")
+# this option also wins over `GIT_LITERAL_PATHSPECS` of the caller. A replacement of
+# `git replace` is only in this clone, so git is asked about the objects themselves.
+GIT_OPTIONS: Final = (
+    *("-c", "core.fsmonitor=false"),
+    *("--literal-pathspecs", "--no-replace-objects"),
+)
 # The variables of the caller that such a question does not get: those of a hook, and
 # those that git refuses beside `--literal-pathspecs`.
 NOT_FOR_GIT: Final = (

@@ -3,6 +3,7 @@
 import argparse
 import os
 from collections.abc import Collection, Iterable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -39,7 +40,12 @@ from devflow4qt.sources import (
 )
 from devflow4qt.suggest import Arguments
 from devflow4qt.temporary import private_folder
-from devflow4qt.work_tree import check_settings_known, check_work_tree, unknown_files
+from devflow4qt.work_tree import (
+    check_settings_known,
+    check_work_tree,
+    unknown_files,
+    unknown_paths,
+)
 
 PRE_PUSH: Final = "pre-push"  # the only hook so far
 
@@ -52,7 +58,9 @@ the push when there is an error in them. git starts this through prek or
 pre-commit, two programs that manage hooks; you can also start it by hand.
 
 To switch it on for a project, write this into .pre-commit-config.yaml in the
-root of the git repository. A second hook then formats the files of a commit:
+root of the git repository. A second hook then formats the files of a commit.
+clang-tidy looks at nothing without a .clang-tidy; one in the root with the line
+Checks: 'bugprone-*' is enough.
 
   default_install_hook_types: [pre-commit, pre-push]
   default_language_version:
@@ -97,8 +105,10 @@ begins with "devflow4qt:" says why and what helps, when
     that are
   - clang cannot read a source that has to be looked at
   - the files on the disk are not those of the pushed commit, because another
-    branch is checked out, or a change is staged and not committed
-  - a file that was used is new, and neither in git nor ignored by it
+    branch is checked out, or a change is not committed (prek and pre-commit put
+    away what is not staged, but not in the first push to a remote)
+  - a .clang-tidy, a source of the build, or a header that was included is new,
+    and neither in git nor ignored by it
   - something is missing, such as a compiler or a Qt
 
 The settings are .clang-format, .gersemirc and .clang-tidy, each in the folder
@@ -148,8 +158,9 @@ The hook does not see
   - more than one branch of a push: prek and pre-commit name only one, and the
     last line of the hook says which
   - lines that a remote has got without the hook
-  - headers that only clang includes, by #ifdef __clang__: the compiler of the
-    build says which source includes a header
+  - code of the repository outside of the folder of the project
+  - headers that only clang includes, or only clang leaves out, by #ifdef
+    __clang__: the compiler of the build says which source includes a header
 
 "devflow4qt check clang-tidy" looks at all sources of the build. Let a CI run
 it."""
@@ -216,6 +227,9 @@ def hook(arguments: argparse.Namespace, project: Path, output: Output) -> str:
     except NoRepositoryError as error:
         raise ToolError(f"{error}; git init makes it one", error.status) from error
     push = find_push(git)
+    if push.commit is not None and given.project is not None:
+        # git starts a hook in the root, not where the user has to paste a command.
+        given = replace(given, project=git.project)
     try:
         return _run(git, push, given, output)
     except _NothingError as nothing:
@@ -236,15 +250,34 @@ def _run(git: Git, push: Push, given: Arguments, output: Output) -> str:
     is_push = push.commit is not None
     if is_push:
         check_work_tree(git, push, lines)
-        check_settings_known(unknown_files(git, git.project), git.project)
+        check_settings_known(unknown_paths(git, git.project), git.project)
     changed = _with_settings(lines, git.project, output)
     looked = _look(changed, push, git.project, given, output)
     if is_push and not output.dry_run:
-        check_work_tree(git, push, lines, at_end=True)
-        _check_used_known(unknown_files(git, git.project).intersection(looked.used))
+        _check_after_the_look(git, push, lines, looked)
     if isinstance(looked.end, ToolError):
         raise looked.end
     return looked.end
+
+
+def _check_after_the_look(
+    git: Git, push: Push, lines: Iterable[Path], looked: _Looked
+) -> None:
+    """Refuse a push when its result is not for the pushed commit any more.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        ToolError: The files on the disk have changed, or git does not know settings that
+            can have been read or a file that was used. Only for the last one the line
+            about the findings still holds, and follows.
+    """
+    try:
+        check_work_tree(git, push, lines, at_end=True)
+        unknown = unknown_paths(git, git.project)
+        check_settings_known(unknown, git.project)
+    except ToolError as error:
+        raise ToolError(f"{error}; {whose(push)}", error.status) from error
+    _check_used_known(unknown_files(unknown).intersection(looked.used), looked.end)
 
 
 def _new_lines(git: Git, push: Push, output: Output) -> Mapping[Path, Lines]:
@@ -334,7 +367,11 @@ def _look(
     build = HookBuild(project, given, output)
     if not build.plan():
         files = counted(len(changed.lines), "file")
-        end = f"a real run would look at the changed lines of {files}; {whose(push)}"
+        have = "has" if len(changed.lines) == 1 else "have"
+        end = (
+            f"{files} {have} new or changed lines, and a real run would look at those "
+            f"that the build uses; {whose(push)}"
+        )
         return _Looked((), f"{end}; this dry run has changed nothing")
     jobs = how_many_at_once(given.jobs, os.environ.get(JOBS, ""), processors())
 
@@ -352,11 +389,16 @@ def _look(
         return _Looked(used, error)
 
 
-def _check_used_known(paths: Iterable[Path]) -> None:
-    """Refuse a push that would come without some files that were used."""
+def _check_used_known(paths: Iterable[Path], found: str | ToolError) -> None:
+    """Refuse a push that would come without some files that were used.
+
+    Args:
+        paths: These files.
+        found: What the look has said, which the message passes on.
+    """
     if path := min(paths, default=None):
         raise ToolError(
             f"{named([path])} is new, and git neither knows nor ignores it, so the push "
             "would come without this file, which was used here; add it to git and commit "
-            "it, or let git ignore it"
+            f"it, or let git ignore it; {found}"
         )

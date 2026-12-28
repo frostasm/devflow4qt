@@ -180,10 +180,15 @@ repos:
 | `git push` | looks at the new lines of C and C++, and refuses the push when there is an error in them |
 | `devflow4qt hook pre-push` | looks at the new lines by hand, also at those that are not committed yet |
 
+With prek alone there is no command `devflow4qt`: start the hook by hand with `prek run --hook-stage pre-push devflow4qt-pre-push`, which leaves out what
+is not staged.
+
 - The settings are those of `format` and `check`. A file without them is left out and refuses nothing.
-- Old lines do not count, so a project with many old findings can begin at once. `devflow4qt check clang-tidy`, such as in the CI, looks at all sources.
+- Old lines do not count, so a project with many old findings can begin at once. In the first push of a project all lines are new.
+  `devflow4qt check clang-tidy`, such as in the CI, looks at all sources.
 - A push does not build the project. It configures it in `build/pre-push`, and makes only what a source needs before it is compiled, such as
-  generated headers. The first push takes the longest. **The hook can empty this folder in any run**, so keep nothing there.
+  generated headers, which can compile a part of the project. The first push takes the longest. **The hook can empty this folder in any run**, so
+  keep nothing there.
 - prek and pre-commit can take changes that are not staged out of your files until the hooks have ended. Do not edit files meanwhile: what you save can be lost.
 
 `devflow4qt hook --help` has the rest, also for a project in a folder of its repository, how to leave out one hook, and what the hook does not see.

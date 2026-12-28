@@ -238,7 +238,8 @@ def _before_the_settings(situation: Situation) -> Expected | None:
             End.OTHER_COMMIT,
             Status.FAILED,
             f"{FEAT} is pushed, but another commit is checked out, {start}; switch to "
-            f"it first with git switch {FEAT}, and push again",
+            f"it first with git switch {FEAT}, and push again, or push from the worktree "
+            "that has it",
         )
     if situation.is_push and row["TREE"] == "staged":
         readme = os.path.relpath(situation.root / "work" / README, cwd)
@@ -308,9 +309,10 @@ def _after_configuring(situation: Situation) -> Expected:
     """Say what a run ends with that gets as far as to configure the project."""
     row = situation.row
     looked = f"{len(situation.files)} file{'' if len(situation.files) == 1 else 's'}"
+    have = "has" if len(situation.files) == 1 else "have"
     dry_last = (
-        f"a real run would look at the changed lines of {looked}{whose(row)}; this dry "
-        "run has changed nothing"
+        f"{looked} {have} new or changed lines, and a real run would look at those that "
+        f"the build uses{whose(row)}; this dry run has changed nothing"
     )
 
     def ends(
@@ -364,27 +366,26 @@ def _after_configuring(situation: Situation) -> Expected:
             f"{situation.project / path}:{place}: error: use nullptr "
             f"[{NULLPTR},-warnings-as-errors]"
         )
+    if findings:
+        end, status = End.FINDING, Status.FAILED
+        found = (
+            f"1 finding in the changed lines of {looked}; correct what is shown above, "
+            "or switch a check off in .clang-tidy"
+        )
+        last = f"{found}{whose(row)}{again}"
+        pasted = f"{found}; this is about the work tree{again}"
+    else:
+        end, status = End.CLEAN, Status.DONE
+        last = f"no finding in the changed lines of {looked}{whose(row)}"
+        pasted = ""
     if situation.is_push and row["TREE"] == "untracked":
+        end, status = End.UNKNOWN_FILE, Status.FAILED
         last = (
             f"{situation.name(NEW)} is new, and git neither knows nor ignores it, so "
             "the push would come without this file, which was used here; add it to git "
-            "and commit it, or let git ignore it"
+            f"and commit it, or let git ignore it; {last}"
         )
-        return ends(End.UNKNOWN_FILE, Status.FAILED, last, findings=findings)
-    if not findings:
-        last = f"no finding in the changed lines of {looked}{whose(row)}"
-        return ends(End.CLEAN, Status.DONE, last)
-    found = (
-        f"1 finding in the changed lines of {looked}; correct what is shown above, or "
-        "switch a check off in .clang-tidy"
-    )
-    return ends(
-        End.FINDING,
-        Status.FAILED,
-        f"{found}{whose(row)}{again}",
-        findings=findings,
-        pasted=f"{found}; this is about the work tree{again}",
-    )
+    return ends(end, status, last, findings=findings, pasted=pasted)
 
 
 def clone_of(root: Path, row: Row) -> tuple[Repository, str]:

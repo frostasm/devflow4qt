@@ -515,7 +515,7 @@ def test_a_branch_that_is_not_checked_out_is_refused(make: Make) -> None:
     assert (
         "devflow4qt: topic is pushed, but another commit is checked out, and the hook "
         "looks at the files on the disk; switch to it first with git switch topic, and "
-        "push again"
+        "push again, or push from the worktree that has it"
     ) in pushed.lines
 
 

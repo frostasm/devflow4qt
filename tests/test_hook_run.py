@@ -81,6 +81,8 @@ MOVES: Final = "src/moves.cpp"
 IGNORES_BUILD: Final = {".gitignore": "/build/\n"}
 # The moment at which the program of the project has written half of its header.
 WRITES: Final = "write"
+# Files of the user in `build`, beside the folder of the hook, which it has to leave.
+BESIDE: Final = {"build/notes.txt": "mine\n", "build/dev/notes.txt": "mine\n"}
 
 PROJECT: Final = {
     **IGNORES_BUILD,
@@ -215,12 +217,16 @@ class Demo:
         return result
 
     def _state(self) -> dict[str, tuple[int, bytes]]:
-        """Return all files of the clone and of git, but for the builds."""
+        """Return all files of the clone and of git, but for those of the hook.
+
+        The folders above its own are made with it, so they are left out too.
+        """
         found = snapshot(self.folder)
         return {
             name: each
             for name, each in found.items()
-            if Path(name).parts[:1] not in ((), ("build",))
+            if Path(name).parts not in ((), ("build",))
+            and Path(name).parts[:2] != ("build", "pre-push")
         }
 
 
@@ -264,6 +270,7 @@ def built(tool: Tool, tmp_path_factory: pytest.TempPathFactory) -> Path:
 def demo(built: Path, tool: Tool, tmp_path: Path, temporary: Path) -> Demo:
     """A copy of the project, whose folder of the hook an earlier push has made."""
     shutil.copytree(built, tmp_path / "work", symlinks=True)
+    write(tmp_path / "work/the project", BESIDE)
     return Demo(Repository(tmp_path / "work/the project"), tool, temporary)
 
 
@@ -460,7 +467,9 @@ def test_a_forgotten_header(demo: Demo) -> None:
     text = demo.more(A, '#include "b.h"\n')
     env = told(demo.repo.commit(text))
     write(demo.folder, {"src/b.h": CLEAN})
-    assert end(demo.run(env=env)) == said(1, NOT_IN_GIT.format("src/b.h"))
+    assert end(demo.run(env=env)) == said(
+        1, f"{NOT_IN_GIT.format('src/b.h')}; {NONE}{ONLY_FEAT}"
+    )
     write(demo.folder, {".git/info/exclude": "b.h\n"})
     assert end(demo.run(env=env)) == said(0, f"{NONE}{ONLY_FEAT}")
 
@@ -483,10 +492,22 @@ def test_files_that_change_meanwhile(
     result = tool(*HOOK, cwd=demo.folder, env=env)
     assert end(result) == said(
         1,
-        f"{A} is not as in the pushed commit, so the result is not for the pushed "
-        "commit; put your changes away with git stash, push again, and get them back "
-        "with git stash pop --index",
+        f"{A} has changed while the hook ran, so the result is not for the pushed "
+        "commit; push again without changing it; when the project writes it while it is "
+        f"configured, let it write into the build folder instead{ONLY_FEAT}",
     )
+
+
+def test_a_tracked_file_that_configuring_writes(demo: Demo, tool: Tool) -> None:
+    """Every push would end so, and git stash does not help."""
+    lists = demo.more(LISTS, 'file(APPEND "${CMAKE_SOURCE_DIR}/tools/notes" "x\\n")\n')
+    env = told(demo.repo.commit({**lists, "tools/notes": "", **demo.more(A, CLEAN)}))
+    result = tool(*HOOK, cwd=demo.folder, env=env)
+    assert result.status == 1
+    assert result.last.startswith(
+        "devflow4qt: tools/notes has changed while the hook ran, "
+    )
+    assert "git stash" not in result.err
 
 
 # --- By hand
@@ -521,8 +542,8 @@ def test_a_dry_run_by_hand(new: Demo, tmp_path: Path) -> None:
     result = new.run("--dry-run", env={"XDG_DATA_HOME": str(data)})
     assert end(result) == said(
         0,
-        f"a real run would look at the changed lines of 1 file{OF_DISK}; this dry run "
-        "has changed nothing",
+        "1 file has new or changed lines, and a real run would look at those that the "
+        f"build uses{OF_DISK}; this dry run has changed nothing",
     )
     assert lines_of(result)[0] == f"{A} has new or changed lines"
     assert not (new.folder / "build").exists()
@@ -534,8 +555,8 @@ def test_a_dry_run_of_a_push(demo: Demo) -> None:
     result = demo.push(demo.more(A, FINDING), "--dry-run")
     assert end(result) == said(
         0,
-        f"a real run would look at the changed lines of 1 file{ONLY_FEAT}; this dry run "
-        "has changed nothing",
+        "1 file has new or changed lines, and a real run would look at those that the "
+        f"build uses{ONLY_FEAT}; this dry run has changed nothing",
     )
     assert len(cmake_lines(result.out)) == 1
     assert snapshot(demo.folder / "build") == before

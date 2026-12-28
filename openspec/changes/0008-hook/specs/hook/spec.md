@@ -100,7 +100,7 @@ When a push brings no line of C or C++ to the project, the hook SHALL end with 0
 - **THEN** the push is not refused, nothing is installed, and the output says what switches the hook on
 
 ### Requirement: Work tree of the pushed commit
-The hook reads the work tree, so this has to be that of the pushed commit. When there are lines, the hook SHALL compare first, before it looks for settings. When another commit is checked out, a tracked file of the repository differs from the pushed commit, staged or not, or a submodule is at another commit or has a changed tracked file, the push SHALL be refused with 1. The output SHALL name such a file and say what helps.
+The hook reads the work tree, so this has to be that of the pushed commit. When there are lines, the hook SHALL compare first, before it looks for settings. When another commit is checked out, a tracked file of the repository differs from the pushed commit, staged or not, or a submodule is at another commit or has a changed tracked file, the push SHALL be refused with 1. The output SHALL name such a file and say what helps, but not `git stash` in an unfinished merge.
 
 #### Scenario: Another branch
 - **WHEN** `main` is checked out, and the user pushes the branch `topic`, which has changed lines of C++
@@ -119,7 +119,7 @@ The hook reads the work tree, so this has to be that of the pushed commit. When 
 - **THEN** the push is refused, and the output names the submodule and `git submodule update`
 
 ### Requirement: Files that are not in the commit
-The push SHALL also be refused with 1 when a `.clang-tidy` in the project or above it, a source of the build, or a header that a source looked at includes is in the repository, but neither in git nor ignored by it, and when a changed file is not on the disk. What the build has made SHALL NOT count here. At the end the hook SHALL compare the work tree once more, and refuse the push when it is not that of the pushed commit any more.
+The push SHALL also be refused with 1 when a `.clang-tidy` in the project or above it, a source of the build, or a header that a source looked at includes is in the repository, but neither in git nor ignored by it, and when a changed file or its `.clang-tidy` in git is not on the disk. What the build has made SHALL NOT count here. At the end the hook SHALL look for all this once more, and refuse the push when it is not that of the pushed commit any more.
 
 #### Scenario: Forgotten header
 - **WHEN** a pushed source includes the new file `src/b.h`, which nobody has added to git
@@ -292,28 +292,28 @@ When no push is named, the hook SHALL look at the C and C++ files as they are on
 - **THEN** the hook looks at the work tree as if it was started by hand, but without what is not staged, because the runners put that away
 
 ### Requirement: Output of the hook
-Before clang-tidy starts, a line SHALL say how many files have changed lines and how many sources are looked at, and while it runs, at least every minute how many are done. The last line SHALL say how many files were looked at and how many were not, and that only changed lines count; when something has failed, it SHALL say that first. A runner SHALL show the output also when the push is not refused.
+Before clang-tidy starts, a line SHALL say how many files have changed lines and how many sources are looked at, and while it runs, at least every minute how many are done. The last line SHALL say how many files were looked at and how many were not, and that only changed lines count; when something has failed, it SHALL say that first, behind a used file that git does not know. A runner SHALL show the output also when the push is not refused.
 
 #### Scenario: Push without findings
 - **WHEN** a push changes two sources without findings
 - **THEN** the output of the push says that there is no finding in the changed lines of 2 files
 
 ### Requirement: Dry run of the hook
-With `--dry-run` the hook SHALL name the files with changed lines.
+With `--dry-run` the hook SHALL name the files with changed lines, and say that a real run looks at those that the build uses.
 
 #### Scenario: Dry run by hand
 - **WHEN** a user starts `devflow4qt hook pre-push --dry-run` before the first push
 - **THEN** the output names the changed files, `build/pre-push` is not made, nothing is installed, and the exit status is 0
 
 ### Requirement: Help of the hook
-The help SHALL have an example for `.pre-commit-config.yaml` with which a plain `prek install` installs both hooks, also for a project in a folder. It SHALL say how one hook is skipped, what `git push --no-verify` leaves out besides, that `build/pre-push` can be emptied at any time, and that a runner can take unstaged changes out of the work tree until the hook has ended.
+The help SHALL have an example for `.pre-commit-config.yaml` with which a plain `prek install` installs both hooks, also for a project in a folder. It SHALL say that nothing is looked at without a `.clang-tidy`, how one hook is skipped, what `git push --no-verify` leaves out besides, that `build/pre-push` can be emptied at any time, and that a runner can take unstaged changes out of the work tree until the hook has ended.
 
 #### Scenario: Help
 - **WHEN** a user runs `devflow4qt hook --help`
 - **THEN** the output has the example with both hooks and `default_install_hook_types`
 
 ### Requirement: Limits in the help
-The help SHALL say what the hook does not see: findings outside of the changed lines, another branch of the same push, lines that a remote has got without the hook, and headers that only clang includes. It SHALL name `devflow4qt check clang-tidy`, which looks at all sources of the build. It SHALL also say that a server can close the connection of a push whose hook takes minutes, and which setting of ssh keeps it open.
+The help SHALL say what the hook does not see: findings outside of the changed lines, another branch of the same push, lines that a remote has got without the hook, code outside of the project, and headers that only one compiler includes. It SHALL name `devflow4qt check clang-tidy`, which looks at all sources of the build. It SHALL also say that a server can close the connection of a push whose hook takes minutes, and which setting of ssh keeps it open.
 
 #### Scenario: What the hook does not see
 - **WHEN** a user runs `devflow4qt hook pre-push --help`
