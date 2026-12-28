@@ -1,0 +1,31 @@
+# Tasks
+
+In every task the tests come first and fail before their code is there. Each scenario gets a test that starts the command and carries its name as a mark. The parts of group 1 have tests of their own for each function; their scenarios pass in group 2, where the parts come together.
+
+## 1. The parts
+
+- [ ] 1.1 `pushed.py`: what a runner has told, the pushed commit, the commits to compare with
+- [ ] 1.2 `changed_lines.py`: the added lines from the answers of git, for a commit and for the files on the disk
+- [ ] 1.3 `work_tree.py`, `sources.py`: whether the work tree is that of a commit, and which files git does not know
+- [ ] 1.4 `check_folders.py`: the place and the words as arguments, a folder that is kept; `check` stays as it is
+- [ ] 1.5 Planted faults in 1.4, in a container
+- [ ] 1.6 `looking.py`, taken out of `analyzing.py`; `clang_tidy.py`: the places of the notes, `HeaderFilterRegex`; `check` stays as it is
+- [ ] 1.7 `compile_commands.py`: entries without an object file, the copy that replaces another one; `includers.py`
+- [ ] 1.8 `suggest.py`: the folder that a runner has put into `PATH`
+
+## 2. The command
+
+- [ ] 2.1 `hooking.py` and `cli.py`: the arguments, the order of a run up to the settings, the last lines. Scenarios: New branch, Error that comes back, Merge of main, Rebased branch, New fork, First push of a project, Shallow clone, File that git takes for a binary one, Only documents, Only removed lines, Project without settings, Another branch, Staged change of the settings, Submodule of another commit, Forgotten settings, Repository that git refuses, First push of another branch, By hand without anything new
+- [ ] 2.2 `hook_build.py`: the build, using it again, making what sources need. Scenarios: Generated header, Fresh clone, Second push, Another Qt, Option of a start by hand, Build that is broken, Folder of somebody else, Two at the same time, Computer without a compiler, Project that cannot be configured, Linked worktree
+- [ ] 2.3 The look: sources, headers, findings. Scenarios: Finding in a changed line, Finding in an old line, Finding that is no error, Note in a changed line, Removal beside an addition, First push of a clone, Unity build of a target, Finding in a header, Header behind a generated one, Source for another system, Header that the settings leave out, Forgotten header, Build that git does not ignore, Files that change meanwhile, Before the next commit, New file
+- [ ] 2.4 `.pre-commit-hooks.yaml`, with prek and with pre-commit. Scenarios: Project with both hooks, Project in a folder of its repository, File without the right form, Two branches at once, By hand through the runner, Push without findings, Tool that only the runner has
+- [ ] 2.5 The dry run and the help. Scenarios: Dry run by hand, Help, What the hook does not see
+
+## 3. Documents and wider tests
+
+- [ ] 3.1 `docs/project-interface.md`, `README.md`, `CHANGELOG.md`, `docs/roadmap.md`, the overview of the tool
+- [ ] 3.2 A table of PICT with the options of the hook and the states of a repository, which keeps the general rules of a command
+- [ ] 3.3 The CI takes both hooks from this repository into a sample project
+- [ ] 3.4 Every scenario has its test, the coverage of lines and branches is above 95 %
+- [ ] 3.5 Agents that know only `--help` try the hooks
+- [ ] 3.6 The hooks in both trial projects
