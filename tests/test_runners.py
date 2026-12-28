@@ -9,6 +9,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -21,10 +22,19 @@ import pytest
 from pre_commit.clientlib import load_manifest  # type: ignore[import-untyped]
 
 from devflow4qt import sources
+from devflow4qt.hook_look import whose
 from devflow4qt.output import COMMAND
+from devflow4qt.pushed import Push
 from tests.samples_check import TIDY_SETTINGS
-from tests.samples_format import HEAD, write
-from tests.samples_push import MAIN, ORIGIN, Repository, clone, repository
+from tests.samples_format import HEAD, Tool, write
+from tests.samples_push import (
+    MAIN,
+    ONLY_FEAT,
+    ORIGIN,
+    Repository,
+    clone,
+    repository,
+)
 
 ROOT: Final = Path(__file__).parents[1]
 MANIFEST: Final = ".pre-commit-hooks.yaml"
@@ -44,23 +54,16 @@ BOTH: Final = f"""\
       - id: {FORMAT_HOOK}
       - id: {PUSH_HOOK}
 """
-# Those of the two projects in the folders `app` and `tool`.
-FOLDERS: Final = f"""\
-      - id: {FORMAT_HOOK}
-        args: [--project, app, --]
-      - id: {PUSH_HOOK}
-        args: [--project, app]
-      - id: {FORMAT_HOOK}
-        args: [--project, tool, --]
-      - id: {PUSH_HOOK}
-        args: [--project, tool]
-"""
 # Variables of the caller that change what git, a runner, uv or the tool does.
 _OF_THE_CALLER: Final = re.compile(
     r"GIT_.*|PRE_COMMIT.*|PREK_.*|PYTHON.*|XDG_.*|VIRTUAL_ENV|UV|SKIP"
 )
 _INSTALL_LIMIT_S: Final = 300
 _RUN_LIMIT_S: Final = 180
+# What stands in the example of the help, and the Python that it names.
+ADDRESS: Final = "https://github.com/frostasm/devflow4qt"
+REVISION: Final = "TAG-OR-COMMIT"
+PYTHON: Final = "python3.12"
 
 A: Final = "src/a.cpp"
 FORMAT_SETTINGS: Final = ".clang-format"
@@ -89,9 +92,18 @@ NO_SETTINGS: Final = (
 NO_LINE: Final = (
     "devflow4qt: nothing was looked at: {} has no new or changed line of C or C++"
 )
-ONLY: Final = (
-    "; this is only about {}, because prek and pre-commit name one branch of a push"
+NONE: Final = "devflow4qt: no finding in the changed lines of {}"
+NOT_AS_PUSHED: Final = (
+    "devflow4qt: {} is not as in the pushed commit, and the hook looks at the files on "
+    "the disk; put your changes away with git stash, push again, and get them back with "
+    "git stash pop --index"
 )
+
+
+def only(name: str, commit: str = "0" * 40) -> str:
+    """Return the end of a last line about a push that a runner has named so."""
+    push = Push(commit, name, (), has_news=True, is_shallow_end=False)
+    return f"; {whose(push)}"
 
 
 def environment(stores: Path, home: Path, data: Path) -> dict[str, str]:
@@ -116,6 +128,10 @@ def environment(stores: Path, home: Path, data: Path) -> dict[str, str]:
         assert found
         if not (programs / name).exists():
             (programs / name).symlink_to(found)
+    # The example of the help names this Python, which uv may have put where no PATH leads.
+    python = Path(sys.base_prefix) / "bin" / PYTHON
+    if python.exists() and not (programs / PYTHON).exists():
+        (programs / PYTHON).symlink_to(python)
     folders = [
         folder
         for folder in env["PATH"].split(os.pathsep)
@@ -185,6 +201,8 @@ class Source(NamedTuple):
         """Return the `.pre-commit-config.yaml` of a project with these hooks."""
         return (
             "default_install_hook_types: [pre-commit, pre-push]\n"
+            # As in the help, so that one installation serves its example too.
+            f"default_language_version:\n  python: {PYTHON}\n"
             "repos:\n"
             f"  - repo: {json.dumps(str(self.folder))}\n"
             f"    rev: {self.commit}\n"
@@ -305,9 +323,10 @@ class Make:
         self.env = environment(source.stores, home, data)
 
     def __call__(
-        self, files: Mapping[str, str | bytes] = PROJECT, hooks: str = BOTH
+        self, files: Mapping[str, str | bytes] = PROJECT, config: str = ""
     ) -> Project:
-        with_config = {**files, CONFIG: self.source.config(hooks)}
+        """Make the project; without a `config` it has both hooks at its top."""
+        with_config = {**files, CONFIG: config or self.source.config(BOTH)}
         repo = clone(self.folder / "demo", with_config)
         return Project(repo, self.runner, self.env)
 
@@ -317,6 +336,44 @@ def make(
     source: Source, runner: str, tmp_path: Path, home: Path, programs_home: Path
 ) -> Make:
     return Make(source, runner, tmp_path, home, programs_home)
+
+
+class Examples(NamedTuple):
+    """The `.pre-commit-config.yaml` of the help, with the hooks of this work tree.
+
+    Attributes:
+        top: For a project at the top of its repository.
+        folders: For two projects, in the folders `app` and `tool`.
+    """
+
+    top: str
+    folders: str
+
+
+@pytest.fixture
+def examples(tool: Tool, source: Source, tmp_path: Path) -> Examples:
+    text = tool("hook", "--help", cwd=tmp_path).out
+    # The lines that belong to an example are indented, and no line in it is empty.
+    whole = re.search(
+        r"^  default_install_hook_types:.*\n(?:  .*\n)*", text, re.MULTILINE
+    )
+    assert whole
+    lines = re.compile(r"^(?P<hooks> +hooks:\n)(?: +.*\n)*", re.MULTILINE)
+    folder = lines.search(text, whole.end())
+    assert folder
+    top = whole[0]
+    for placeholder, value in (
+        (ADDRESS, json.dumps(str(source.folder))),
+        (REVISION, source.commit),
+    ):
+        assert top.count(placeholder) == 1
+        top = top.replace(placeholder, value)
+    # The part for a project in a folder takes the place of the same lines, and the help
+    # says to add both hooks once more for a second project.
+    second = folder[0].removeprefix(folder["hooks"])
+    second = second.replace("--project, app", "--project, tool")
+    before = top.partition(folder["hooks"])[0]
+    return Examples(top, before + folder[0] + second)
 
 
 @pytest.mark.parametrize(
@@ -342,8 +399,8 @@ def test_the_files_of_the_hook_for_a_commit(name: str) -> None:
 
 
 @pytest.mark.scenario("hook", "Project with both hooks")
-def test_each_hook_runs_for_its_kind(make: Make) -> None:
-    project = make()
+def test_each_hook_runs_for_its_kind(make: Make, examples: Examples) -> None:
+    project = make(config=examples.top)
     project.repo.git("switch", "--quiet", "--create", "feat")
     project.install()
     write(project.folder, {A: CHANGED})
@@ -357,8 +414,7 @@ def test_each_hook_runs_for_its_kind(make: Make) -> None:
     assert PUSH_STARTED in pushed.output
     assert FORMAT_STARTED not in pushed.output
     # A hook that has not refused shows what it has said.
-    last = NO_SETTINGS.format(project.folder) + ONLY.format("feat")
-    assert last in pushed.lines
+    assert NO_SETTINGS.format(project.folder) + ONLY_FEAT in pushed.lines
     assert not (project.folder / "build").exists()
 
 
@@ -407,17 +463,14 @@ def test_a_file_with_the_name_of_an_option(make: Make) -> None:
     assert project.repo.git("status", "--porcelain", "other.cpp") == ""
 
 
-def two_projects() -> dict[str, str]:
-    return {
+@pytest.mark.scenario("hook", "Project in a folder of its repository")
+def test_two_projects_in_folders(make: Make, examples: Examples) -> None:
+    files = {
         f"{folder}/{name}": content
         for folder in ("app", "tool")
-        for name, content in PROJECT.items()
+        for name, content in CHECKED.items()
     }
-
-
-@pytest.mark.scenario("hook", "Project in a folder of its repository")
-def test_two_projects_in_folders(make: Make) -> None:
-    project = make(two_projects(), FOLDERS)
+    project = make(files, examples.folders)
     project.repo.git("switch", "--quiet", "--create", "feat")
     project.install()
     name = f"tool/{A}"
@@ -431,27 +484,8 @@ def test_two_projects_in_folders(make: Make) -> None:
     assert accepted.status == 0, accepted.output
     pushed = project.push(ORIGIN, "feat")
     assert pushed.status == 0, pushed.output
-    named = ONLY.format("feat")
-    assert NO_LINE.format("feat") + " in app" + named in pushed.lines
-    assert NO_SETTINGS.format(project.folder / "tool") + named in pushed.lines
-    assert not list(project.folder.glob("*/build"))
-
-
-@pytest.mark.skip(reason="task 2.5")
-@pytest.mark.scenario("hook", "Project in a folder of its repository")
-def test_the_files_of_a_project_in_a_folder_are_looked_at(make: Make) -> None:
-    files = {
-        f"{folder}/{name}": content
-        for folder in ("app", "tool")
-        for name, content in CHECKED.items()
-    }
-    project = make(files, FOLDERS)
-    project.repo.git("switch", "--quiet", "--create", "feat")
-    project.repo.commit({f"tool/{A}": CHANGED})
-    project.install()
-    pushed = project.push(ORIGIN, "feat")
-    assert pushed.status == 0, pushed.output
-    assert "no finding in the changed lines of 1 file" in pushed.output
+    assert NO_LINE.format("feat") + " in app" + ONLY_FEAT in pushed.lines
+    assert NONE.format("1 file") + ONLY_FEAT in pushed.lines
     assert (project.folder / "tool/build/pre-push").is_dir()
     assert not (project.folder / "app/build").exists()
 
@@ -467,7 +501,7 @@ def test_documents_of_a_branch_that_is_not_checked_out(make: Make) -> None:
     project.install()
     pushed = project.push(ORIGIN, "docs")
     assert pushed.status == 0, pushed.output
-    assert NO_LINE.format("docs") + ONLY.format("docs") in pushed.lines
+    assert NO_LINE.format("docs") + only("docs") in pushed.lines
 
 
 def test_a_branch_that_is_not_checked_out_is_refused(make: Make) -> None:
@@ -494,11 +528,7 @@ def test_a_staged_change_refuses_the_push(make: Make) -> None:
     project.install()
     pushed = project.push(ORIGIN, "feat")
     assert pushed.status != 0
-    assert (
-        f"devflow4qt: {A} is not as in the pushed commit, and the hook looks at the "
-        "files on the disk; put your changes away with git stash, push again, and get "
-        "them back with git stash pop --index"
-    ) in pushed.lines
+    assert NOT_AS_PUSHED.format(A) in pushed.lines
     assert project.repo.git("show", f":{A}") == CLEAN.strip()
 
 
@@ -512,10 +542,9 @@ def test_two_branches_at_once(make: Make) -> None:
     pushed = project.push(ORIGIN, "a", "b")
     assert pushed.status == 0, pushed.output
     lasts = [line for line in pushed.lines if line.startswith("devflow4qt: ")]
-    assert lasts == [NO_LINE.format("a") + ONLY.format("a")]
+    assert lasts == [NO_LINE.format("a") + only("a")]
 
 
-@pytest.mark.skip(reason="task 2.5")
 @pytest.mark.scenario("hook", "Two branches at once")
 def test_two_branches_of_which_one_is_looked_at(make: Make) -> None:
     project = make(CHECKED)
@@ -525,8 +554,7 @@ def test_two_branches_of_which_one_is_looked_at(make: Make) -> None:
     project.install()
     pushed = project.push(ORIGIN, "a", "b")
     assert pushed.status == 0, pushed.output
-    [last] = [line for line in pushed.lines if line.startswith("devflow4qt: no ")]
-    assert last.endswith(ONLY.format("a"))
+    assert NONE.format("1 file") + only("a") in pushed.lines
 
 
 def test_a_tag(make: Make) -> None:
@@ -538,8 +566,7 @@ def test_a_tag(make: Make) -> None:
     pushed = project.push(ORIGIN, "v1")
     assert pushed.status == 0, pushed.output
     # The runners name the object of the tag, and the tool takes its commit.
-    only = ONLY.replace("branch", "commit").format(f"the commit {commit[:10]}")
-    last = NO_SETTINGS.format(project.folder) + only
+    last = NO_SETTINGS.format(project.folder) + only(commit[:10], commit)
     assert last in pushed.lines
 
 
@@ -550,8 +577,39 @@ def test_the_first_push_of_a_project(make: Make) -> None:
     project.install()
     pushed = project.push("new", MAIN)
     assert pushed.status == 0, pushed.output
-    last = NO_SETTINGS.format(project.folder) + ONLY.format(MAIN)
-    assert last in pushed.lines
+    assert NO_SETTINGS.format(project.folder) + only(MAIN) in pushed.lines
+
+
+def test_the_first_push_with_a_change_that_is_not_staged(make: Make) -> None:
+    # In a first push both runners start the hooks for all files, and then they put no
+    # change away.
+    project = make()
+    project.repo.git("remote", "remove", ORIGIN)
+    project.repo.add_remote("new")
+    project.install()
+    write(project.folder, {A: CHANGED})
+    refused = project.push("new", MAIN)
+    assert refused.status != 0, refused.output
+    assert NOT_AS_PUSHED.format(A) in refused.lines
+    assert project.read(A) == CHANGED
+    # What the message says helps.
+    project.repo.git("stash")
+    pushed = project.push("new", MAIN)
+    assert pushed.status == 0, pushed.output
+    project.repo.git("stash", "pop", "--index")
+    assert project.read(A) == CHANGED
+
+
+def test_a_later_push_with_a_change_that_is_not_staged(make: Make) -> None:
+    project = make()
+    project.repo.git("switch", "--quiet", "--create", "feat")
+    project.repo.commit({A: CHANGED})
+    project.install()
+    write(project.folder, {A: UGLY})
+    pushed = project.push(ORIGIN, "feat")
+    assert pushed.status == 0, pushed.output  # the runner had put the change away
+    assert NO_SETTINGS.format(project.folder) + ONLY_FEAT in pushed.lines
+    assert project.read(A) == UGLY
 
 
 @pytest.mark.scenario("hook", "By hand through the runner")
@@ -572,7 +630,6 @@ def test_by_hand_through_the_runner(make: Make) -> None:
     ) in done.lines
 
 
-@pytest.mark.skip(reason="task 2.5")
 @pytest.mark.scenario("hook", "Push without findings")
 def test_a_push_without_findings(make: Make) -> None:
     b = "src/b.cpp"
@@ -584,22 +641,31 @@ def test_a_push_without_findings(make: Make) -> None:
     project.install()
     pushed = project.push(ORIGIN, "feat")
     assert pushed.status == 0, pushed.output
-    assert "no finding in the changed lines of 2 files" in pushed.output
+    assert NONE.format("2 files") + ONLY_FEAT in pushed.lines
 
 
-@pytest.mark.skip(reason="task 2.5")
 @pytest.mark.scenario("hook", "Tool that only the runner has")
 def test_the_offered_command_of_a_tool_that_only_the_runner_has(make: Make) -> None:
     finding = "int a(int n) {\n  if (n = 1) {\n    return 1;\n  }\n  return n;\n}\n"
-    project = make(CHECKED)
+    # One check, because two of bugprone find something in this line.
+    one_check = "Checks: '-*,bugprone-assignment-in-if-condition'\n"
+    project = make({**CHECKED, TIDY_SETTINGS: one_check})
     project.repo.git("switch", "--quiet", "--create", "feat")
     project.repo.commit({A: finding})
     project.install()
     assert shutil.which(COMMAND, path=project.env["PATH"]) is None
     pushed = project.push(ORIGIN, "feat")
     assert pushed.status != 0
-    [line] = [line for line in pushed.lines if " hook pre-push" in line]
-    command = line[line.index(": ", len("devflow4qt: ")) + 2 :]
+    refusal = (
+        "devflow4qt: 1 finding in the changed lines of 1 file; correct what is shown "
+        f"above, or switch a check off in .clang-tidy{ONLY_FEAT}; to look again before "
+        "the next commit: "
+    )
+    [line] = [line for line in pushed.lines if line.startswith(refusal)]
+    command = line.removeprefix(refusal)
+    # It starts what the runner has installed, as the hook did.
+    stores = Path(project.env["PRE_COMMIT_HOME"]).parent
+    assert Path(shlex.split(command)[0]).is_relative_to(stores)
     again = project.run("sh", "-c", command)
     assert again.status == 1, again.output
     assert "bugprone-assignment-in-if-condition" in again.output
