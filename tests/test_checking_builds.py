@@ -904,7 +904,8 @@ def test_a_qt_that_was_removed(tool: Tool, plain: Path, new: Path) -> None:
         assert end(result) == (
             2,
             f"devflow4qt: build/dev has Qt 6.8.3 in {new}, which is not there any more; "
-            "put it back, or name the Qt for this command with --qt-path",
+            "put it back, or choose another one for this build: devflow4qt build "
+            "--qt-path FOLDER",
         )
         assert " begins" not in result.err
     assert snapshot(plain) == before

@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import os
 import re
 import shlex
 from collections.abc import Collection, Iterable, Iterator, Sequence
@@ -25,6 +26,15 @@ _HANDS_ON: Final = "-X"
 # A precompiled header of clang in its binary form, which another version cannot read. The
 # file follows in the same way, and then the header as a text.
 _BINARY_HEADER: Final = ("-Xclang", "-include-pch")
+# The text of one that CMake writes, by the end of its path. By this line in it clang takes
+# all headers in it for those of the system, in which clang-tidy shows no finding.
+_PRECOMPILED: Final = re.compile(r"/CMakeFiles/[^/]+\.dir/cmake_pch[^/]*\.hx{0,2}\Z")
+_SYSTEM_HEADER: Final = re.compile(
+    rb"^#pragma (?:GCC|clang) system_header$", re.MULTILINE
+)
+_SYSTEM_FOLDER: Final = "-isystem"
+# A line with the number 3 behind it marks what follows as code of the system.
+_OF_THE_SYSTEM: Final = rb'# 1 "others" 3\n\g<0>\n# 1 "ours"'
 # Options that let the compiler write a file, or that change what `-M` writes.
 _WRITING: Final = ("-c", "-M", "-MM", "-MD", "-MMD", "-MP", "-MG", "-ftime-trace")
 # These take a file or a name as the next argument; all but the last two also joined.
@@ -195,7 +205,8 @@ def write_copy(
 
     The copy has no `-Werror`, because clang warns about more than GCC, no `-w`, with which
     clang-tidy would leave out what the settings want to see, no option that clang refuses,
-    and no binary form of a precompiled header.
+    and no binary form of a precompiled header. Its text is there once more beside the
+    commands, so that findings in its headers are shown.
 
     Args:
         entries: The commands of the sources that clang-tidy will look at.
@@ -203,24 +214,33 @@ def write_copy(
         folder: Where `compile_commands.json` is written. This makes the folder.
 
     Raises:
-        ToolError: Something is there already, or it cannot be written.
+        ToolError: Something is there already, or it cannot be written, or a precompiled
+            header cannot be read.
     """
+    headers: dict[bytes, str] = {}
     copy = [
         {
             "directory": str(entry.folder),
             "file": str(entry.file),
-            "arguments": _for_clang(entry.arguments, refused),
+            "arguments": [
+                _open_header(each, entry.arguments, folder, headers)
+                for each in _for_clang(entry.arguments, refused)
+            ],
             "output": str(entry.object),
         }
         for entry in entries
     ]
     text = json.dumps(copy, ensure_ascii=False, indent=1)
-    path = folder / COMPILE_COMMANDS
+    files = {COMPILE_COMMANDS: text.encode(errors="surrogateescape")}
+    files |= {name: content for content, name in headers.items()}
+    path = folder
     try:
         # Neither of these follows a link that the build or a test has made there.
         folder.mkdir()
-        with path.open("xb") as file:
-            file.write(text.encode(errors="surrogateescape"))
+        for name, content in files.items():
+            path = folder / name
+            with path.open("xb") as file:
+                file.write(content)
     except FileExistsError as error:
         raise ToolError(
             f"{shown(error.filename)} is there already, but only this command may make "
@@ -248,6 +268,36 @@ def _for_clang(arguments: Sequence[str], refused: Collection[str]) -> list[str]:
         else:
             changed += words
     return [*changed, *_SILENT]
+
+
+def _open_header(
+    argument: str, command: Sequence[str], folder: Path, headers: dict[bytes, str]
+) -> str:
+    """Return an argument for clang-tidy, which sees the headers in a precompiled one.
+
+    Args:
+        argument: One of the command. Only the path of a text that CMake has written for a
+            precompiled header becomes that of a copy.
+        command: The whole command of the build.
+        folder: Where the copies will be.
+        headers: The name of each copy by its content, to which this adds a new one.
+    """
+    if not _PRECOMPILED.search(argument):
+        return argument
+    path = Path(argument)
+    try:
+        text, count = _SYSTEM_HEADER.subn(b"", path.read_bytes())
+    except FileNotFoundError:
+        return argument
+    except OSError as error:
+        raise unreadable(error) from error
+    if not count:
+        return argument
+    for option, value in itertools.pairwise(command):
+        if option == _SYSTEM_FOLDER:
+            named = rb'^#include "' + re.escape(os.fsencode(value)) + rb'/.*"$'
+            text = re.sub(named, _OF_THE_SYSTEM, text, flags=re.MULTILINE)
+    return str(folder / headers.setdefault(text, f"{len(headers)}-{path.name}"))
 
 
 def for_question(arguments: Sequence[str]) -> list[str]:

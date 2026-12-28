@@ -15,15 +15,17 @@ import pytest
 
 from devflow4qt.build_choice import Build
 from devflow4qt.cmake import CACHE, read_cache
-from devflow4qt.found import Content, Found, check_retry
-from devflow4qt.output import ToolError
+from devflow4qt.found import Content, Found, check_retry, kept_folder
+from devflow4qt.output import Stopped, ToolError
 from devflow4qt.programs import Program
+from devflow4qt.qt_choice import QtRefusedError
 from devflow4qt.record import RECORD, Record, read_record
 from devflow4qt.suggest import Arguments
 from tests.processes import LIMIT_S, requests_heard, wait_until
 from tests.support import (
     BROKEN,
     BUILT,
+    EXCHANGE,
     ISOLATED,
     STEP,
     Result,
@@ -769,3 +771,58 @@ def test_the_options_of_a_failed_run_count_after_a_move_that_leaves_a_link(
         "the run before did not finish configuring, so its -DKIND=mine counts again"
     ]
     assert read_cache(moved / "build/dev")["KIND"] == "mine"
+
+
+# --- A folder that is exchanged while CMake runs
+
+CHANGED: Final = (
+    "{} was changed by something else during this run; run the command again when nothing "
+    "else changes it"
+)
+
+
+@pytest.mark.parametrize("end", ["", BROKEN], ids=["configured", "failed"])
+@pytest.mark.parametrize(
+    ("command", "place"),
+    [(("build",), "build/dev"), (("check", "build"), "build/check/strict-gcc")],
+    ids=["build", "check"],
+)
+def test_a_folder_that_is_exchanged_while_cmake_runs(
+    command: tuple[str, ...], place: str, end: str, tool: Tool, tmp_path: Path
+) -> None:
+    """A record in the new one would prove that the tool may empty it."""
+    project = write_project(tmp_path / "demo", EXCHANGE + end)
+    result = tool(*command, cwd=project)
+    folder = project / place
+    assert result.status == 1
+    assert CHANGED.format(folder) in result.last
+    assert (folder / "notes.txt").read_text(encoding="utf-8") == "mine"
+    assert not (folder / RECORD).exists()
+    assert read_record(project / "moved") is not None
+
+
+@pytest.mark.parametrize("is_replaced", [True, False])
+@pytest.mark.parametrize(
+    "error",
+    [QtRefusedError("another Qt", "", "name it"), Stopped(signal.SIGTERM)],
+    ids=["a refused Qt", "a stop"],
+)
+def test_an_error_in_a_folder_that_is_exchanged(
+    error: BaseException, is_replaced: bool, tmp_path: Path
+) -> None:
+    """It says more than the exchange, and the new folder gets no record all the same."""
+    chosen = Build(tmp_path, Path("build/dev"))
+    chosen.folder.mkdir(parents=True)
+
+    def configure() -> None:
+        with kept_folder(chosen, Found(Content.NEW, {}, None), (), None):
+            chosen.folder.rename(tmp_path / "moved")
+            if is_replaced:
+                chosen.folder.mkdir()
+            raise error
+
+    with pytest.raises(type(error)) as raised:
+        configure()
+    assert raised.value is error
+    assert chosen.folder.exists() == is_replaced
+    assert not (chosen.folder / RECORD).exists()

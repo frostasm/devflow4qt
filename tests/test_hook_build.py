@@ -21,7 +21,7 @@ from devflow4qt import check_folders, hook_build
 from devflow4qt.check_folders import FINISHED
 from devflow4qt.cmake import read_cache
 from devflow4qt.compile_commands import COPY_FOLDER, Entry, for_question
-from devflow4qt.hook_build import HookBuild, Made, NotMadeError
+from devflow4qt.hook_build import HookBuild, Made, NotMadeError, uses_module
 from devflow4qt.output import (
     LostOutputError,
     Output,
@@ -41,6 +41,8 @@ from tests.processes import (
     wait_until,
 )
 from tests.support import (
+    CLANG,
+    EXCHANGE,
     ISOLATED,
     KIT,
     PREFIXES,
@@ -78,7 +80,6 @@ NEW: Final = (
 )
 ONCE_MORE: Final = f"{MARK}{PLACE} is emptied, and all is done once more, because "
 CANNOT_BE_CONFIGURED: Final = f"{ONCE_MORE}the project cannot be configured with what an earlier run has left in it"
-CLANG: Final = next(filter(None, map(shutil.which, ("clang++-20", "clang++-18"))), "")
 
 
 class Hook:
@@ -363,6 +364,24 @@ def test_a_qt_that_is_missing(hook: Hook, home: Path) -> None:
     assert len(cmake_lines(err)) == 1
 
 
+def test_a_qt_of_dev_that_was_removed(
+    hook: Hook, tmp_path: Path, programs: Mapping[str, Program]
+) -> None:
+    """A push has no option for another one, so the line is one that helps for good."""
+    write_project(hook.project, WITH_QT + LIBRARY, languages="CXX", files=SOURCE)
+    qt = fake_qt(tmp_path / "qt/6.8.3", "6.8.3")
+    env = {PREFIXES: str(qt)}
+    answer = plain_cmake(programs, hook.project, env=env, folder="build/dev")
+    assert answer.returncode == 0, answer.stderr
+    shutil.rmtree(qt)
+    assert refusal(hook.build(project=Path("../the project"), jobs=2).plan) == (
+        Status.WRONG,
+        f"build/dev has Qt in {qt}, which is not there any more; put it back, or "
+        "choose another one for this build: devflow4qt build --project '../the project' "
+        "--qt-path FOLDER",
+    )
+
+
 # --- What sources need before they are compiled
 
 MADE_FILES: Final = """\
@@ -442,6 +461,14 @@ endforeach()
 
 add_subdirectory(sub)
 """
+
+
+# With C++20 CMake lets another program of clang look for modules in the sources. Some
+# systems have it in a package of its own.
+needs_scan: Final = pytest.mark.skipif(
+    not CLANG or not Path(CLANG).resolve().with_name("clang-scan-deps").exists(),
+    reason="this computer has no clang++ with a clang-scan-deps of the same version",
+)
 
 
 def uses(header: str) -> str:
@@ -581,7 +608,55 @@ add_library(names STATIC "dol$lar.cpp" "ha#sh.cpp" "per%c st.cpp" "${{B}}/one.h"
     assert hook.run(step) == [{"one.h"}] * 3
 
 
-@pytest.mark.skipif(not CLANG, reason="this computer has no clang")
+WITH_MODULE: Final = f"""\
+cmake_minimum_required(VERSION 3.28)
+project(demo LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+{MADE_FILES}
+make_file("${{B}}/one.h" one.in)
+add_library(demo STATIC imports.cpp plain.cpp "${{B}}/one.h")
+target_include_directories(demo PRIVATE "${{B}}")
+target_sources(demo PUBLIC FILE_SET CXX_MODULES FILES module.cpp)
+"""
+MODULE_FILES: Final = {
+    "CMakeLists.txt": WITH_MODULE,
+    "one.in": "#define ONE 1\n",
+    "module.cpp": "export module one;\nexport int one() { return 1; }\n",
+    "imports.cpp": "import one;\nint two() { return one() + 1; }\n",
+    "plain.cpp": uses("one.h"),
+}
+
+
+@needs_scan
+def test_a_module_of_the_project(hook: Hook) -> None:
+    """Its file is no target of Ninja, which names it as soon as the scan was made."""
+    write_project(hook.project, files=MODULE_FILES)
+    names = ("imports.cpp", "module.cpp", "plain.cpp")
+
+    def step(made: Made) -> tuple[bool, set[str], list[bool]]:
+        came = new_files(made, of_source(made, *names))
+        uses = [uses_module(entry) for entry in of_source(made, *names)]
+        return made.is_used_again, came, uses
+
+    for is_used_again in (False, True):
+        again, came, uses = hook.run(step, f"CMAKE_CXX_COMPILER={CLANG}")
+        assert again == is_used_again
+        assert ("one.h" in came) == (not is_used_again)
+        assert not [name for name in came if name.endswith((".o", ".a", ".pcm"))]
+        assert uses == [True, True, False]
+
+
+def test_a_module_of_gcc(tmp_path: Path) -> None:
+    """GCC 14 is the first one for which CMake looks for modules."""
+    entry = Entry(tmp_path / "a.cpp", tmp_path, ("g++",), tmp_path / "a.o")
+    assert not uses_module(entry)
+    write(tmp_path, {"a.o.modmap": "$root .\n"})
+    assert not uses_module(entry)
+    write(tmp_path, {"a.o.modmap": "$root .\none CMakeFiles/demo.dir/one.gcm\n"})
+    assert uses_module(entry)
+
+
+@needs_scan
 def test_a_scan_for_modules(hook: Hook) -> None:
     """With C++20 the command of a source names a file that only a scan writes."""
     write_project(
@@ -701,6 +776,22 @@ def test_ninja_is_asked_once_about_a_source(
         assert len(asked) == 2  # about both objects, and about both sources
 
     hook.run(step)
+
+
+def test_more_files_than_fit_in_a_command(hook: Hook) -> None:
+    """All sources of a very large project are asked about for a header."""
+    write_project(hook.project, LIBRARY, languages="CXX", files=SOURCE)
+
+    def step(made: Made) -> bool:
+        names = [f"{'long' * 32}/{number}.o" for number in range(20_000)]
+        with (hook.folder / "build.ninja").open("a", encoding="utf-8") as file:
+            file.writelines(f"build {name}: phony\n" for name in names)
+        entry = made.entries[0]
+        return made.make_for(
+            [entry._replace(object=hook.folder / name) for name in names]
+        )
+
+    assert hook.run(step)
 
 
 def unknown_object(made: Made) -> list[Entry]:
@@ -1429,6 +1520,21 @@ def test_an_error_stays_when_the_mark_cannot_be_written(hook: Hook) -> None:
         raise ToolError("the first error")
 
     assert refusal(lambda: hook.run(step))[1] == "the first error"
+
+
+def test_a_folder_that_is_exchanged_while_cmake_runs(hook: Hook) -> None:
+    """The next run does not take it for one of the hook, and leaves its files alone."""
+    write_project(hook.project, EXCHANGE + LIBRARY, languages="CXX", files=SOURCE)
+    status, text = refusal(lambda: hook.run(all_is_made))
+    assert status == Status.FAILED
+    assert text.startswith(
+        f"{hook.folder} was changed by something else during this run"
+    )
+    status, text = refusal(lambda: hook.run(all_is_made))
+    assert status == Status.WRONG
+    assert text.startswith(f"{hook.folder} is not empty, and no devflow4qt-info.txt ")
+    notes = hook.folder / "notes.txt"
+    assert notes.read_text(encoding="utf-8") == "mine"
 
 
 def test_a_folder_that_goes_during_a_look(hook: Hook) -> None:

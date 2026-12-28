@@ -2,6 +2,7 @@
 
 import os
 import re
+import shlex
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Final
@@ -17,10 +18,18 @@ LIMIT_S: Final = 120.0  # for one source
 _TARGET: Final = "devflow4qt"
 # The answer is a rule of a Makefile on standard output, with all files that the source
 # includes. Without `-MG` a file that is not there is an error: with it, the answer would
-# miss all that such a file includes.
-_ASK: Final = ("-M", "-MT", _TARGET)
+# miss all that such a file includes. The last four win over options in a file that the
+# command names with `@`, which could write into a file of the project; with `-MD` there
+# clang writes the source as it is after preprocessing besides.
+_ASK: Final = ("-M", "-MT", _TARGET, "-MF", "-", "-o", os.devnull)
+# What stands behind the path of a file in a message, and what gives this path a color.
+_LINE_NUMBER: Final = re.compile(r":[0-9]")
+_COLOR: Final = re.compile(r"\x1b\[[0-9;]*[mK]")
 # Between two names the compiler can go on in a new line.
 _BREAK: Final = " \\\n"
+# With `-MP` in such a file a rule without a source follows for each header.
+_OTHER_RULES: Final = ":\n"
+_END: Final = re.compile(r"(?<!\\)\n")
 # A space in a name has a backslash before it.
 _NAME: Final = re.compile(r"(?:\\ |[^ ])+")
 # A space or a tab behind backslashes, which are then doubled, `#` and `$`.
@@ -28,7 +37,11 @@ _ESCAPED: Final = re.compile(r"(\\*)\\([ \t])|\\(#)|\$(\$)")
 
 
 def ask_includes(
-    entry: Entry, variables: Mapping[str, Value], lock: int | None
+    entry: Entry,
+    variables: Mapping[str, Value],
+    lock: int | None,
+    *,
+    untold: tuple[str, ...] = (),
 ) -> frozenset[Path]:
     """Ask the compiler of a source which files it includes.
 
@@ -38,30 +51,66 @@ def ask_includes(
         entry: How the build compiles the source.
         variables: Those that the compiler gets besides those of the caller.
         lock: An open folder with a lock that the compiler keeps.
+        untold: Names in `variables` whose value may not be shown.
 
     Returns:
         The source and all that it includes, the links of their folders resolved; a file
-        that is a link keeps its name. clang writes a slash for a backslash in a name.
+        that is a link keeps its name. The links to folders on the way to them are there
+        too, each in the same form. clang writes a slash for a backslash in a name.
 
     Raises:
         Stopped: A signal has asked the tool to stop.
         ToolError: The compiler cannot say it; the message is the command and then what
-            the compiler has written, as `Output.failure()` shows both. The command does
-            not name `variables`. Or the compiler cannot be started, or takes too long,
-            and the message is one line.
+            the compiler has written, as `Output.failure()` shows both. Or the compiler
+            cannot be started, or takes too long, and the message is one line.
     """
     arguments = (*for_question(entry.arguments), *_ASK)
-    command = Command(arguments, entry.folder, changes=variables)
+    command = Command(arguments, entry.folder, changes=variables, untold=untold)
+    line = f"(cd {shlex.quote(str(entry.folder))} && {command.text()})"
     answer = ask_bytes(command, limit=LIMIT_S, lock=lock)
     if answer.returncode != 0:
         status = shell_status(answer.returncode)
         message = os.fsdecode(answer.stderr).rstrip()
         message = message or f"{shown(arguments[0])} ended with status {status}"
-        # The values of the variables of a preset can be secrets.
-        raise ToolError(f"{Command(arguments, entry.folder).text()}\n{message}")
-    names = _names(os.fsdecode(answer.stdout))
-    paths = (entry.folder / name for name in names)
-    return frozenset(real_path(path.parent) / path.name for path in paths)
+        raise ToolError(f"{line}\n{message}")
+    paths = [entry.folder / name for name in _names(os.fsdecode(answer.stdout))]
+    # The source stands first.
+    if not paths or real_path(paths[0]) != real_path(entry.file):
+        raise ToolError(
+            f"{line}\n{shown(arguments[0])} does not say which files this source "
+            "includes; an option such as -Wp,-MD in a file that the command names with @ "
+            "can be the reason"
+        )
+    # Thousands of files share a few folders.
+    folders = {path.parent for path in paths}
+    real = {folder: real_path(folder) for folder in folders}
+    above = {each for folder in folders for each in (folder, *folder.parents)}
+    links = {real_path(each.parent) / each.name for each in above if each.is_symlink()}
+    return frozenset(real[path.parent] / path.name for path in paths) | links
+
+
+def places_in(message: str, folder: Path) -> frozenset[Path]:
+    """Return the files that a message of a compiler names with the number of a line.
+
+    These are the file with an error, and those by which the compiler has come to it. The
+    words of the message are not read, because they can be in any language.
+
+    Args:
+        message: What the compiler has written.
+        folder: Where it was started.
+
+    Returns:
+        The files, their links resolved.
+    """
+    found = set[Path]()
+    for line in _COLOR.sub("", message).split("\n"):
+        place, *number = _LINE_NUMBER.split(line, maxsplit=1)
+        if number:
+            # Nobody knows which spaces are in the path and which before it.
+            words = place.split(" ")
+            ends = (" ".join(words[first:]) for first in range(len(words)))
+            found.update(real_path(folder / end) for end in ends)
+    return frozenset(filter(Path.is_file, found))
 
 
 def _names(rule: str) -> Iterator[str]:
@@ -69,7 +118,10 @@ def _names(rule: str) -> Iterator[str]:
 
     A line break in a name stands in the rule as it is.
     """
-    names = rule.removeprefix(f"{_TARGET}:").removesuffix("\n").replace(_BREAK, "")
+    names = rule.partition(f"{_TARGET}:")[2]
+    if names.endswith(_OTHER_RULES):
+        names = _END.split(names, maxsplit=1)[0]
+    names = names.removesuffix("\n").replace(_BREAK, "")
     for found in _NAME.finditer(names):
         yield _ESCAPED.sub(_unescaped, found[0])
 

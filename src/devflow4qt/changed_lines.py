@@ -56,6 +56,7 @@ _INDEX: Final = "GIT_INDEX_FILE"
 _HEAD: Final = re.compile(
     rb"^(?:(diff --git )|@@ -\S+ \+(\d+)(?:,(\d+))? @@)", re.MULTILINE
 )
+_LONE_RETURN: Final = re.compile(rb"\r(?!\n)")
 _MOVED: Final = (b"R", b"C")  # their records have the old name before the new one
 _OTHER_TYPE: Final = b"T"  # such as a link that is a file now
 # An empty file as git names it, with SHA-1 and with SHA-256.
@@ -116,6 +117,20 @@ def added_lines(
         for path in sorted(found)
         if is_c_or_cpp(path) and path.is_relative_to(project)
     }
+
+
+def has_lone_return(path: Path) -> bool:
+    """Whether git and clang number the lines of a file on the disk in another way.
+
+    That is so behind a carriage return without a line feed, which ends a line for clang.
+
+    Raises:
+        ToolError: The file cannot be read.
+    """
+    try:
+        return _LONE_RETURN.search(path.read_bytes()) is not None
+    except OSError as error:
+        raise unreadable(error) from error
 
 
 def _new_for_all(git: Git, push: Push, index: Path) -> dict[Path, Lines]:

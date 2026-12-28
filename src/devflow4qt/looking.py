@@ -25,13 +25,15 @@ from devflow4qt.compile_commands import (
     write_copy,
 )
 from devflow4qt.names import counted, some
-from devflow4qt.output import Output, shown, write
+from devflow4qt.output import Output, listed, shown, write
 from devflow4qt.process import Command, NoAnswerError, ask_bytes
 from devflow4qt.programs import CLANG_TIDY
 from devflow4qt.sources import clang_tidy_settings_above
 
 LIMIT_S: Final = 600.0  # for one source
 PROGRESS_S: Final = 30.0  # between two lines about what is done
+# Why a file is left out, behind its name.
+NO_CHECKS: Final = "below a .clang-tidy that switches off every check"
 
 
 class SettingsFiles(dict[Path, Settings]):
@@ -225,4 +227,13 @@ class Look:
 
 def named(paths: Iterable[Path]) -> str:
     """Return paths as they are reached from the current folder, at most ten."""
-    return some([shown(os.path.relpath(path)) for path in paths], str)
+    return some(_from_here(paths), str)
+
+
+def all_named(paths: Iterable[Path]) -> str:
+    """Return all paths as they are reached from the current folder."""
+    return listed(_from_here(paths))
+
+
+def _from_here(paths: Iterable[Path]) -> list[str]:
+    return [shown(os.path.relpath(path)) for path in paths]

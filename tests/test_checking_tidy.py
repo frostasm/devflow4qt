@@ -200,6 +200,25 @@ def test_a_precompiled_header(tool: Tool, tmp_path: Path) -> None:
     assert (result.status, last(result)) == (0, BOTH_PASSED)
 
 
+@pytest.mark.scenario("check", "Finding in a precompiled header")
+def test_a_finding_in_a_precompiled_header(tool: Tool, tmp_path: Path) -> None:
+    """The build has made its binary form, and CMake has written its text."""
+    body = f"{LIBRARY}target_precompile_headers(demo PRIVATE <vector> src/common.h)\n"
+    files = {
+        "src/common.h": ZERO.format(name="common"),
+        "src/a.cpp": "std::vector<int *> a(1, common());\n",
+    }
+    project = demo(tmp_path, files, body)
+    result = tool("check", "clang-tidy", cwd=project)
+    assert (result.status, heads(result)) == (1, [("common.h", NULLPTR)])
+    assert last(result).startswith(
+        f"{FAILED}1 finding in 1 source {VERSION}: {NULLPTR}; "
+    )
+    assert paste(offered(result), project).returncode == 1
+    write(project / "src/common.h", CORRECTED.format(name="common"))
+    assert paste(offered(result), project).returncode == 0
+
+
 def test_a_header_that_only_a_preset_finds(tool: Tool, tmp_path: Path) -> None:
     files = {"src/a.cpp": "#include <here.h>\n", "only/here.h": "inline int a;\n"}
     project = demo(tmp_path, files)

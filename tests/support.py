@@ -6,6 +6,7 @@ import platform
 import re
 import select
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -25,6 +26,10 @@ from tests.processes import LIMIT_S
 not_as_root: Final = pytest.mark.skipif(
     os.geteuid() == 0, reason="root reads every file"
 )
+# The clang++ of this computer; empty without one.
+CLANG: Final = next(
+    filter(None, map(shutil.which, ("clang++", "clang++-20", "clang++-18"))), ""
+)
 
 # A build step that leaves the file `built` in the build folder.
 STEP: Final = "add_custom_target(step ALL COMMAND ${CMAKE_COMMAND} -E touch built)\n"
@@ -38,6 +43,11 @@ ON_TERMINAL: Final = (
 CTRL_C: Final = b"\x03"
 # A line at which configuring fails.
 BROKEN: Final = "no_such_command()\n"
+# Somebody puts a folder with a file into the place of the build folder while CMake runs.
+EXCHANGE: Final = """\
+file(RENAME "${CMAKE_BINARY_DIR}" "${CMAKE_SOURCE_DIR}/moved")
+file(WRITE "${CMAKE_BINARY_DIR}/notes.txt" "mine")
+"""
 # The options that configure `build/dev` when it is new; {ninja} is that of the tool.
 NEW: Final = (
     "-B build/dev -G Ninja -DCMAKE_MAKE_PROGRAM={ninja} "

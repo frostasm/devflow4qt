@@ -9,7 +9,7 @@ import re
 import shutil
 import subprocess
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, NamedTuple, cast
@@ -281,6 +281,18 @@ def test_only_the_lines_of_the_push(demo: Demo) -> None:
     assert demo.reasons(looked.result) == {"src/a.cpp": None}
 
 
+def test_a_file_in_which_git_and_clang_count_other_lines(demo: Demo) -> None:
+    """Another file of the push keeps its lines."""
+    demo.write("src/a.cpp", f"// banner\r{ZERO.format(name='added')}")
+    demo.write("src/b.cpp", f"{ZERO.format(name='old')}int added;\n")
+    looked = demo.look({"src/a.cpp": Lines({1}), "src/b.cpp": Lines({2})})
+    assert heads(looked.out) == [zero("src/a.cpp:2:30")]
+    assert notices(looked.err) == [
+        "all lines of src/a.cpp count, because git and clang number them in another way: "
+        "a carriage return stands there without a line feed"
+    ]
+
+
 def test_a_finding_in_a_file_without_changed_lines(demo: Demo) -> None:
     demo.write("include/a.h", ZERO.format(name="a"))
     looked = demo.look({"src/a.cpp": ALL})
@@ -432,6 +444,54 @@ def test_a_source_with_two_entries(demo: Demo) -> None:
     assert heads(looked.out) == [zero("src/two.cpp:2:28")]
 
 
+@pytest.fixture
+def with_modules(demo: Demo) -> Generator[Callable[..., None]]:
+    """Let the scan of a build with C++20 have found modules in sources."""
+    written = []
+
+    def make(*names: str) -> None:
+        for entry in demo.made.entries:
+            if entry.file.name in names:
+                path = Path(f"{entry.object}.modmap")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('-fmodule-file="m=m.pcm"\n', encoding="utf-8")
+                written.append(path)
+
+    yield make
+    for path in written:
+        path.unlink()
+
+
+USES_MODULE: Final = "modules of C++ and sources that import them are not supported"
+
+
+def test_sources_that_import_modules(
+    demo: Demo, with_modules: Callable[..., None], asked: Path
+) -> None:
+    """The file of a module comes only with the target, and clang-tidy cannot read it."""
+    with_modules("a.cpp")
+    looked = demo.look(dict.fromkeys(("src/a.cpp", "src/c.cpp", "include/a.h"), ALL))
+    assert demo.reasons(looked.result) == {
+        "src/a.cpp": USES_MODULE,
+        "src/c.cpp": None,
+        "include/a.h": None,
+    }
+    assert through(looked) == {"src/b.cpp": "include/a.h"}
+    assert "a.cpp" not in names_in(asked)
+    assert looked.result.unread == ()
+
+
+def test_a_header_that_only_a_source_with_a_module_includes(
+    demo: Demo, with_modules: Callable[..., None]
+) -> None:
+    with_modules("two.cpp")
+    looked = demo.look({"include/second.h": ALL})
+    assert demo.reasons(looked.result) == {
+        "include/second.h": f"{NOT_INCLUDED}, as far as that is known: src/two.cpp uses a "
+        "module of C++"
+    }
+
+
 def refusal(demo: Demo, *names: str) -> ToolError:
     with pytest.raises(ToolError) as error:
         demo.look(dict.fromkeys(names, ALL))
@@ -492,13 +552,14 @@ def test_a_source_that_the_compiler_refuses(is_used_again: bool, demo: Demo) -> 
 
 
 def test_what_the_compiler_says_about_a_source_that_it_refuses(
-    demo: Demo, capsys: pytest.CaptureFixture[str]
+    demo: Demo, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("LC_ALL", "C")
     source = demo.write("src/a.cpp", "#error no_way\n")
     refusal(demo, "src/a.cpp")
     err = capsys.readouterr().err
     assert f"{source}:1:2: error: #error no_way" in err.replace("'", "")
-    assert " -M -MT devflow4qt\n" in err
+    assert " -M -MT devflow4qt -MF - -o /dev/null)\n" in err
     assert told(err) == []
 
 
@@ -680,6 +741,40 @@ def test_a_source_that_nobody_can_ask(verbose: bool, demo: Demo) -> None:
     )
 
 
+@pytest.mark.parametrize("is_used_again", [False, True])
+def test_a_header_that_nobody_can_read(is_used_again: bool, demo: Demo) -> None:
+    """The compiler says of no source that it includes the header, but names a place."""
+    demo.made = replace(demo.made, is_used_again=is_used_again)
+    demo.write("include/a.h", includes_of("no_such.h"))
+    error = refusal(demo, "include/a.h", "include/c.h")
+    assert str(error).startswith(
+        "the compiler cannot read src/a.cpp; correct what is shown above"
+    )
+    assert (CAN_BE_OLD in str(error)) is is_used_again
+
+
+def test_a_header_beside_one_that_nobody_can_read(demo: Demo) -> None:
+    """Nobody knows whether the source includes it too, so only a notice says that."""
+    demo.write("src/c.cpp", includes_of("no_such.h", "c.h"))
+    looked = demo.look({"include/c.h": ALL})
+    assert through(looked) == {"src/a.cpp": "include/c.h"}
+    demo.write("src/a.cpp", "")
+    looked = demo.look({"include/c.h": ALL})
+    assert demo.reasons(looked.result) == {
+        "include/c.h": f"{NOT_INCLUDED}, as far as that is known: the compiler cannot "
+        "read src/c.cpp (--verbose shows why)"
+    }
+
+
+def test_a_header_in_a_unity_build_that_nobody_can_read(demo: Demo) -> None:
+    demo.write("include/grouped.h", "#error no_way\n")
+    error = refusal(demo, "include/grouped.h")
+    assert str(error).startswith(
+        "only a unity build of grouped/x.cpp and grouped/y.cpp includes "
+        "include/grouped.h, and "
+    )
+
+
 def test_a_source_whose_files_nobody_can_make(demo: Demo) -> None:
     """It does not keep the others from being asked, but its own answer never counts."""
     demo.write(f"optional/{SETTINGS}", CHECKS)
@@ -696,6 +791,19 @@ def test_a_source_whose_files_nobody_can_make(demo: Demo) -> None:
     assert sorted(alone) == [([name], False) for name in names]
 
 
+def test_a_file_that_cannot_be_made_in_an_old_folder(demo: Demo) -> None:
+    """Something that an earlier run has left can be why, so a new one has to say it."""
+    demo.write(f"optional/{SETTINGS}", CHECKS)
+    demo.made = replace(demo.made, is_used_again=True)
+    with pytest.raises(NotMadeError) as error:
+        demo.look({"include/far.h": ALL, "include/optional.h": ALL})
+    assert error.value.reason == (
+        "a file that optional/o.cpp needs cannot be made in it, and no other source "
+        "includes include/optional.h"
+    )
+    assert through(demo.look({"include/far.h": ALL})) == {"src/b.cpp": "include/far.h"}
+
+
 def test_a_header_that_a_unity_build_hides(demo: Demo) -> None:
     error = refusal(demo, "include/grouped.h")
     assert str(error) == (
@@ -704,6 +812,22 @@ def test_a_header_that_a_unity_build_hides(demo: Demo) -> None:
         f"clang-tidy cannot look at a source in one; {HELPS_IN_UNITY}"
     )
     assert error.status is Status.FAILED
+
+
+def test_more_files_than_a_message_names(demo: Demo) -> None:
+    """Only here a user can find out what has become of each file."""
+    included = [f"include/in{number}.h" for number in range(10, 25)]
+    alone = [f"include/out{number}.h" for number in range(10, 25)]
+    for name in included + alone:
+        demo.write(name, "")
+    demo.write("src/a.cpp", includes_of(*(Path(name).name for name in included)))
+    looked = demo.look(dict.fromkeys(included + alone, ALL))
+    first, last = ", ".join(included[:-1]), included[-1]
+    assert through(looked) == {"src/a.cpp": f"{first} and {last}"}
+    first, last = ", ".join(alone[:-1]), alone[-1]
+    assert notices(looked.err) == [f"not looked at: {first} and {last}: {NOT_INCLUDED}"]
+    end = last_line(looked.result, BY_HAND)
+    assert f"see above: {', '.join(alone[:10])} and 5 more; " in end
 
 
 def test_a_unity_build_without_a_check(demo: Demo) -> None:

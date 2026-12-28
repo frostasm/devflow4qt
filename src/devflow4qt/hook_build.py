@@ -17,6 +17,7 @@ follow once more. A run that is stopped or killed leaves a folder without a mark
 next one empties it.
 """
 
+import itertools
 import os
 import re
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
@@ -75,6 +76,8 @@ _OWN: Final = OwnBuild(
 # commands, the answers of the file API, and the copy of the commands for clang-tidy.
 _OF_THE_LAST_RUN: Final = (FINISHED, CACHE, COMPILE_COMMANDS, ".cmake", COPY_FOLDER)
 
+# About how many files Ninja is asked at once. Linux takes only 2 MiB for all arguments.
+_MOST_FILES: Final = 5000
 # What Ninja prints for `-t query` about one file. It has inputs only when a rule makes it.
 _LINES: Final = r"(?:    .*\n)*"
 _ANSWER: Final = re.compile(
@@ -86,6 +89,10 @@ _ANSWER: Final = re.compile(
 _INPUT: Final = re.compile(r"    (?P<mark>\|{1,2} )?(?P<name>.*)\n")
 # The binary form of a precompiled header. Its text is there after configuring.
 _BINARY_HEADER: Final = re.compile(r"/cmake_pch[^/]*\.(?:gch|pch)\Z")
+# The file of a module of C++20 for clang and for GCC, at the end of a name or among the
+# options that the scan of a source has written into a file beside its object.
+_MODULE: Final = re.compile(r"\.(?:pcm|gcm)(?=[\"\s]|\Z)")
+_OF_THE_SCAN: Final = ".modmap"
 
 
 class NotMadeError(ToolError):
@@ -331,7 +338,12 @@ class Made:
             rule = rules[name] or _Rule((), ())
             self._needs[path] = (
                 *(source for source in rule.sources if of_sources[source]),
-                *(file for file in rule.others if not _BINARY_HEADER.search(file)),
+                *(
+                    file
+                    for file in rule.others
+                    # A module is no target, and comes only with the source of it.
+                    if not (_BINARY_HEADER.search(file) or _MODULE.search(file))
+                ),
             )
 
     def _query(self, files: Iterable[str], who: str) -> Mapping[str, "_Rule | None"]:
@@ -341,8 +353,16 @@ class Made:
             files: Their names, as Ninja has them.
             who: What this is for, as `_who_needs()` says it.
         """
+        rules: dict[str, _Rule | None] = {}
+        for names in itertools.batched(dict.fromkeys(files), _MOST_FILES):
+            rules |= self._query_at_once(names, who)
+        return rules
+
+    def _query_at_once(
+        self, names: tuple[str, ...], who: str
+    ) -> Mapping[str, "_Rule | None"]:
+        """Ask Ninja about files that fit in one command, each named once."""
         build, ninja = self.build, self._configured.plan.ninja
-        names = tuple(dict.fromkeys(files))
         query = ("-C", str(build.place), "-t", "query", *names)
         command = Command((str(ninja.path), *query), build.project)
         answer = ask_bytes(command, lock=self.lock)
@@ -420,6 +440,18 @@ def _who_needs(entries: Iterable[Entry]) -> str:
     sources = sorted({entry.file for entry in entries})
     needs = "needs before it is" if len(sources) == 1 else "need before they are"
     return f"{named(sources)} {needs} compiled"
+
+
+def uses_module(entry: Entry) -> bool:
+    """Whether a source is a module of C++20 or imports one, by the scan of its build.
+
+    What the source needs has to be made before.
+    """
+    try:
+        options = Path(f"{entry.object}{_OF_THE_SCAN}").read_bytes()
+    except FileNotFoundError:
+        return False
+    return _MODULE.search(os.fsdecode(options)) is not None
 
 
 def _tools(model: Model) -> str:

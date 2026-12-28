@@ -19,7 +19,13 @@ from devflow4qt.compile_commands import (
     hidden_in_unity,
     read_entries,
 )
-from devflow4qt.looking import Look, SettingsFiles, named, write_commands
+from devflow4qt.looking import (
+    NO_CHECKS,
+    Look,
+    SettingsFiles,
+    named,
+    write_commands,
+)
 from devflow4qt.names import counted
 from devflow4qt.output import Output, ToolError, listed
 from devflow4qt.programs import CLANG_TIDY, find_programs
@@ -40,7 +46,6 @@ _NUMBER: Final = re.compile("[0-9]{1,9}")
 _MOST_CHECKS: Final = 5  # in the line of the step
 
 # Why a source is left out. Each stands behind one name or behind several.
-_NO_CHECKS: Final = "below a .clang-tidy that switches off every check"
 _NOT_BUILT: Final = "not compiled by the step build"
 
 
@@ -123,7 +128,7 @@ class ClangTidyPart:
             reason = f"no C or C++ source has a {_SETTINGS} that switches a check on, {ABOVE}"
             helps = "one with the line Checks: 'bugprone-*' in this folder does it"
             raise LeftOutError(reason, f"{reason}; {helps}")
-        self._leave_out(others, _NO_CHECKS)
+        self._leave_out(others, NO_CHECKS)
 
     def needed(self) -> Iterable[Path]:
         """Return what may not be in a folder that is emptied: nothing of this step."""

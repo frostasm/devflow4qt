@@ -10,7 +10,13 @@ from typing import Final
 import pytest
 
 from devflow4qt import changed_lines
-from devflow4qt.changed_lines import ALL, Lines, _read, added_lines
+from devflow4qt.changed_lines import (
+    ALL,
+    Lines,
+    _read,
+    added_lines,
+    has_lone_return,
+)
 from devflow4qt.output import Output, Status, ToolError
 from devflow4qt.process import QUESTION_LIMIT, NoAnswerError
 from devflow4qt.pushed import Push, find_push
@@ -638,3 +644,35 @@ def test_a_commit_that_is_not_there(
         f"git cannot read the repository of {repo.folder}; see its message above",
     )
     assert complaint(repo.folder, "diff", "1" * 40) in capfd.readouterr().err
+
+
+# --- Whether the numbers are those of clang
+
+
+@pytest.mark.parametrize(
+    ("content", "is_lone"),
+    [
+        (b"", False),
+        (b"int a;\nint b;\n", False),
+        (b"int a;\r\nint b;\r\n", False),
+        (b"int a;\rint b;\r", True),
+        (b"int a;\r\r\nint b;\n", True),
+        (b"// \xff banner\rint a;\n", True),
+    ],
+)
+def test_a_carriage_return_alone(content: bytes, is_lone: bool, tmp_path: Path) -> None:
+    """clang counts a line for it, and git none."""
+    path = tmp_path / "a.cpp"
+    path.write_bytes(content)
+    assert has_lone_return(path) == is_lone
+
+
+@not_as_root
+def test_a_file_whose_lines_nobody_can_count(tmp_path: Path) -> None:
+    path = tmp_path / "a.cpp"
+    path.touch(mode=0)
+    with pytest.raises(ToolError) as error:
+        has_lone_return(path)
+    assert (
+        str(error.value) == f"cannot read {path}: Permission denied; allow reading it"
+    )

@@ -38,7 +38,7 @@ from devflow4qt.sanitizers import (
     targets_without_undefined_sanitizer,
     targets_without_werror,
 )
-from devflow4qt.suggest import Arguments, needed_paths
+from devflow4qt.suggest import Arguments, needed_paths, offered, suggest
 from devflow4qt.testing import NoTestError, TestSteps
 from devflow4qt.testing_result import TestRun, about_lost_programs, told
 from devflow4qt.testing_variables import UBSAN_OPTIONS
@@ -290,9 +290,13 @@ class Builds:
             return None
         place = shown(dev.place)
         if not _is_there(qt):
+            # An option of this command would help only once, and a push has none.
+            another = Arguments(
+                "build", project=self._given.project, qt_path=Path("FOLDER")
+            )
             raise ToolError(
-                f"{place} has {qt}, which is not there any more; put it back, or name "
-                "the Qt for this command with --qt-path",
+                f"{place} has {qt}, which is not there any more; put it back, or choose "
+                f"another one for this build{offered(suggest(another))}",
                 Status.WRONG,
             )
         return Choice([Named(qt, place, direct=True)], None)

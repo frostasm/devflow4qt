@@ -1,5 +1,6 @@
 """What a run finds in its build folder, and what it leaves there."""
 
+import os
 import re
 import shlex
 from collections.abc import Generator, Iterable, Mapping, Sequence
@@ -340,6 +341,9 @@ def kept_folder(
         found: What is in its folder.
         defines: The `-D` of this run.
         qt_path: The `--qt-path` that counts for this run.
+
+    Raises:
+        ToolError: Another folder has taken the place of a new one. It gets no record.
     """
     if found.content is Content.ACCEPTED_WITHOUT_CACHE and found.record:
         tried = replace(found.record, defines=found.defines_with(defines))
@@ -395,9 +399,11 @@ def _kept_new(folder: Path, tried: Record) -> Generator[None]:
     """Let a new folder stay new, however configuring ends inside.
 
     The record is there before CMake starts, so a run that is killed leaves a folder that
-    belongs to the project.
+    belongs to the project. By this record alone `check` and the hook empty a folder, so
+    one that has come into its place gets none: files of the user can be in it.
     """
     write_record(folder, tried)
+    before = folder.stat()
     try:
         yield
     except QtRefusedError:
@@ -405,7 +411,13 @@ def _kept_new(folder: Path, tried: Record) -> Generator[None]:
         tried = _without_qt(tried, tried.project, prefixes=True)
         raise
     finally:
-        write_record(folder, replace(tried, cache_time=_time_as_left(folder)))
+        if is_same := _leads_to(folder, before):
+            write_record(folder, replace(tried, cache_time=_time_as_left(folder)))
+    if not is_same:
+        raise ToolError(
+            f"{shown(folder)} was changed by something else during this run; run the "
+            "command again when nothing else changes it"
+        )
 
 
 @contextmanager
@@ -449,6 +461,14 @@ def _without_qt(record: Record, project: Path, *, prefixes: bool) -> Record:
     others = defines_without_qt(record.defines, project, prefixes=prefixes)
     path = record.qt_path if record.accepted else ""
     return replace(record, qt_path=path, defines=others)
+
+
+def _leads_to(path: Path, folder: os.stat_result) -> bool:
+    """Whether a path still leads to a folder."""
+    try:
+        return os.path.samestat(path.stat(), folder)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 def _time_as_left(folder: Path) -> int:

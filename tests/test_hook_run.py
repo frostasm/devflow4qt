@@ -75,6 +75,7 @@ type WithTidy = Callable[[str], dict[str, str]]
 PLACE: Final = "build/pre-push/strict-gcc"
 LISTS: Final = "CMakeLists.txt"
 HEADER: Final = "include/a.h"
+PRECOMPILED: Final = "include/first.h"
 BEHIND: Final = "include/behind.h"
 W: Final = "src/w.cpp"
 MOVES: Final = "src/moves.cpp"
@@ -102,6 +103,9 @@ if(WITH_EXTRA)
     target_sources(demo PRIVATE src/extra.cpp)
 endif()
 
+add_library(precompiled STATIC src/p.cpp)
+target_precompile_headers(precompiled PRIVATE <utility> {PRECOMPILED})
+
 # A program of the project writes a header.
 set(written "${{CMAKE_CURRENT_BINARY_DIR}}/written.h")
 add_executable(writer tools/writer.cpp)
@@ -125,6 +129,8 @@ int b() { return 1; }
 int b_more() { return 2; }
 """,
     HEADER: "int a();\n",
+    PRECOMPILED: "int first();\n",
+    "src/p.cpp": "int p() { return first(); }\n",
     BEHIND: "int behind();\n",
     MOVES: """\
 #include <utility>
@@ -391,6 +397,35 @@ def test_a_finding_in_a_header(demo: Demo) -> None:
     assert f"{HEADER} is looked at through {A}" in lines_of(result)
 
 
+@pytest.mark.scenario("hook", "Header that nobody can read")
+def test_a_header_that_nobody_can_read(demo: Demo) -> None:
+    result = demo.push(demo.more(HEADER, '#include "no_such.h"\n'))
+    assert end(result) == said(
+        1, f"the compiler cannot read {A}; {CORRECT}{CAN_BE_OLD}{AGAIN}"
+    )
+    assert f"{HEADER}:2:10: fatal error: " in result.err
+
+
+@pytest.mark.scenario("hook", "Carriage return alone")
+def test_a_carriage_return_alone(demo: Demo) -> None:
+    """An old finding counts then, because nobody knows which lines are new for clang."""
+    result = demo.push(demo.more(A, "// one\r// two\n"))
+    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
+    assert heads(result.out) == [zero(f"{demo.folder}/{A}:2:23")]
+    assert any(
+        line.startswith(f"all lines of {A} count, ") for line in notices(result.err)
+    )
+
+
+@pytest.mark.scenario("hook", "Header that is precompiled")
+def test_a_finding_in_a_precompiled_header(demo: Demo) -> None:
+    """Only the text that CMake has written includes it."""
+    result = demo.push(demo.more(PRECOMPILED, f"inline {FINDING}"))
+    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
+    assert heads(result.out) == [zero(f"{demo.folder}/{PRECOMPILED}:2:30")]
+    assert f"{PRECOMPILED} is looked at through src/p.cpp" in lines_of(result)
+
+
 @pytest.mark.scenario("hook", "Header behind a generated one")
 def test_a_header_behind_a_generated_one(demo: Demo) -> None:
     result = demo.push(demo.more(BEHIND, CLEAN))
@@ -429,7 +464,7 @@ def test_a_header_that_the_settings_leave_out(demo: Demo) -> None:
 
 
 def test_a_source_that_the_compiler_refuses(demo: Demo) -> None:
-    result = demo.push(demo.more(A, "#error no_way\n"))
+    result = demo.push(demo.more(A, "#error no_way\n"), env={"LC_ALL": "C"})
     assert end(result) == said(
         1, f"the compiler cannot read {A}; {CORRECT}{CAN_BE_OLD}{AGAIN}"
     )
@@ -472,6 +507,16 @@ def test_a_forgotten_header(demo: Demo) -> None:
     )
     write(demo.folder, {".git/info/exclude": "b.h\n"})
     assert end(demo.run(env=env)) == said(0, f"{NONE}{ONLY_FEAT}")
+
+
+def test_a_forgotten_link_to_a_folder(demo: Demo) -> None:
+    """The header is in git, but not the way to it."""
+    text = demo.more(A, '#include "alias/behind.h"\n')
+    env = told(demo.repo.commit(text))
+    (demo.folder / "src/alias").symlink_to("../include")
+    assert end(demo.run(env=env)) == said(
+        1, f"{NOT_IN_GIT.format('src/alias')}; {NONE}{ONLY_FEAT}"
+    )
 
 
 @pytest.mark.scenario("hook", "Build that git does not ignore")
@@ -648,6 +693,31 @@ def test_a_build_that_is_broken(demo: Demo) -> None:
     assert end(broken) == end(in_a_new_one) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
     assert heads(broken.out) == heads(in_a_new_one.out)
     assert len(heads(broken.out)) == 1
+
+
+def test_a_file_that_can_be_made_only_once(demo: Demo) -> None:
+    """Only a source that needs it includes the header, which nobody could look at."""
+    lists = """
+add_custom_command(OUTPUT linked.h VERBATIM DEPENDS linked.in
+    COMMAND ln -s "${CMAKE_SOURCE_DIR}/linked.in" linked.h)
+add_library(links STATIC src/links.cpp "${CMAKE_CURRENT_BINARY_DIR}/linked.h")
+target_include_directories(links PRIVATE include "${CMAKE_CURRENT_BINARY_DIR}")
+"""
+    files = {
+        "linked.in": '#include "end.h"\n',
+        "include/end.h": "int end();\n",
+        "src/links.cpp": '#include "linked.h"\n',
+    }
+    assert end(demo.push({**demo.more(LISTS, lists), **files})) == said(
+        0, f"{NONE_OF_TWO}{ONLY_FEAT}"
+    )
+    demo.repo.push(FEAT)
+    result = demo.push(
+        {**demo.more("linked.in", "\n"), **demo.more("include/end.h", FINDING)}
+    )
+    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
+    (why,) = [line for line in result.err.splitlines() if line.startswith(ONCE_MORE)]
+    assert "src/links.cpp" in why
 
 
 @pytest.mark.scenario("hook", "Folder of somebody else")

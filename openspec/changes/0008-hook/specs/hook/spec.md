@@ -68,6 +68,10 @@ A line SHALL count when it is in the pushed commit, and git shows it as added ag
 - **WHEN** a pushed branch was rebased onto a new `main` without a conflict, got one more commit, and is pushed with `--force-with-lease`
 - **THEN** only the lines of this commit count
 
+#### Scenario: Carriage return alone
+- **WHEN** a push adds a line to `src/a.cpp` in which a carriage return stands without a line feed
+- **THEN** all lines of this file count, and a notice says so
+
 #### Scenario: New fork
 - **WHEN** a user adds a remote for a fork, from which nothing was fetched yet, and pushes a branch with one commit on top of `main` of `origin`
 - **THEN** only the lines of this commit count
@@ -119,7 +123,7 @@ The hook reads the work tree, so this has to be that of the pushed commit. When 
 - **THEN** the push is refused, and the output names the submodule and `git submodule update`
 
 ### Requirement: Files that are not in the commit
-The push SHALL also be refused with 1 when a `.clang-tidy` in the project or above it, a source of the build, or a header that a source looked at includes is in the repository, but neither in git nor ignored by it, and when a changed file or its `.clang-tidy` in git is not on the disk. What the build has made SHALL NOT count here. At the end the hook SHALL look for all this once more, and refuse the push when it is not that of the pushed commit any more.
+The push SHALL also be refused with 1 when a `.clang-tidy` in the project or above it, a source of the build, or a header that a source looked at includes, or a link to a folder on the way to it, is in the repository, but neither in git nor ignored by it, and when a changed file or its `.clang-tidy` in git is not on the disk. What the build has made SHALL NOT count here. At the end the hook SHALL look for all this once more, and refuse the push when it is not that of the pushed commit any more.
 
 #### Scenario: Forgotten header
 - **WHEN** a pushed source includes the new file `src/b.h`, which nobody has added to git
@@ -168,7 +172,7 @@ A changed source SHALL be looked at when the build has a command for it, also wh
 - **THEN** the push is refused, and the output names the source and the target property
 
 ### Requirement: Headers of a push
-A changed header SHALL be looked at through one source of the project that includes it and has a `.clang-tidy` that switches a check on, with the options and the settings of this source. It SHALL be one that is looked at anyway if there is one, and for the same push always the same. The output SHALL name it. When no source includes the header, the output SHALL also name the first one of which the compiler cannot say what it includes.
+A changed header SHALL be looked at through one source of the project that includes it and has a `.clang-tidy` that switches a check on, with the options and the settings of this source. It SHALL be one that is looked at anyway if there is one, and for the same push always the same. The output SHALL name it. When none does, the output SHALL also name the first one that the compiler cannot read; when it cannot because of the header, the push SHALL be refused.
 
 #### Scenario: Finding in a header
 - **WHEN** a push changes only `include/a.h`, there is only `src/.clang-tidy`, clang-tidy finds something in the changed line, and `src/a.cpp` and `src/b.cpp` include it

@@ -5,7 +5,6 @@ Real compilers answer: GCC, and clang where there is one.
 
 import os
 import shlex
-import shutil
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
@@ -15,18 +14,21 @@ import pytest
 
 from devflow4qt import includers
 from devflow4qt.compile_commands import Entry, read_entries
-from devflow4qt.includers import ask_includes
+from devflow4qt.includers import ask_includes, places_in
 from devflow4qt.output import Status, ToolError
 from devflow4qt.process import NoAnswerError, Value
 from devflow4qt.programs import Program
-from tests.support import configure, snapshot, write_project
+from tests.support import CLANG, configure, snapshot, write_project
 
 GCC: Final = "g++"
-CLANG: Final = next(
-    filter(None, map(shutil.which, ("clang++", "clang++-20", "clang++-18"))), ""
-)
 # The one header that GCC reads before every source; clang has none.
 _PREDEFINED: Final = Path("/usr/include/stdc-predef.h")
+
+
+@pytest.fixture(autouse=True)
+def _in_english(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Some tests read what the compiler writes; GCC can do it in other languages."""
+    monkeypatch.setenv("LC_ALL", "C")
 
 
 @pytest.fixture(params=[GCC, CLANG], ids=["gcc", "clang"])
@@ -60,10 +62,12 @@ def entry(compiler: str, source: Path, *options: str) -> Entry:
     return Entry(source, build, arguments, build / "a.o")
 
 
-def command_line(each: Entry) -> str:
-    """Return the line that asks about a source without any option."""
+def command_line(each: Entry, *options: str, env: str = "") -> str:
+    """Return the line that asks about a source with these options of its command."""
     compiler, source = each.arguments[0], each.arguments[-1]
-    return shlex.join([compiler, source, "-M", "-MT", "devflow4qt"])
+    ask = ("-M", "-MT", "devflow4qt", "-MF", "-", "-o", "/dev/null")
+    line = shlex.join([compiler, *options, source, *ask])
+    return f"(cd {shlex.quote(str(each.folder))} && {env}{line})"
 
 
 def refusal(each: Entry, variables: Mapping[str, Value] = {}) -> tuple[str, list[str]]:
@@ -152,7 +156,7 @@ def test_a_header_that_is_not_there(compiler: str, project: Path) -> None:
 
 
 def test_only_the_links_of_folders_are_resolved(compiler: str, project: Path) -> None:
-    """A file that is a link keeps its own name."""
+    """A file that is a link keeps its own name, and the folder is named as well."""
     header = write(project / "real/a.h")
     (project / "linked").symlink_to("real")
     alias = project / "alias.h"
@@ -161,7 +165,23 @@ def test_only_the_links_of_folders_are_resolved(compiler: str, project: Path) ->
     link = project / "link.cpp"
     link.symlink_to("a.cpp")
     each = entry(compiler, link, "-I../linked")
-    assert asked(each) == {link, header, alias}
+    assert asked(each) == {link, header, alias, project / "linked"}
+
+
+def test_links_of_folders_further_up(compiler: str, project: Path) -> None:
+    """Nobody can compile the source without them."""
+    header = write(project / "real/sub/a.h")
+    (project / "src").mkdir()
+    (project / "src/linked").symlink_to("../real")
+    (project / "real/again").symlink_to("sub")
+    (project / "real/not_used").symlink_to("sub")
+    source = write(project / "a.cpp", includes_of("src/linked/again/a.h"))
+    assert asked(entry(compiler, source)) == {
+        source,
+        header,
+        project / "src/linked",
+        project / "real/again",
+    }
 
 
 # --- The command
@@ -183,6 +203,36 @@ def test_nothing_is_written(compiler: str, project: Path) -> None:
     before = snapshot(project)
     assert asked(entry(compiler, source, *options)) == {source, header}
     assert snapshot(project) == before
+
+
+def with_a_file(compiler: str, project: Path, options: str) -> Entry:
+    """Return the entry of a source whose options stand in a file."""
+    write(project / "build/options", options)
+    write(project / "build/notes.txt", "mine")
+    write(project / "sp ace.h")
+    source = write(project / "a.cpp", includes_of("sp ace.h"))
+    return entry(compiler, source, "@options")
+
+
+@pytest.mark.parametrize("options", ["-Wall", "-MF notes.txt", "-MMD -MP", "-MD"])
+def test_options_in_a_file(options: str, compiler: str, project: Path) -> None:
+    """Nobody takes them out of the command, and some of them want to write a file."""
+    each = with_a_file(compiler, project, options)
+    before = snapshot(project)
+    assert asked(each) == {each.file, project / "sp ace.h"}
+    assert snapshot(project) == before
+
+
+def test_an_answer_that_goes_elsewhere(project: Path) -> None:
+    """GCC writes it into this file, also when the project is built."""
+    each = with_a_file(GCC, project, "-Wp,-MD,notes.txt")
+    assert refusal(each) == (
+        command_line(each, "@options"),
+        [
+            "g++ does not say which files this source includes; an option such as "
+            "-Wp,-MD in a file that the command names with @ can be the reason"
+        ],
+    )
 
 
 def test_warnings_are_no_errors(compiler: str, project: Path) -> None:
@@ -251,16 +301,30 @@ def test_a_command_of_a_real_build(
 
 
 def test_the_variables_that_are_handed_in(compiler: str, project: Path) -> None:
-    """The line of a refusal does not show them: a preset can hold secrets there."""
+    """The line of a refusal has them: without them another header is not found."""
     header = write(project / "elsewhere/a.h")
     source = write(project / "a.cpp", includes_of("a.h", "none.h"))
     each = entry(compiler, source)
-    variables = {"CPATH": (str(header.parent),)}
+    variables = {"CPATH": ("../elsewhere",)}
     line, message = refusal(each, variables)
-    assert line == command_line(each)
+    assert line == command_line(each, env="env CPATH=../elsewhere ")
+    pasted = subprocess.run(
+        ["sh", "-c", line], cwd=project, capture_output=True, text=True, check=False
+    )
+    assert (pasted.stdout, pasted.stderr.splitlines()) == ("", message)
     assert "none.h" in message[0]
     write(project / "elsewhere/none.h")
     assert asked(each, variables) == {source, header, header.with_name("none.h")}
+
+
+def test_a_variable_that_may_not_be_shown(project: Path) -> None:
+    """Its value can come from the caller, such as a password."""
+    each = entry(GCC, write(project / "a.cpp", "#error no_way\n"))
+    variables = {"TOKEN": ("secret",), "SHOWN": ("value",)}
+    with pytest.raises(ToolError) as error:
+        ask_includes(each, variables, None, untold=("TOKEN",))
+    line = str(error.value).splitlines()[0]
+    assert line == command_line(each, env="env SHOWN=value ")
 
 
 # --- What does not work
@@ -280,6 +344,48 @@ def test_a_source_that_the_compiler_refuses(compiler: str, project: Path) -> Non
     assert line == command_line(each)
     assert message[0].startswith(f"{source}:1:2: error:")
     assert "no_way_of_this" in message[0]
+
+
+# What makes a header one that nobody can read.
+UNREADABLE: Final = {
+    "a header that is not there": includes_of("no_such.h"),
+    "an error": "#error no_way\n",
+    "a condition that stays open": "#ifndef A\n",
+}
+
+
+@pytest.mark.parametrize("folder", ["../in c", "{project}/in c", "../linked"])
+@pytest.mark.parametrize("text", UNREADABLE.values(), ids=list(UNREADABLE))
+def test_the_places_in_a_message(
+    text: str, folder: str, compiler: str, project: Path
+) -> None:
+    """The header with the error, and all through which the compiler has come to it."""
+    broken = write(project / "in c/broken.h", text)
+    outer = write(project / "in c/outer.h", includes_of("broken.h"))
+    write(project / "in c/good.h")
+    (project / "linked").symlink_to("in c")
+    source = write(project / "a.cpp", includes_of("good.h", "outer.h"))
+    folder = f"-I{folder.format(project=project)}"
+    options = (folder, "-fdiagnostics-color=always")
+    each = entry(compiler, source, *options)
+    message = "\n".join(refusal(each)[1])
+    assert places_in(message, each.folder) == {source, outer, broken}
+
+
+def test_places_in_any_language(project: Path) -> None:
+    """Only what is a file counts, by its path from the folder of the compiler."""
+    header = write(project / "in c/a b.h")
+    folder = project / "build"
+    texts = {
+        "In Datei, eingebunden von ../in c/a b.h:3,": {header},
+        f"{header}:3:1: Fehler: ../in c/a b.h:7": {header},
+        "../in c/a b.h: No such file or directory": set(),
+        "a b.h:1:1: error: in another folder": set(),
+        "../in c:1:1: error: a folder": set(),
+        "    1 | #include <x> // :1": set(),
+        "": set(),
+    }
+    assert {text: places_in(text, folder) for text in texts} == texts
 
 
 def test_a_compiler_that_fails_without_a_word(project: Path) -> None:
@@ -309,13 +415,14 @@ def test_a_compiler_that_does_not_answer(
 def test_the_compiler_keeps_the_lock(project: Path, tmp_path: Path) -> None:
     each = stand_in(
         project,
-        '[ -e "/proc/self/fd/$NUMBER" ] && is=held || is=free\necho "devflow4qt: $is"',
+        '[ -e "/proc/self/fd/$NUMBER" ] && is=held || is=free\n'
+        'echo "devflow4qt: ../a.cpp $is"',
     )
     number = os.open(tmp_path, os.O_RDONLY)
     try:
         variables = {"NUMBER": (str(number),)}
         build = project / "build"
-        assert ask_includes(each, variables, number) == {build / "held"}
-        assert ask_includes(each, variables, None) == {build / "free"}
+        assert ask_includes(each, variables, number) == {each.file, build / "held"}
+        assert ask_includes(each, variables, None) == {each.file, build / "free"}
     finally:
         os.close(number)

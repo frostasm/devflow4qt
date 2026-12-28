@@ -2,18 +2,25 @@
 
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 from typing import Final, NamedTuple
 
 from devflow4qt.at_once import at_once
-from devflow4qt.changed_lines import Lines
+from devflow4qt.changed_lines import ALL, Lines, has_lone_return
 from devflow4qt.clang_tidy import Finding
 from devflow4qt.compile_commands import COPY_FOLDER, Entry, hidden_in_unity
-from devflow4qt.hook_build import Made
-from devflow4qt.includers import ask_includes
-from devflow4qt.looking import Look, SettingsFiles, named, write_commands
+from devflow4qt.hook_build import Made, NotMadeError, uses_module
+from devflow4qt.includers import ask_includes, places_in
+from devflow4qt.looking import (
+    NO_CHECKS,
+    Look,
+    SettingsFiles,
+    all_named,
+    named,
+    write_commands,
+)
 from devflow4qt.names import counted
 from devflow4qt.output import Output, ToolError, listed, shown
 from devflow4qt.programs import CLANG_TIDY
@@ -24,8 +31,8 @@ from devflow4qt.suggest import Arguments, offered, suggest
 
 # Why a changed file is not looked at. Each stands behind one name or behind several.
 _NO_SETTINGS: Final = "no .clang-tidy in the folder or above it"
-_NO_CHECKS: Final = "below a .clang-tidy that switches off every check"
 _NOT_BUILT: Final = "not compiled by the build of the hook"
+_USES_MODULE: Final = "modules of C++ and sources that import them are not supported"
 _NOT_INCLUDED: Final = (
     "included by no source of the build of the hook for which a check is switched on"
 )
@@ -66,8 +73,8 @@ class Result(NamedTuple):
         no_errors: The number of the other ones.
         unread: The sources that clang could not read, so that nobody knows all findings.
         used: The sources of the build, and all files that those looked at include. The
-            links of their folders are resolved. A file that is a link has its own name,
-            and that of the file to which it leads is there too.
+            links of their folders are resolved, and are there too. A file that is a link
+            has its own name, and that of the file to which it leads is there too.
     """
 
     files: Mapping[Path, str | None]
@@ -102,6 +109,7 @@ def look_at_changes(
             f"knows how {CLANG_TIDY} has to read one; let the project build its sources, "
             "such as by an option in the preset strict-gcc"
         )
+    changed = _with_sure_numbers(changed, output)
     includes = _Includes(made, jobs)
     choice = _Choice(changed, made, includes, given, output)
     choice.take_sources()
@@ -116,9 +124,20 @@ def look_at_changes(
         no_errors=len(checks) - len(errors),
         unread=tuple(look.unread) if look else (),
         used=frozenset(includes.sources).union(
-            *(includes.known[source] for source in choice.sources)
+            *(includes.known.get(source, ()) for source in choice.sources)
         ),
     )
+
+
+def _with_sure_numbers(changed: Changed, output: Output) -> Changed:
+    """Let all lines count of the files in which clang gives them other numbers."""
+    if not (files := sorted(filter(has_lone_return, changed.lines))):
+        return changed
+    output.notice(
+        f"all lines of {named(files)} count, because git and clang number them in another "
+        "way: a carriage return stands there without a line feed"
+    )
+    return replace(changed, lines={**changed.lines, **dict.fromkeys(files, ALL)})
 
 
 class _Includes:
@@ -129,6 +148,10 @@ class _Includes:
         known: What a source includes, and itself.
         unknown: The sources of which nobody knows it, with what the compiler has said;
             None when something that a source needs cannot be made.
+        named: The files that the compiler names as places in what it says about sources of
+            which nobody knows it, each with these sources.
+        modules: The sources that are modules of C++ or import one. Nobody asks about them,
+            because the files of these modules are not there.
     """
 
     def __init__(self, made: Made, jobs: int) -> None:
@@ -136,15 +159,19 @@ class _Includes:
         self._jobs = jobs
         preset = made.build.preset
         self._variables = preset.changes if preset else {}
+        self._untold = preset.untold if preset else ()
         self.sources = defaultdict[Path, list[Entry]](list)
         for entry in made.entries:
             self.sources[entry.file].append(entry)
         self.known: dict[Path, frozenset[Path]] = {}
         self.unknown: dict[Path, ToolError | None] = {}
+        self.named = defaultdict[Path, set[Path]](set)
+        self.modules = set[Path]()
 
     def not_asked(self, sources: Iterable[Path]) -> list[Path]:
         """Return those of some sources about which nobody has asked yet, sorted."""
-        return sorted(set(sources) - self.known.keys() - self.unknown.keys())
+        answered = self.known.keys() | self.unknown.keys() | self.modules
+        return sorted(set(sources) - answered)
 
     def ask(self, sources: Iterable[Path], *, is_needed: bool) -> None:
         """Let the build make what sources need, and then ask the compiler about them.
@@ -169,19 +196,33 @@ class _Includes:
                 for source in new
                 if not is_alone and self._make([source], is_needed=False)
             ]
+        self.modules.update(
+            source for source in ready if any(map(uses_module, self.sources[source]))
+        )
+        ready = [source for source in ready if source not in self.modules]
         answers = at_once(self._answer, ready, jobs=self._jobs)
         found = dict(zip(ready, answers, strict=True))
-        for source in new:
+        for source in self.not_asked(new):
             answer = found.get(source)
             if isinstance(answer, frozenset):
                 self.known[source] = answer
             else:
                 self.unknown[source] = answer
+                for entry in self.sources[source]:
+                    for path in places_in(str(answer or ""), entry.folder):
+                        self.named[path].add(source)
 
     def first_with(self, header: Path, sources: Iterable[Path]) -> Path | None:
         """Return the first source by its path that includes a header; None without one."""
         having = (each for each in sources if header in self.known.get(each, ()))
         return min(having, default=None)
+
+    def first_naming(self, header: Path, sources: Collection[Path]) -> Path | None:
+        """Return the first source that nobody can read because of a header, or None.
+
+        It includes the header, and what is wrong is there or in a file behind it.
+        """
+        return min(self.named[header].intersection(sources), default=None)
 
     def _make(self, sources: Iterable[Path], *, is_needed: bool) -> bool:
         entries = [entry for source in sources for entry in self.sources[source]]
@@ -192,7 +233,7 @@ class _Includes:
         lock = self._made.lock
         try:
             answers = [
-                ask_includes(entry, self._variables, lock)
+                ask_includes(entry, self._variables, lock, untold=self._untold)
                 for entry in self.sources[source]
             ]
         except ToolError as error:
@@ -250,14 +291,19 @@ class _Choice:
         self.sources = due - not_built
         self._includes.ask(self.sources, is_needed=True)
         if self._includes.unknown:
-            raise self._refused()
+            raise self._refused(self._includes.unknown)
+        modules = self.sources & self._includes.modules
+        self.left_out |= dict.fromkeys(modules, _USES_MODULE)
+        self.sources -= modules
 
     def take_headers(self) -> None:
         """Choose a source for each changed header that some source includes.
 
         Raises:
             Stopped: A signal has asked the tool to stop.
-            ToolError: Only a unity build includes one.
+            NotMadeError: As `_check_folder()`.
+            ToolError: Only a unity build includes one, or the compiler cannot read a
+                source because of one.
         """
         headers = {path for path in self._due() if path.suffix in HEADERS}
         for header in sorted(headers):
@@ -265,31 +311,39 @@ class _Choice:
                 self.through[header] = source
                 self.sources.add(source)
         if others := headers - self.through.keys():
+            self._check_folder(others)
             self.left_out |= dict.fromkeys(others, self._why_not_included())
 
     def _due(self) -> Collection[Path]:
         """Return the changed files that are not left out."""
         return self._changed.lines.keys() - self.left_out
 
-    def _refused(self) -> ToolError:
-        """Show what the compiler says about changed sources, and return the end."""
-        errors = [error for error in self._includes.unknown.values() if error]
+    def _refused(self, sources: Collection[Path]) -> ToolError:
+        """Show what the compiler says about sources, and return the end."""
+        errors = [error for each in sources if (error := self._includes.unknown[each])]
         for error in errors:
             self._output.failure(str(error), "")
         return ToolError(
-            f"the compiler cannot read {named(self._includes.unknown)}; correct what is "
-            f"shown above{_can_be_old(self._made)}{_again(self._given)}",
+            f"the compiler cannot read {named(sources)}; correct what is shown above"
+            f"{_can_be_old(self._made)}{_again(self._given)}",
             errors[0].status,
         )
 
     def _source_with(self, header: Path) -> Path | None:
-        """Return the source through which a header is looked at; None without one."""
+        """Return the source through which a header is looked at; None without one.
+
+        Raises:
+            ToolError: As `take_headers()`.
+        """
         for sources in self._groups(header):
             self._includes.ask(sources, is_needed=False)
             if found := self._includes.first_with(header, sources):
                 return found
+        if found := self._includes.first_naming(header, self._with_checks):
+            raise self._refused([found])
         self._includes.ask(self._unity, is_needed=False)
-        if hides := self._includes.first_with(header, self._unity):
+        hides = self._includes.first_with(header, self._unity)
+        if hides := hides or self._includes.first_naming(header, self._unity):
             raise ToolError(
                 f"only a unity build of {named(sorted(self._unity[hides]))} includes "
                 f"{named([header])}, and {CLANG_TIDY} cannot look at a source in one; "
@@ -328,19 +382,40 @@ class _Choice:
             if (hidden := hidden_in_unity([entry]) & self._with_checks)
         }
 
+    def _check_folder(self, headers: Iterable[Path]) -> None:
+        """Make sure that nothing of an earlier run hides a source with some headers.
+
+        Raises:
+            NotMadeError: A file that a source needs could not be made in a folder that is
+                used again. In an empty one that can work.
+        """
+        unknown = self._includes.unknown.items()
+        not_made = [source for source, error in unknown if error is None]
+        if self._made.is_used_again and not_made:
+            reason = (
+                f"a file that {named(not_made[:1])} needs cannot be made in it, and no "
+                f"other source includes {named(sorted(headers))}"
+            )
+            raise NotMadeError(reason, reason=reason)
+
     def _why_not_included(self) -> str:
         """Return why a header is left out, after all sources were asked."""
-        if not self._includes.unknown:
-            return _NOT_INCLUDED
-        source, error = next(iter(self._includes.unknown.items()))
-        if error is None:
-            why = f"a file that {named([source])} needs cannot be made (see above)"
-        elif self._output.verbose:
-            self._output.failure(str(error), "")
-            why = f"the compiler cannot read {named([source])} (see above)"
+        if unknown := self._includes.unknown:
+            why = self._why_unknown(*next(iter(unknown.items())))
+        elif modules := self._includes.modules:
+            why = f"{named([min(modules)])} uses a module of C++"
         else:
-            why = f"the compiler cannot read {named([source])} (--verbose shows why)"
+            return _NOT_INCLUDED
         return f"{_NOT_INCLUDED}, as far as that is known: {why}"
+
+    def _why_unknown(self, source: Path, error: ToolError | None) -> str:
+        """Return why nobody knows what a source includes."""
+        if error is None:
+            return f"a file that {named([source])} needs cannot be made (see above)"
+        if self._output.verbose:
+            self._output.failure(str(error), "")
+            return f"the compiler cannot read {named([source])} (see above)"
+        return f"the compiler cannot read {named([source])} (--verbose shows why)"
 
 
 def _why_not(path: Path, changed: Changed) -> str | None:
@@ -349,7 +424,7 @@ def _why_not(path: Path, changed: Changed) -> str | None:
         return IS_MODULE
     if path.suffix not in HEADERS and path not in changed.sources:
         return _NO_SETTINGS
-    return None if changed.settings.let_count(path) else _NO_CHECKS
+    return None if changed.settings.let_count(path) else NO_CHECKS
 
 
 def _can_be_old(made: Made) -> str:
@@ -374,7 +449,7 @@ def _look(
     )
     for source, headers in _together(choice.through):
         are = "is" if len(headers) == 1 else "are"
-        output.last(f"{named(headers)} {are} looked at through {named([source])}")
+        output.last(f"{all_named(headers)} {are} looked at through {named([source])}")
     entries = [entry for entry in made.entries if entry.file in choice.sources]
     write_commands(settings.tidy, entries, build.folder / COPY_FOLDER, output)
     # Only now, because the build can have made some of them.
@@ -399,9 +474,9 @@ def _tell_filters(changed: Changed, choice: _Choice, output: Output) -> None:
 
 
 def _tell_left_out(left_out: Mapping[Path, str], output: Output) -> None:
-    """Name the changed files that are not looked at."""
+    """Name the changed files that are not looked at, all of them only here."""
     for reason, paths in _together(left_out):
-        output.notice(f"not looked at: {named(paths)}: {reason}")
+        output.notice(f"not looked at: {all_named(paths)}: {reason}")
 
 
 def _together[T](found: Mapping[Path, T]) -> Iterable[tuple[T, list[Path]]]:
