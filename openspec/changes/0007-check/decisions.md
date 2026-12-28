@@ -4,7 +4,7 @@ What the decisions of the owner left open, decided with [docs/goal.md](../../../
 
 | ID | Decision | Reason | Who | Undo |
 |---|---|---|---|---|
-| D01 | `hook` is a change of its own, after `check` | they share only clang-tidy. The hook for a push needs a copy of the pushed commit, with rules for submodules and Git LFS; together the review would be twice as long | agent, against the text of `openspec/README.md` | easy |
+| D01 | `hook` is a change of its own, after `check` | they share only clang-tidy. The hook for a push needs rules of its own for the lines of a push and for the pushed commit; together the review would be twice as long | agent, against the text of `openspec/README.md` | easy |
 | D02 | Five steps: `format`, `build`, `test`, `asan`, `clang-tidy` | each finds something that no other one does, and all their parts are there but clang-tidy. Coverage needs a third build; `qmllint` depends on the version of Qt; the owner has put off `typos`. The names of the steps are promises, so there are few | agent | easy to extend |
 | D03 | `build`, `test` and `asan` need no settings in the project; only `format` and `clang-tidy` are switched on by a file | "is it ready" has an answer for every project. Whoever wants less names the steps | agent | hard |
 | D04 | What is left out is named in the last line, and the status stays 0. A named step that would be left out ends with 2 before the first step; when only configuring or building shows it, this step has failed, and the others run. A step that has looked at nothing has not passed | an honest answer in one line, also for an agent that reads only this one. Who names a step expects it, so a CI names its steps | agent | hard: scripts rely on it |

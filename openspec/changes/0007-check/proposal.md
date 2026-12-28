@@ -38,7 +38,7 @@ from an earlier build is still there.
 
 ## Not part of this change
 
-- The hooks. The hook for a commit starts `format`, and that for a push looks with clang-tidy at the changed lines of a pushed commit, which needs a copy of this commit. Both come next, in a change of their own.
+- The hooks. The hook for a commit starts `format`, and that for a push looks with clang-tidy at the changed lines of a pushed commit. Both come next, in a change of their own.
 - A hook for the message of a commit, and the spelling with `typos`: the owner has put them off. Neither has to do with Qt, and other hooks do both.
 - `qmllint`: the same warning has another exit status in Qt 6.4.2 than in 6.8.3, and QML is not formatted yet either. It should come first when somebody misses a step.
 - A limit for the lines that tests cover. It needs a third build, and neither trial project has such a limit.
