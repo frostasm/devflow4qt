@@ -8,13 +8,13 @@ import stat
 import sys
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum
 from io import RawIOBase, TextIOWrapper
 from pathlib import Path
 from signal import Signals
 from types import FrameType
-from typing import Any, Final, TextIO
+from typing import Any, Final, TextIO, override
 
 COMMAND: Final = "devflow4qt"
 PATIENCE: Final = 1.0  # seconds
@@ -159,6 +159,38 @@ class Output:
     def last(self, text: str) -> None:
         """Print a line of the tool to standard error, such as the last one of a run."""
         write(sys.stderr, f"{_MARK}{text}\n")
+
+
+@dataclass(frozen=True)
+class Once(Output):
+    """The output of a run, which tells nothing twice.
+
+    Several steps ask the same program, such as git, and get the same answer.
+    """
+
+    _told: set[str] = field(default_factory=set, init=False)
+
+    @override
+    def failure(self, line: str, text: str) -> None:
+        """Show a question to a program that has failed, unless its message is known.
+
+        The command line of the first question shows the same message. Without a message
+        the line is all that there is to tell.
+        """
+        if self._is_new(text or line):
+            super().failure(line, text)
+
+    @override
+    def notice(self, text: str) -> None:
+        """Tell something that the user should know, unless it was told before."""
+        if self._is_new(text):
+            super().notice(text)
+
+    def _is_new(self, text: str) -> bool:
+        if text in self._told:
+            return False
+        self._told.add(text)
+        return True
 
 
 def shown(path: Path | str) -> str:

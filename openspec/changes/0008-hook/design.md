@@ -37,7 +37,7 @@ New are: which lines a push brings, whether the work tree is that of the pushed 
 4. The settings: the sources of the project with a `.clang-tidy`, as `check` finds them. Without one the run ends with 0 before anything is installed. Then clang-tidy, and what the settings mean: those of the changed sources, and when a header has changed, those of all sources. When none switches a check on, the run ends with 0.
 5. The lock of `build/pre-push`, CMake and Ninja, the plan of the build (5).
 6. Configuring, making what the sources need, choosing a source for each header, looking (5, 6, 7).
-7. The work tree is compared once more, and the files that were used are looked for among those that git does not know (4). Then the notices and the last line.
+7. The work tree is compared once more, and the files that were used are looked for among those that git does not know (4). This happens also when the look has failed, because a change in the work tree can be the reason. Then the last line; the notices stand before it already.
 
 Started by hand the steps 3 and 7 are left out, and 2 reads the files on the disk. A dry run names the files with changed lines after 2, then prints how the folder would be configured, and says that the rest is known only after that. What is missing for it, such as clang-tidy or CMake, does not end it.
 

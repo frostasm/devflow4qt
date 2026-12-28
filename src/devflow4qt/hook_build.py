@@ -52,7 +52,7 @@ from devflow4qt.output import (
     shown,
 )
 from devflow4qt.process import Command, ask_bytes, run
-from devflow4qt.programs import Program
+from devflow4qt.programs import Program, versions_of_the_tool
 from devflow4qt.qt import qts_of_files
 from devflow4qt.suggest import Arguments
 
@@ -84,7 +84,6 @@ _ANSWER: Final = re.compile(
 # The input that is compiled has no mark; the others have `|`, or `||` when a change of them
 # is no reason to compile again.
 _INPUT: Final = re.compile(r"    (?P<mark>\|{1,2} )?(?P<name>.*)\n")
-_KNOWN_NINJA: Final = "1.13.2"
 # The binary form of a precompiled header. Its text is there after configuring.
 _BINARY_HEADER: Final = re.compile(r"/cmake_pch[^/]*\.(?:gch|pch)\Z")
 
@@ -353,11 +352,12 @@ class Made:
             raise NotMadeError(f"{reason}; see its message above", reason=reason)
         rules = read_query(os.fsdecode(answer.stdout), names)
         if rules is None:
+            known = versions_of_the_tool()[ninja.name]
             raise ToolError(
                 f"nobody knows what {who}, because this tool does not understand the "
                 f"answer of Ninja {ninja.version}, the version of {ninja.origin}; name "
-                f"another one, such as {_KNOWN_NINJA}, in the group dev of "
-                "pyproject.toml and run uv lock"
+                f"another one, such as {known}, in the group dev of pyproject.toml and run "
+                "uv lock"
             )
         return rules
 

@@ -89,7 +89,9 @@ NO_SETTINGS: Final = (
 NO_LINE: Final = (
     "devflow4qt: nothing was looked at: {} has no new or changed line of C or C++"
 )
-ONLY: Final = "; prek and pre-commit have named only {}"
+ONLY: Final = (
+    "; this is only about {}, because prek and pre-commit name one branch of a push"
+)
 
 
 def environment(stores: Path, home: Path, data: Path) -> dict[str, str]:
@@ -536,7 +538,8 @@ def test_a_tag(make: Make) -> None:
     pushed = project.push(ORIGIN, "v1")
     assert pushed.status == 0, pushed.output
     # The runners name the object of the tag, and the tool takes its commit.
-    last = NO_SETTINGS.format(project.folder) + ONLY.format(commit[:10])
+    only = ONLY.replace("branch", "commit").format(f"the commit {commit[:10]}")
+    last = NO_SETTINGS.format(project.folder) + only
     assert last in pushed.lines
 
 

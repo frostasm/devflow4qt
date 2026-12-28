@@ -203,7 +203,7 @@ class Demo:
         # The hook does this before each run.
         shutil.rmtree(self.made.build.folder / COPY_FOLDER, ignore_errors=True)
         self._capsys.readouterr()
-        result = look_at_changes(changed, cast("Made", self.made), 2, output)
+        result = look_at_changes(changed, cast("Made", self.made), 2, GIVEN, output)
         return Looked(result, *self._capsys.readouterr())
 
     def reasons(self, result: Result) -> dict[str, str | None]:
@@ -486,7 +486,7 @@ def test_a_source_that_the_compiler_refuses(is_used_again: bool, demo: Demo) -> 
         demo.look(dict.fromkeys(("src/a.cpp", "src/b.cpp", "src/c.cpp"), ALL))
     assert str(error.value) == (
         "the compiler cannot read src/a.cpp and src/b.cpp; correct what is shown above"
-        f"{CAN_BE_OLD if is_used_again else ''}"
+        f"{CAN_BE_OLD if is_used_again else ''}; {AGAIN}"
     )
     assert error.value.status is Status.FAILED
 

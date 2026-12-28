@@ -15,6 +15,8 @@ from devflow4qt.output import Output, Status, Stopped, ToolError
 from devflow4qt.process import Command, ask_bytes, stop_by_signals
 from devflow4qt.sources import (
     C_AND_CPP,
+    HEADERS,
+    MODULES,
     Group,
     Kind,
     Language,
@@ -1434,6 +1436,8 @@ def test_the_endings_of_c_and_cpp() -> None:
         *(".inl", ".ipp", ".tpp", ".ixx", ".cppm"),
     )
     assert sorted(C_AND_CPP) == sorted(endings)
+    assert sorted(HEADERS) == sorted(endings[5:12])
+    assert sorted(MODULES) == sorted(endings[12:])
     assert all(is_c_or_cpp(Path(f"src/a{ending}")) for ending in endings)
     others = ("CMakeLists.txt", "a.cmake", "a.CPP", "a.cpp.in", ".cpp", "cpp", "a.qml")
     assert not any(is_c_or_cpp(Path(name)) for name in others)

@@ -16,6 +16,7 @@ import pytest
 from devflow4qt import output
 from devflow4qt.output import (
     LostOutputError,
+    Once,
     Output,
     Status,
     Stopped,
@@ -181,6 +182,33 @@ def test_a_failed_question_goes_to_standard_error(
     Output(dry_run=dry_run).failure("uv export", "  error: one\n  two\n\n")
     Output(dry_run=dry_run).failure("uv lock", "")
     assert capsys.readouterr() == ("", "uv export\n  error: one\n  two\nuv lock\n")
+
+
+def test_an_output_that_tells_nothing_twice(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Only what two questions can have in common: commands and other lines stay."""
+    once, another = Once(), Once()
+    for line in ("git status", "git diff"):
+        once.failure(line, "fatal: no\n")
+        once.notice("a")
+        once.command("cmake")
+        once.last("b")
+    once.notice("c")
+    # Without a message the line is all that there is to tell.
+    for line in ("git log", "git show", "git log"):
+        once.failure(line, "")
+    another.notice("a")
+    assert capsys.readouterr() == (
+        "",
+        "git status\nfatal: no\n"
+        "devflow4qt: notice: a\n"
+        "cmake\ndevflow4qt: b\n"
+        "cmake\ndevflow4qt: b\n"
+        "devflow4qt: notice: c\n"
+        "git log\ngit show\n"
+        "devflow4qt: notice: a\n",
+    )
 
 
 def test_a_line_is_written_out_at_once(monkeypatch: pytest.MonkeyPatch) -> None:

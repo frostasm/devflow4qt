@@ -19,15 +19,10 @@ from devflow4qt.output import Output, ToolError, listed, shown
 from devflow4qt.programs import CLANG_TIDY
 from devflow4qt.pushed import Push
 from devflow4qt.qt import real_path
-from devflow4qt.sources import files_that_count
+from devflow4qt.sources import HEADERS, IS_MODULE, MODULES, files_that_count
 from devflow4qt.suggest import Arguments, offered, suggest
 
-# The names of the files of C and C++ that no compiler gets by itself.
-_HEADERS: Final = (".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tpp")
-_MODULES: Final = (".ixx", ".cppm")
-
 # Why a changed file is not looked at. Each stands behind one name or behind several.
-_IS_MODULE: Final = "modules of C++ are not supported"
 _NO_SETTINGS: Final = "no .clang-tidy in the folder or above it"
 _NO_CHECKS: Final = "below a .clang-tidy that switches off every check"
 _NOT_BUILT: Final = "not compiled by the build of the hook"
@@ -82,13 +77,16 @@ class Result(NamedTuple):
     used: frozenset[Path]
 
 
-def look_at_changes(changed: Changed, made: Made, jobs: int, output: Output) -> Result:
+def look_at_changes(
+    changed: Changed, made: Made, jobs: int, given: Arguments, output: Output
+) -> Result:
     """Look at the changed files, and show each finding in a changed line.
 
     Args:
         changed: The changed lines and the sources of the project.
         made: The configured build.
         jobs: How many clang-tidy or compilers run at the same time at most.
+        given: The arguments of the run, for the command that runs it again.
         output: Where findings, messages and notices go.
 
     Raises:
@@ -105,7 +103,7 @@ def look_at_changes(changed: Changed, made: Made, jobs: int, output: Output) -> 
             "such as by an option in the preset strict-gcc"
         )
     includes = _Includes(made, jobs)
-    choice = _Choice(changed, made, includes, output)
+    choice = _Choice(changed, made, includes, given, output)
     choice.take_sources()
     choice.take_headers()
     look = _look(changed, made, choice, jobs, output) if choice.sources else None
@@ -213,11 +211,17 @@ class _Choice:
     """
 
     def __init__(
-        self, changed: Changed, made: Made, includes: _Includes, output: Output
+        self,
+        changed: Changed,
+        made: Made,
+        includes: _Includes,
+        given: Arguments,
+        output: Output,
     ) -> None:
         self._changed = changed
         self._made = made
         self._includes = includes
+        self._given = given
         self._output = output
         self.sources = set[Path]()
         self.through = dict[Path, Path]()
@@ -235,7 +239,7 @@ class _Choice:
             NotMadeError: Something that one of them needs cannot be made.
             ToolError: A unity build hides one, or the compiler cannot read it.
         """
-        due = {path for path in self._due() if path.suffix not in _HEADERS}
+        due = {path for path in self._due() if path.suffix not in HEADERS}
         not_built = due - self._includes.sources.keys()
         if hidden := not_built & hidden_in_unity(self._made.entries):
             raise ToolError(
@@ -255,7 +259,7 @@ class _Choice:
             Stopped: A signal has asked the tool to stop.
             ToolError: Only a unity build includes one.
         """
-        headers = {path for path in self._due() if path.suffix in _HEADERS}
+        headers = {path for path in self._due() if path.suffix in HEADERS}
         for header in sorted(headers):
             if source := self._source_with(header):
                 self.through[header] = source
@@ -274,7 +278,7 @@ class _Choice:
             self._output.failure(str(error), "")
         return ToolError(
             f"the compiler cannot read {named(self._includes.unknown)}; correct what is "
-            f"shown above{_can_be_old(self._made)}",
+            f"shown above{_can_be_old(self._made)}{_again(self._given)}",
             errors[0].status,
         )
 
@@ -341,9 +345,9 @@ class _Choice:
 
 def _why_not(path: Path, changed: Changed) -> str | None:
     """Return why a changed file does not count, whatever the build is."""
-    if path.suffix in _MODULES:
-        return _IS_MODULE
-    if path.suffix not in _HEADERS and path not in changed.sources:
+    if path.suffix in MODULES:
+        return IS_MODULE
+    if path.suffix not in HEADERS and path not in changed.sources:
         return _NO_SETTINGS
     return None if changed.settings.let_count(path) else _NO_CHECKS
 
@@ -428,13 +432,16 @@ def about(result: Result, push: Push, made: Made, given: Arguments) -> str:
         if result.errors:
             helps += ", or switch a check off in .clang-tidy"
         parts.append(f"{helps}{_can_be_old(made) if result.unread else ''}")
-    parts += [_not_looked_at(result), _whose(push)]
-    if is_refused and (command := offered(suggest(given))):
-        parts.append(f"to look again before the next commit{command}")
-    line = "; ".join(filter(None, parts))
+    line = "; ".join(filter(None, [*parts, _not_looked_at(result), whose(push)]))
     if is_refused:
-        raise ToolError(line)
+        raise ToolError(f"{line}{_again(given)}")
     return line
+
+
+def _again(given: Arguments) -> str:
+    """Return the end of a message with the command that looks once more."""
+    command = offered(suggest(given))
+    return f"; to look again before the next commit{command}" if command else ""
 
 
 def _findings(result: Result) -> str:
@@ -472,8 +479,8 @@ def _not_looked_at(result: Result) -> str:
     return f"{text}, see above: {named(sorted(paths))}"
 
 
-def _whose(push: Push) -> str:
-    """Return what the result is about, which can be less than the push."""
+def whose(push: Push) -> str:
+    """Return what the end of a run is about, which can be less than the push."""
     if push.commit is None:
         return f"this is about {push.name}"
     kind = "branch" if push.is_branch else "commit"

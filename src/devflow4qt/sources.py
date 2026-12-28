@@ -95,15 +95,13 @@ class Selection(NamedTuple):
 
 # The names of the files that count, as `docs/project-interface.md` lists them.
 _CMAKE_LISTS: Final = "CMakeLists.txt"
+# The sources that a compiler gets; clang-tidy sees headers only through these.
+_COMPILED: Final = (".c", ".cc", ".cpp", ".cxx", ".C")
+HEADERS: Final = (".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tpp")
+MODULES: Final = (".ixx", ".cppm")
 _LANGUAGES: Final = {
+    **dict.fromkeys((*_COMPILED, *HEADERS, *MODULES), Language.CXX),
     ".c": Language.C,
-    **dict.fromkeys(
-        (
-            *(".cc", ".cpp", ".cxx", ".C", ".h", ".hh", ".hpp", ".hxx"),
-            *(".inl", ".ipp", ".tpp", ".ixx", ".cppm"),
-        ),
-        Language.CXX,
-    ),
     ".cmake": Language.CMAKE,
 }
 _AGAIN: Final = "try it again"
@@ -122,8 +120,6 @@ _SETTINGS: Final[Mapping[Kind, Mapping[Language, tuple[str, ...]]]] = {
     },
     Kind.CLANG_TIDY: dict.fromkeys((Language.C, Language.CXX), _CLANG_TIDY_SETTINGS),
 }
-# The names of sources that a compiler gets; clang-tidy sees headers only through these.
-_COMPILED: Final = (".c", ".cc", ".cpp", ".cxx", ".C")
 # The folder of a project that holds the builds of the tool.
 _BUILDS: Final = "build"
 _READ_BY_CLANG_FORMAT: Final = (*_CLANG_FORMAT_SETTINGS, ".clang-format-ignore")
@@ -135,6 +131,7 @@ _READ: Final = {
 }
 
 # Why something is left out. Each stands behind one name or behind several.
+IS_MODULE: Final = "modules of C++ are not supported"  # by clang-tidy here
 _OUTSIDE: Final = "outside of the project"
 _FOREIGN: Final = "in another git repository, such as a submodule"
 _LINK: Final = "links are not followed; name the file or the folder itself"

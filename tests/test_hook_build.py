@@ -820,7 +820,8 @@ def test_a_ninja_that_answers_in_another_form(
         Status.FAILED,
         f"nobody knows what a.cpp needs before it is compiled, because this tool does not "
         f"understand the answer of Ninja {version}, the version of devflow4qt; name "
-        "another one, such as 1.13.2, in the group dev of pyproject.toml and run uv lock",
+        f"another one, such as {version}, in the group dev of pyproject.toml and run uv "
+        "lock",
     )
     assert seen == [is_used_again]
 

@@ -191,14 +191,15 @@ def _described(program: Program) -> str:
     return f"{program.name} {program.version}{place} (the version of {program.origin})"
 
 
-def _versions_of_the_tool() -> dict[str, str]:
+def versions_of_the_tool() -> dict[str, str]:
+    """Return the versions that the tool installs when a project fixes none."""
     data = resources.files("devflow4qt").joinpath("data", "programs.json")
     versions: dict[str, str] = json.loads(data.read_text(encoding="utf-8"))
     return versions
 
 
 def _program_of_the_tool(name: str, project: Path, output: Output) -> Program:
-    versions = _versions_of_the_tool()
+    versions = versions_of_the_tool()
     packages = (name, *_NEEDS.get(name, ()))
     program = _provide(
         name,
@@ -227,7 +228,7 @@ def _locked_program(
     missing = [need for need in _NEEDS.get(name, ()) if need not in packages]
     requirements = [
         *locked.lines,
-        *(f"{need}=={_versions_of_the_tool()[need]}" for need in missing),
+        *(f"{need}=={versions_of_the_tool()[need]}" for need in missing),
     ]
     # Only a single line without a marker tells the version; otherwise uv has to choose.
     own = "\n".join(line for line in locked.lines if _name_of(line) == name)

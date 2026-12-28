@@ -1,19 +1,35 @@
 """The command `hook`: what a project starts from the hooks of git."""
 
 import argparse
-from collections.abc import Callable, Collection, Iterable, Mapping
+import os
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Final, NamedTuple
 
 from devflow4qt import check_builds
+from devflow4qt.analyzing import JOBS, how_many_at_once
+from devflow4qt.at_once import processors
 from devflow4qt.changed_lines import Lines, added_lines
 from devflow4qt.check_builds import ignore_hiding_variables
 from devflow4qt.clang_tidy import ClangTidy
+from devflow4qt.folder import LOCAL_TO_GIT
+from devflow4qt.hook_build import HookBuild, Made
+from devflow4qt.hook_look import Changed, Result, about, look_at_changes, whose
 from devflow4qt.looking import SettingsFiles, named
-from devflow4qt.output import COMMAND, Output, ToolError, shown
+from devflow4qt.names import counted
+from devflow4qt.output import (
+    COMMAND,
+    Once,
+    Output,
+    ToolError,
+    shown,
+)
 from devflow4qt.programs import CLANG_TIDY, find_programs
 from devflow4qt.pushed import Push, find_push
 from devflow4qt.sources import (
+    HEADERS,
+    IS_MODULE,
+    MODULES,
     Git,
     Kind,
     NoRepositoryError,
@@ -146,33 +162,16 @@ examples, in the folder of a project or below it:
 """
 
 
-class _Changed(NamedTuple):
-    """What the look needs to know of the project.
-
-    Task 2.5: `Changed` of `hook_look.py` takes its place.
-
-    Attributes:
-        lines: The lines that count, for each changed file.
-        settings: The settings files, with their clang-tidy.
-        sources: All sources of the project that have settings, each with its file.
-    """
-
-    lines: Mapping[Path, Lines]
-    settings: SettingsFiles
-    sources: Mapping[Path, Path]
-
-
 class _Looked(NamedTuple):
     """What has come out of the build and the look.
 
     Attributes:
         used: The sources of the build, and all files that those looked at include.
-        last_line: Returns the last line of the run; raises `ToolError` when the push is
-            refused.
+        end: The last line of the run, or why the push is refused.
     """
 
     used: Collection[Path]
-    last_line: Callable[[], str]
+    end: str | ToolError
 
 
 class _NothingError(Exception):
@@ -208,8 +207,10 @@ def hook(arguments: argparse.Namespace, project: Path, output: Output) -> str:
             disk are not those of its commit, or the hook cannot look at it.
     """
     given = Arguments.of(arguments)
-    # Task 2.5: with `LOCAL_TO_GIT` of `folder.py` as the second argument.
-    ignore_hiding_variables(output)
+    output = Once(verbose=output.verbose, dry_run=output.dry_run)
+    # Git sets some of them for its hooks. With them a project that fetches a library with
+    # git would do that in the repository of the user.
+    ignore_hiding_variables(output, LOCAL_TO_GIT)
     try:
         git = git_of(project, output)
     except NoRepositoryError as error:
@@ -219,9 +220,7 @@ def hook(arguments: argparse.Namespace, project: Path, output: Output) -> str:
         return _run(git, push, given, output)
     except _NothingError as nothing:
         last = f"nothing was looked at{nothing}"
-    if push.commit is not None:
-        last += f"; prek and pre-commit have named only {shown(push.name)}"
-    return last
+    return last if push.commit is None else f"{last}; {whose(push)}"
 
 
 def _run(git: Git, push: Push, given: Arguments, output: Output) -> str:
@@ -243,7 +242,9 @@ def _run(git: Git, push: Push, given: Arguments, output: Output) -> str:
     if is_push and not output.dry_run:
         check_work_tree(git, push, lines, at_end=True)
         _check_used_known(unknown_files(git, git.project).intersection(looked.used))
-    return looked.last_line()
+    if isinstance(looked.end, ToolError):
+        raise looked.end
+    return looked.end
 
 
 def _new_lines(git: Git, push: Push, output: Output) -> Mapping[Path, Lines]:
@@ -271,7 +272,7 @@ def _new_lines(git: Git, push: Push, output: Output) -> Mapping[Path, Lines]:
 
 def _with_settings(
     lines: Mapping[Path, Lines], project: Path, output: Output
-) -> _Changed:
+) -> Changed:
     """Find the settings of the sources, and clang-tidy, which says what they mean.
 
     Raises:
@@ -286,9 +287,12 @@ def _with_settings(
     sources = {
         file: group.settings for group in selection.groups for file in group.files
     }
-    others = {path for left_out in selection.left_out for path in left_out.paths}
-    # What is no source is a header, or a module: any source can be the one for it.
-    has_header = not lines.keys() <= sources.keys() | others
+    modules = [path for path in lines if path.suffix in MODULES]
+    others = [path for path in lines if path.suffix not in MODULES]
+    if not others:
+        raise _NothingError(f" in {named(modules)}: {IS_MODULE}")
+    # Any source can be the one through which a header is looked at.
+    has_header = any(path.suffix in HEADERS for path in others)
     asked = {
         settings
         for source, settings in sources.items()
@@ -296,14 +300,15 @@ def _with_settings(
     }
     who = "source of the project" if has_header else "changed source"
     nothing = _NothingError(
-        f" in {named(lines)}: no {who} has a .clang-tidy in its folder or above it that "
+        f" in {named(others)}: no {who} has a .clang-tidy in its folder or above it that "
         "switches a check on; the line Checks: 'bugprone-*' does that"
+        + (f"; {IS_MODULE}: {named(modules)}" if modules else "")
     )
     if not asked:
         raise nothing
     program = find_programs((CLANG_TIDY,), project, output)[CLANG_TIDY]
     settings = SettingsFiles(ClangTidy(program, project, output), output)
-    changed = _Changed(lines, settings, sources)
+    changed = Changed(lines, settings, sources)
     if output.dry_run and not program.path.exists():
         output.unknown(
             f"whether {CLANG_TIDY} accepts the settings, because it is not installed yet"
@@ -317,10 +322,34 @@ def _with_settings(
 
 
 def _look(
-    changed: _Changed, push: Push, project: Path, given: Arguments, output: Output
+    changed: Changed, push: Push, project: Path, given: Arguments, output: Output
 ) -> _Looked:
-    """Configure the project, make what the sources need, and look at the lines."""
-    raise NotImplementedError("task 2.5: join HookBuild, look_at_changes() and about()")
+    """Configure the project, make what the sources need, and look at the lines.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        ToolError: The build cannot be planned, or a dry run finds out that a real run
+            would fail.
+    """
+    build = HookBuild(project, given, output)
+    if not build.plan():
+        files = counted(len(changed.lines), "file")
+        end = f"a real run would look at the changed lines of {files}; {whose(push)}"
+        return _Looked((), f"{end}; this dry run has changed nothing")
+    jobs = how_many_at_once(given.jobs, os.environ.get(JOBS, ""), processors())
+
+    def step(made: Made) -> tuple[Result, Made]:
+        output.detail(f"{CLANG_TIDY} reads the sources as {made.described} does")
+        return look_at_changes(changed, made, jobs, given, output), made
+
+    used: Collection[Path] = ()
+    try:
+        result, made = build.run(step)
+        used = result.used
+        return _Looked(used, about(result, push, made, given))
+    except ToolError as error:
+        # The caller compares the work tree first: a change in it can be the reason.
+        return _Looked(used, error)
 
 
 def _check_used_known(paths: Iterable[Path]) -> None:

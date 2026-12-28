@@ -4,6 +4,7 @@ A stand-in takes the place of the build and of the look at the sources: it notes
 that count, and ends the run as a test wants it.
 """
 
+import os
 import re
 import shutil
 import signal
@@ -20,6 +21,8 @@ from pre_commit.clientlib import (  # type: ignore[import-untyped]
 
 from devflow4qt import hooking
 from devflow4qt.changed_lines import ALL, Lines
+from devflow4qt.folder import LOCAL_TO_GIT
+from devflow4qt.hook_look import Changed
 from devflow4qt.output import Output, Stopped, ToolError
 from devflow4qt.pushed import Push
 from devflow4qt.sources import Git
@@ -29,7 +32,9 @@ from tests.samples_format import HEAD, NO_PROJECT, Tool, write
 from tests.samples_push import (
     FEAT,
     HISTORIES,
+    HOOK,
     MAIN,
+    ONLY_FEAT,
     ORIGIN,
     A,
     B,
@@ -37,12 +42,12 @@ from tests.samples_push import (
     clone,
     complaint,
     repository,
+    said,
     text,
     told,
 )
 from tests.support import Result, end, not_as_root, notices, snapshot, write_project
 
-HOOK: Final = ("hook", "pre-push")
 LISTS: Final = "CMakeLists.txt"
 NO_CHECKS: Final = "Checks: '-*'\n"
 PROJECT: Final = {LISTS: HEAD, TIDY_SETTINGS: CHECKS, A: text(30), B: text(10)}
@@ -52,7 +57,6 @@ NO_CHECK: Final = (
     "has a .clang-tidy in its folder or above it that switches a check on; the line "
     "Checks: 'bugprone-*' does that"
 )
-ONLY_FEAT: Final = "; prek and pre-commit have named only feat"
 START: Final = ", and the hook looks at the files on the disk; "
 AT_END: Final = ", so the result is not for the pushed commit; "
 STASH: Final = (
@@ -84,7 +88,7 @@ class StandIn:
 
     def look(
         self,
-        changed: hooking._Changed,
+        changed: Changed,
         push: Push,
         project: Path,
         given: Arguments,
@@ -100,12 +104,7 @@ class StandIn:
             path for path, settings in changed.settings.items() if settings.has_checks
         }
         self.act()
-        return hooking._Looked(self.used, self._last_line)
-
-    def _last_line(self) -> str:
-        if self.error:
-            raise self.error
-        return LOOKED
+        return hooking._Looked(self.used, self.error or LOOKED)
 
 
 def numbers(lines: Lines) -> set[int] | str:
@@ -165,10 +164,6 @@ def push_of(
     commit = repo.git("rev-parse", branch)
     variables = told(commit, f"refs/heads/{branch}", remote=remote)
     return tool(*HOOK, *options, cwd=repo.folder, env={**variables, **env})
-
-
-def said(status: int, last: str) -> tuple[int, str]:
-    return status, f"devflow4qt: {last}"
 
 
 def nothing(why: str) -> tuple[int, str]:
@@ -331,7 +326,8 @@ def test_a_commit_that_a_remote_has(tool: Tool, feat: Repository) -> None:
     assert end(tool(*HOOK, cwd=feat.folder, env=env)) == said(
         0,
         f"nothing was looked at: {commit[:10]} has no new or changed line of C or C++; "
-        f"prek and pre-commit have named only {commit[:10]}",
+        f"this is only about the commit {commit[:10]}, because prek and pre-commit name "
+        "one commit of a push",
     )
 
 
@@ -405,6 +401,31 @@ def test_a_project_of_headers(tool: Tool, tmp_path: Path) -> None:
         f": no file in {repo.folder} counts: it has no C or C++ source, or git ignores "
         "it; see .gitignore"
     )
+
+
+NO_MODULES: Final = "modules of C++ are not supported"
+
+
+def test_modules_of_cpp(
+    tool: Tool, repo: Repository, bare: dict[str, str], stand_in: StandIn
+) -> None:
+    """Alone they need no build, and beside others they have their own reason."""
+    repo.git("switch", "--quiet", "--create", FEAT)
+    repo.commit({"src/a.cppm": "1\n", "src/b.ixx": "1\n"})
+    assert end(push_of(tool, repo, env=bare)) == nothing(
+        f" in src/a.cppm and src/b.ixx: {NO_MODULES}"
+    )
+    assert not Path(bare["XDG_DATA_HOME"]).exists()
+    write(repo.folder, {f"lib/{TIDY_SETTINGS}": NO_CHECKS, "lib/c.cpp": "1\n"})
+    repo.commit()
+    assert end(push_of(tool, repo)) == nothing(
+        f" in lib/c.cpp: no changed source {NO_CHECK}; {NO_MODULES}: src/a.cppm and "
+        "src/b.ixx"
+    )
+    assert stand_in.lines is None
+    repo.commit({B: text(11)})
+    assert end(push_of(tool, repo)) == said(0, LOOKED)
+    assert stand_in.lines is not None
 
 
 # --- The work tree of the pushed commit
@@ -539,6 +560,43 @@ def test_a_change_during_the_look(
     assert end(push_of(tool, feat)) == said(
         1, f"{B} is not as in the pushed commit{AT_END}{STASH}"
     )
+
+
+def test_a_change_that_keeps_the_hook_from_looking(
+    tool: Tool, feat: Repository, stand_in: StandIn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user goes on writing, and the hook meets half of a line."""
+    stand_in.act = lambda: feat.change(A, 5, to="half of")
+    stand_in.error = ToolError("the compiler cannot read a source")
+    assert end(push_of(tool, feat)) == said(
+        1, f"{A} is not as in the pushed commit{AT_END}{STASH}"
+    )
+    assert end(tool(*HOOK, cwd=feat.folder)) == said(1, str(stand_in.error))
+
+
+def test_a_warning_of_git_comes_once(
+    tool: Tool, feat: Repository, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Git is asked about ten times in a run."""
+    script = tmp_path / "git"
+    git = shutil.which("git")
+    script.write_text(f'#!/bin/sh\necho "warning: old" >&2\nexec "{git}" "$@"\n')
+    script.chmod(0o755)
+    path = f"{tmp_path}{os.pathsep}{os.environ['PATH']}"
+    result = push_of(tool, feat, env={"PATH": path})
+    assert end(result) == said(0, LOOKED)
+    assert notices(result.err) == ["git says: warning: old"]
+
+
+def test_no_variable_of_git_reaches_a_program_of_the_run(
+    tool: Tool, feat: Repository, stand_in: StandIn
+) -> None:
+    """Git sets some of them for its hooks, and a build can start git too."""
+    seen = []
+    stand_in.act = lambda: seen.append(LOCAL_TO_GIT & os.environ.keys())
+    result = push_of(tool, feat, env=dict.fromkeys(LOCAL_TO_GIT, "value"))
+    assert (end(result), notices(result.err)) == (said(0, LOOKED), [])
+    assert seen == [set()]
 
 
 def test_a_used_file_that_git_does_not_know(

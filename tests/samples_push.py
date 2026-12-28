@@ -16,6 +16,11 @@ FEAT: Final = "feat"
 ORIGIN: Final = "origin"
 A: Final = "src/a.cpp"  # it has 30 lines
 B: Final = "src/b.cpp"  # it has 10 lines
+HOOK: Final = ("hook", "pre-push")
+# The end of a last line that is about a push of `FEAT`.
+ONLY_FEAT: Final = (
+    "; this is only about feat, because prek and pre-commit name one branch of a push"
+)
 
 
 def text(count: int, changed: Mapping[int, str] = {}) -> str:
@@ -153,6 +158,11 @@ def told(
         "PRE_COMMIT_REMOTE_BRANCH": branch if remote_branch is None else remote_branch,
     }
     return {name: value for name, value in variables.items() if value}
+
+
+def said(status: int, last: str) -> tuple[int, str]:
+    """Return the end of a run as `end()` returns it."""
+    return status, f"devflow4qt: {last}"
 
 
 def forget_runner(patch: pytest.MonkeyPatch) -> None:

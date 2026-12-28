@@ -4,10 +4,10 @@ import argparse
 import os
 from collections.abc import Callable, Collection, Iterable, Sequence
 from contextlib import AbstractContextManager, ExitStack
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from pathlib import Path
 from time import monotonic
-from typing import Final, cast, override
+from typing import Final, cast
 
 from devflow4qt import check_builds, check_folders
 from devflow4qt.analyzing import ClangTidyPart
@@ -34,6 +34,7 @@ from devflow4qt.names import counted, some
 from devflow4qt.output import (
     COMMAND,
     LostOutputError,
+    Once,
     Output,
     Status,
     Stopped,
@@ -171,7 +172,7 @@ def check(arguments: argparse.Namespace, project: Path, output: Output) -> str:
             step has failed or could not run.
     """
     given = Arguments.of(arguments)
-    output = _Once(verbose=output.verbose, dry_run=output.dry_run)
+    output = Once(verbose=output.verbose, dry_run=output.dry_run)
     named = _named_steps(given.names)
     steps = _steps_of_run(named)
     with ExitStack() as ending:
@@ -196,38 +197,6 @@ def check(arguments: argparse.Namespace, project: Path, output: Output) -> str:
     what_changed = _tell_changed(before, project, output)
     run.tell_all()
     return finish(run.outcomes, given, named=named, changed=what_changed)
-
-
-@dataclass(frozen=True)
-class _Once(Output):
-    """The output of a run, which tells nothing twice.
-
-    Several steps ask the same program, such as git, and get the same answer.
-    """
-
-    _told: set[str] = field(default_factory=set, init=False)
-
-    @override
-    def failure(self, line: str, text: str) -> None:
-        """Show a question to a program that has failed, unless its message is known.
-
-        The command line of the first question shows the same message. Without a message
-        the line is all that there is to tell.
-        """
-        if self._is_new(text or line):
-            super().failure(line, text)
-
-    @override
-    def notice(self, text: str) -> None:
-        """Tell something that the user should know, unless it was told before."""
-        if self._is_new(text):
-            super().notice(text)
-
-    def _is_new(self, text: str) -> bool:
-        if text in self._told:
-            return False
-        self._told.add(text)
-        return True
 
 
 def _named_steps(names: Iterable[str]) -> set[Step]:

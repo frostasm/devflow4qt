@@ -25,6 +25,8 @@ from devflow4qt.output import Output, ToolError, listed
 from devflow4qt.programs import CLANG_TIDY, find_programs
 from devflow4qt.sources import (
     ABOVE,
+    IS_MODULE,
+    MODULES,
     Group,
     Kind,
     LeftOut,
@@ -32,16 +34,14 @@ from devflow4qt.sources import (
 )
 
 _SETTINGS: Final = ".clang-tidy"
-_JOBS: Final = "CMAKE_BUILD_PARALLEL_LEVEL"
+JOBS: Final = "CMAKE_BUILD_PARALLEL_LEVEL"
 # A longer number of jobs is a mistake, and `int()` refuses very long ones.
 _NUMBER: Final = re.compile("[0-9]{1,9}")
-_MODULES: Final = (".ixx", ".cppm")
 _MOST_CHECKS: Final = 5  # in the line of the step
 
 # Why a source is left out. Each stands behind one name or behind several.
 _NO_CHECKS: Final = "below a .clang-tidy that switches off every check"
 _NOT_BUILT: Final = "not compiled by the step build"
-_IS_MODULE: Final = "modules of C++ are not supported"
 
 
 class ClangTidyPart:
@@ -153,8 +153,8 @@ class ClangTidyPart:
         entries = self._compiled(build.folder)
         # Only now, because the build can have made some of them.
         files = files_that_count(self._project, self._output)
-        modules = (path for path in files if path.suffix in _MODULES)
-        self._leave_out(filter(self._settings.let_count, modules), _IS_MODULE)
+        modules = (path for path in files if path.suffix in MODULES)
+        self._leave_out(filter(self._settings.let_count, modules), IS_MODULE)
         self._tell_left_out()
         if not entries:
             raise LeftOutError(
@@ -164,7 +164,7 @@ class ClangTidyPart:
         write_commands(self._settings.tidy, entries, folder, self._output)
         files |= self._sources.keys()  # what is looked at counts, wherever it is
         look = Look(self._settings, self._sources, files, build, self._output)
-        variable = os.environ.get(_JOBS, "")
+        variable = os.environ.get(JOBS, "")
         jobs = how_many_at_once(self._jobs, variable, processors())
         look.at(entries, jobs, held.lock)
         look.tell_commands()
