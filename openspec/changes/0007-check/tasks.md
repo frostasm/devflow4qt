@@ -16,8 +16,8 @@ In every task the tests come first and fail before their code is there. Each sce
 
 - [x] 2.1 `check_folders.py`: the lock of `build/check`, whose folder it is, what may not be in it, emptying
 - [ ] 2.2 Planted faults in 2.1 and in 1.3, in a container
-- [ ] 2.3 `testing.py`, `testing_result.py`, `ctest.py`: the chosen tests apart from the arguments, the result as data, the commands of the tests
-- [ ] 2.4 `cmake.py`, `sanitizers.py`: the compilers, targets without the sanitizer for addresses and without `-Werror`, programs of targets
+- [x] 2.3 `testing.py`, `testing_result.py`, `ctest.py`: the chosen tests apart from the arguments, the result as data, the commands of the tests
+- [x] 2.4 `cmake.py`, `sanitizers.py`: the compilers, targets without the sanitizer for addresses and without `-Werror`, programs of targets
 - [x] 2.5 `compile_commands.py`: the entries that count, unity builds, the copy for clang-tidy
 - [x] 2.6 `clang_tidy.py`: its settings, the options that it refuses, the parts of its output
 - [x] 2.7 `check_files.py`: the files of the project before and after a run

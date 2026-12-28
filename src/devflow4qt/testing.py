@@ -5,6 +5,7 @@ import os
 import re
 import shlex
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Final, override
@@ -14,7 +15,6 @@ from devflow4qt.build import Ready, Steps, make
 from devflow4qt.build_choice import Build
 from devflow4qt.cmake import is_not_found, read_cache
 from devflow4qt.defines import name_and_value
-from devflow4qt.foretell import UNKNOWN_FOLDER
 from devflow4qt.names import MOST_LISTED, similar, some
 from devflow4qt.output import (
     COMMAND,
@@ -30,7 +30,13 @@ from devflow4qt.process import Command, Value, run
 from devflow4qt.programs import Program
 from devflow4qt.progress import Progress
 from devflow4qt.suggest import Arguments, offered, suggest
-from devflow4qt.testing_result import last_line, read_results
+from devflow4qt.testing_result import (
+    TestRun,
+    complete_names,
+    last_line,
+    read_results,
+    result_of,
+)
 from devflow4qt.testing_variables import (
     HALT,
     UBSAN_OPTIONS,
@@ -153,30 +159,50 @@ def test(arguments: argparse.Namespace, project: Path, output: Output) -> str:
         ToolError: As for `build()`, or a test is not there or has failed.
     """
     given = Arguments.of(arguments)
-    choice = [
-        word
-        for option, words in (("-R", given.names), ("-L", given.labels))
-        if words
-        for word in (option, ctest.expression(words))
-    ]
-    return make(arguments, project, output, _Steps(given, choice, output))
+    steps = TestSteps(given, output, names=given.names, labels=given.labels)
+    return make(arguments, project, output, steps)
 
 
-class _Steps(Steps):
-    """What `test` adds to a build: the question which tests there are, and their run."""
+class NoTestError(ToolError):
+    """A build folder has no test at all."""
+
+
+class TestSteps(Steps):
+    """The tests of a build: the question which there are, and their run.
+
+    `test` adds them to its build, and `check` to its builds with tests.
+    """
 
     task: str = ", build it and run its tests"
 
-    def __init__(self, given: Arguments, choice: Sequence[str], output: Output) -> None:
-        """Take what the run has been given.
+    def __init__(
+        self,
+        given: Arguments,
+        output: Output,
+        *,
+        names: Sequence[str] = (),
+        labels: Sequence[str] = (),
+    ) -> None:
+        """Take what the run has been given, and which tests it chooses.
 
         Args:
-            given: The arguments of the run.
-            choice: The options of CTest for the chosen tests.
+            given: The arguments of the run, which a command of a message repeats.
             output: Where the commands and notices go.
+            names: The names of the chosen tests; without one, every name fits.
+            labels: Their labels; without one, every test fits.
+
+        Raises:
+            ToolError: The names or labels are too many for CTest.
         """
         self._given = given
-        self._choice = choice
+        self._names = names
+        self._labels = labels
+        self._choice = [
+            word
+            for option, words in (("-R", names), ("-L", labels))
+            if words
+            for word in (option, ctest.expression(words))
+        ]
         self._output = output
         # The tests that were there before the build, and the files that say so.
         self._asked: tuple[ctest.TestFiles, list[ctest.Test]] | None = None
@@ -212,26 +238,70 @@ class _Steps(Steps):
 
     @override
     def after_building(self, ready: Ready) -> str:
-        running = self._command(ready)
-        is_checked = self._looks_for_undefined(ready)
         if self._output.dry_run:
+            is_checked = self._looks_for_undefined(ready)
             self._tell_unknown(ready.build_type, is_checked=is_checked)
-            run(running, self._output)
+            run(self._command(ready), self._output)
             return ready.last
-        tests = self._tests_after_building(ready)
-        chosen = ctest.chosen(tests, self._given.names, self._given.labels)
-        fixtures = [test for test in tests if test.is_fixture]
-        status = _run_ctest(running, ready, [*chosen, *fixtures], self._output)
-        entries = read_results(ready, status, ready.chosen.folder / _REPORT)
-        if is_checked:
-            options = running.environment(os.environ)[UBSAN_OPTIONS]
-            tell_who_goes_on(tests, entries, options, self._output)
-        return last_line(ready, status, entries, tests, chosen)
+        tests = self.tests_after_building(ready)
+        return last_line(ready, self.run_tests(ready, tests), tests)
 
     @override
     def foretell(self, building: Command, build_type: str | None) -> Sequence[Command]:
         self._tell_unknown(build_type, is_checked=None)
-        return (self._command_in(UNKNOWN_FOLDER, building, build_type),)
+        # A placeholder, unless the command makes this build for itself.
+        folder = building.args[building.args.index("--build") + 1]
+        return (self._command_in(folder, building, build_type, self._choice),)
+
+    def tests_after_building(
+        self, ready: Ready, *, anew: bool = False
+    ) -> list[ctest.Test]:
+        """Return all tests of a folder that is built.
+
+        CTest is not asked again when it was asked before the build, and the test files
+        have stayed the same: a build step can also have configured the project again,
+        with other folders.
+
+        Args:
+            ready: The build folder.
+            anew: Whether to ask in any case, as for the commands of the tests, which
+                CTest does not name as long as their programs are not built.
+
+        Raises:
+            Stopped: A signal has asked the tool to stop.
+            NoTestError: There is no test.
+            ToolError: CTest has failed, or a chosen test is not there.
+        """
+        files = self._current_files(ready, Status.FAILED)
+        if not anew and self._asked and self._asked[0] == files:
+            return self._asked[1]
+        return self._ask(ready, Status.FAILED)
+
+    def run_tests(self, ready: Ready, tests: Sequence[ctest.Test]) -> TestRun:
+        """Run the chosen tests of a folder that is built.
+
+        Args:
+            ready: The build folder.
+            tests: All its tests, as `tests_after_building()` returns them.
+
+        Returns:
+            How they have ended, also when some have failed.
+
+        Raises:
+            Stopped: A signal has asked the tool to stop.
+            ToolError: CTest itself has failed, or its report cannot be had.
+        """
+        running = self._command(ready)
+        chosen = ctest.chosen(tests, self._names, self._labels)
+        fixtures = [test for test in tests if test.is_fixture]
+        status = _run_ctest(running, ready, [*chosen, *fixtures], self._output)
+        entries = read_results(ready, status, ready.chosen.folder / _REPORT)
+        if self._looks_for_undefined(ready):
+            options = running.environment(os.environ)[UBSAN_OPTIONS]
+            tell_who_goes_on(tests, entries, options, self._output)
+        result = result_of(ready, status, entries, chosen, testing=running)
+        names = complete_names(result.failed, tests)
+        return result._replace(again=self._again(ready, names))
 
     def _tell_unknown(self, build_type: str | None, *, is_checked: bool | None) -> None:
         """Say in a dry run what is open about the tests and the command of CTest.
@@ -241,7 +311,7 @@ class _Steps(Steps):
             is_checked: Whether a target has the sanitizer for undefined behavior; None
                 when that is not known.
         """
-        given = {"names": self._given.names, "labels": self._given.labels}
+        given = {"names": self._names, "labels": self._labels}
         kinds = [kind for kind, words in given.items() if words]
         tests = f"tests with the given {listed(kinds)}" if kinds else "any tests"
         self._output.unknown(
@@ -258,24 +328,35 @@ class _Steps(Steps):
     def _looks_for_undefined(self, ready: Ready) -> bool | None:
         return looks_for_undefined(ready, dry_run=self._output.dry_run)
 
-    def _command(self, ready: Ready) -> Command:
-        """Return the command that runs the chosen tests of a build folder."""
+    def _command(self, ready: Ready, choice: Sequence[str] | None = None) -> Command:
+        """Return the command that runs tests of a build folder.
+
+        Args:
+            ready: The build folder.
+            choice: The options of CTest that choose them; None for the chosen tests.
+        """
         building, place = ready.building, str(ready.chosen.place)
-        command = self._command_in(place, building, ready.build_type)
+        choice = self._choice if choice is None else choice
+        command = self._command_in(place, building, ready.build_type, choice)
         if not self._looks_for_undefined(ready):
             return command
         changes = {**building.changes, **sanitizer_options(building)}
         return replace(command, changes=changes)
 
     def _command_in(
-        self, folder: str, building: Command, build_type: str | None
+        self,
+        folder: str,
+        building: Command,
+        build_type: str | None,
+        choice: Sequence[str],
     ) -> Command:
-        """Return the command that runs the chosen tests, with the variables of the build.
+        """Return the command that runs tests, with the variables of the build.
 
         Args:
             folder: The build folder as CTest gets it.
             building: The command that builds; CTest stands beside its CMake.
             build_type: The build type; CTest gets none when it is empty or not known.
+            choice: The options of CTest that choose the tests.
         """
         given = self._given
         options = ["--test-dir", folder]
@@ -286,7 +367,19 @@ class _Steps(Steps):
         if given.jobs is not None:
             options += ["-j", str(given.jobs)]
         program = Path(building.args[0]).with_name("ctest")
-        return replace(building, args=(str(program), *options, *self._choice))
+        return replace(building, args=(str(program), *options, *choice))
+
+    def _again(self, ready: Ready, names: Sequence[str]) -> Command | None:
+        """Return the command of CTest that runs these tests alone.
+
+        Returns:
+            None without a name, and when the names are too many for CTest.
+        """
+        if names:
+            with suppress(ToolError):
+                choice = ["-R", ctest.expression(names), "--no-tests=error"]
+                return self._command(ready, choice)
+        return None
 
     def _current_files(self, ready: Ready, status: Status) -> ctest.TestFiles:
         """Return the test files of the folder, and refuse those of an earlier run.
@@ -304,16 +397,6 @@ class _Steps(Steps):
             raise _old_tests(sorted(old), status)
         return files
 
-    def _tests_after_building(self, ready: Ready) -> list[ctest.Test]:
-        """Return all tests; CTest is asked again only when a build step can matter.
-
-        Such a step can also have configured the project again, with other folders.
-        """
-        files = self._current_files(ready, Status.FAILED)
-        if self._asked and self._asked[0] == files:
-            return self._asked[1]
-        return self._ask(ready, Status.FAILED)
-
     def _ask(self, ready: Ready, status: Status) -> list[ctest.Test]:
         """Ask CTest for all tests, and refuse names and labels that do not fit.
 
@@ -326,7 +409,8 @@ class _Steps(Steps):
         tests = ctest.list_tests(asking, folder, self._output, ready.lock)
         if not tests:
             raise _no_test(ready, status)
-        if problem := _what_does_not_fit(tests, self._given, ready.build_type):
+        problem = _what_does_not_fit(tests, self._names, self._labels, ready.build_type)
+        if problem:
             raise ToolError(problem, status)
         return tests
 
@@ -376,7 +460,7 @@ def _shown_names(names: Sequence[str]) -> str:
     return f"{said} and {more} more" if more > 0 else said
 
 
-def _no_test(ready: Ready, status: Status) -> ToolError:
+def _no_test(ready: Ready, status: Status) -> NoTestError:
     """Return the end of a run in a project without tests."""
     chosen, given = ready.chosen, ready.given
     of_type = f" {_for_the(ready.build_type)}" if ready.build_type else ""
@@ -397,7 +481,7 @@ def _no_test(ready: Ready, status: Status) -> ToolError:
             f"; if it uses {_BUILD_TESTING}, which is off there, switch it on"
             f"{offered(suggest(again))}"
         )
-    return ToolError(text, status)
+    return NoTestError(text, status)
 
 
 def _for_the(build_type: str) -> str:
@@ -444,26 +528,30 @@ def _typed(path: Path) -> Path:
 
 
 def _what_does_not_fit(
-    tests: Sequence[ctest.Test], given: Arguments, build_type: str | None
+    tests: Sequence[ctest.Test],
+    names: Sequence[str],
+    labels: Sequence[str],
+    build_type: str | None,
 ) -> str:
     """Say which names and labels no test has, or that they do not fit together.
 
     Args:
         tests: All tests.
-        given: The arguments of the run.
+        names: The chosen names.
+        labels: The chosen labels.
         build_type: The build type for which CTest has listed them.
 
     Returns:
         The text; empty when there is a chosen test.
     """
-    names, labels = ctest.missing(tests, given.names, given.labels)
+    unknown_names, unknown_labels = ctest.missing(tests, names, labels)
     problems = []
-    if names:
-        problems.append(_unknown_names(names, tests))
-    if labels:
-        problems.append(_unknown_labels(labels, tests))
-    if not problems and not ctest.chosen(tests, given.names, given.labels):
-        problems.append(_names_without_labels(given))
+    if unknown_names:
+        problems.append(_unknown_names(unknown_names, tests))
+    if unknown_labels:
+        problems.append(_unknown_labels(unknown_labels, tests))
+    if not problems and not ctest.chosen(tests, names, labels):
+        problems.append(_names_without_labels(names, labels))
     text = "; ".join(problems)
     return f"{_for_the(build_type)}, {text}" if text and build_type else text
 
@@ -493,10 +581,8 @@ def _unknown_labels(labels: Sequence[str], tests: Sequence[ctest.Test]) -> str:
     return f"no test has the {title}; the project has {some(known)}"
 
 
-def _names_without_labels(given: Arguments) -> str:
-    names, labels = (
-        list(dict.fromkeys(words)) for words in (given.names, given.labels)
-    )
+def _names_without_labels(names: Sequence[str], labels: Sequence[str]) -> str:
+    names, labels = (list(dict.fromkeys(words)) for words in (names, labels))
     do = "does" if len(names) == 1 else "do"
     the_label = "the label" if len(labels) == 1 else "one of the labels"
     return (

@@ -3,6 +3,7 @@
 # The module is imported as a whole: pytest would take its `Test` and `test_files`
 # for tests.
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -13,6 +14,7 @@ from typing import Final
 import pytest
 
 from devflow4qt import ctest
+from devflow4qt.cmake import Executable
 from devflow4qt.output import Output, Status, ToolError
 from devflow4qt.process import Command, Value
 from devflow4qt.programs import Program
@@ -794,10 +796,87 @@ def test_what_ctest_says_about_each_test(
                 "LABELS": ["net", "quick"],
                 **folder,
             },
+            (str(shutil.which("true")),),
         ),
+        # CTest names no command while its program is not there.
         ctest.Test(2, "two\tparts", (), folder),
     ]
     assert capfd.readouterr() == ("", "")
+
+
+def test_which_tests_are_switched_off(
+    programs: dict[str, Program], tmp_path: Path
+) -> None:
+    build = written(
+        tmp_path,
+        'add_test("off" "true")\n'
+        'set_tests_properties("off" PROPERTIES  DISABLED "TRUE")\n'
+        'add_test("on" "true")\n'
+        'set_tests_properties("on" PROPERTIES  DISABLED "FALSE")\n'
+        'add_test("plain" "true")\n',
+    )
+    tests = ctest.list_tests(asking(programs, build), build, Output(), None)
+    assert [(test.name, test.is_disabled) for test in tests] == [
+        ("off", True),
+        ("on", False),
+        ("plain", False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("command", "working", "found"),
+    [
+        pytest.param(("@b/app", "-x"), "@b", "app", id="the program"),
+        pytest.param(
+            ("/usr/bin/cmake", "-E", "env", "A=1", "@b/app"),
+            "@b",
+            "app",
+            id="behind another program",
+        ),
+        pytest.param(("@b/app", "@b/helper"), "@b", "app", id="the first one"),
+        pytest.param(("@b/helper",), "@b", "helper", id="another one"),
+        pytest.param(("sh", "./app"), "@b", "app", id="from the working folder"),
+        pytest.param(("sh", "./app"), "/", None, id="from another folder"),
+        pytest.param(("sh", "./app"), None, None, id="no working folder"),
+        pytest.param(("@b/app",), None, "app", id="absolute without it"),
+        pytest.param(("@link/app",), "/", "app", id="through a link"),
+        pytest.param(("sh", "-c", "@b/app --all"), "/", None, id="in a text"),
+        pytest.param(("sh", "-c", "true"), "@b", None, id="none"),
+        pytest.param(("x" * 100_000,), "@b", None, id="too long for a path"),
+        pytest.param((), "@b", None, id="no command"),
+    ],
+)
+def test_the_program_of_a_test(
+    command: tuple[str, ...], working: str | None, found: str | None, tmp_path: Path
+) -> None:
+    """`@b` stands for the build folder, `@link` for a link to it."""
+    build, link = tmp_path / "build", tmp_path / "link"
+    build.mkdir()
+    link.symlink_to(build)
+    for name in ("app", "helper"):
+        (build / name).touch()
+
+    def placed(word: str) -> str:
+        return word.replace("@link", str(link)).replace("@b", str(build))
+
+    properties = {} if working is None else {"WORKING_DIRECTORY": placed(working)}
+    test = ctest.Test(1, "t", (), properties, tuple(map(placed, command)))
+    targets = [
+        Executable(name, build / name, is_installed=False) for name in ("helper", "app")
+    ]
+    program = ctest.program_of(test, targets)
+    assert (program and program.name) == found
+
+
+def test_a_target_whose_path_has_a_link(tmp_path: Path) -> None:
+    """CMake can name a build folder by another path than a test does."""
+    build, link = tmp_path / "build", tmp_path / "link"
+    build.mkdir()
+    link.symlink_to(build)
+    (build / "app").touch()
+    target = Executable("app", link / "app", is_installed=False)
+    test = ctest.Test(1, "t", (), {}, (str(build / "app"),))
+    assert ctest.program_of(test, [target]) == target
 
 
 @pytest.mark.parametrize(

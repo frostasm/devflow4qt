@@ -3,11 +3,11 @@
 import itertools
 import os
 import shutil
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Final
 
 from devflow4qt.build_choice import Build
-from devflow4qt.cmake import Model
+from devflow4qt.cmake import C_LANGUAGES, Model
 from devflow4qt.defines import name_and_value
 from devflow4qt.output import Output, shown
 from devflow4qt.presets import Preset
@@ -15,7 +15,11 @@ from devflow4qt.process import Value, Variable
 
 # What a new cache of `asan` gets, and what each of its targets is searched for.
 _SANITIZE: Final = "-fsanitize"
-_SANITIZERS: Final = ("address", "undefined")
+_ADDRESS: Final = "address"
+_SANITIZERS: Final = (_ADDRESS, "undefined")
+# By which warnings are errors, and by which they are not after all.
+_WERROR: Final = "-Werror"
+_NO_WERROR: Final = "-Wno-error"
 _ASSERTIONS_MACRO: Final = "_GLIBCXX_ASSERTIONS"  # of the standard library of C++
 _ASSERTIONS: Final = f"-D{_ASSERTIONS_MACRO}"
 # The sanitizers that do not take the options of `UBSAN_OPTIONS`, and how the names of
@@ -23,7 +27,7 @@ _ASSERTIONS: Final = f"-D{_ASSERTIONS_MACRO}"
 # check of it.
 _NOT_UNDEFINED: Final = frozenset(
     {
-        *("address", "hwaddress", "kernel-address", "kernel-hwaddress"),
+        *(_ADDRESS, "hwaddress", "kernel-address", "kernel-hwaddress"),
         *("pointer-compare", "pointer-subtract", "leak", "thread", "memory"),
         *("kernel-memory", "dataflow", "fuzzer", "fuzzer-no-link", "safe-stack"),
         *("shadow-call-stack", "scudo", "realtime", "type", "numerical", "kcfi"),
@@ -31,7 +35,6 @@ _NOT_UNDEFINED: Final = frozenset(
 )
 _NOT_UNDEFINED_FAMILIES: Final = ("cfi", "memtag")
 _CXX_LANGUAGE: Final = "CXX"
-_CHECKED_LANGUAGES: Final = ("C", _CXX_LANGUAGE)  # as CMake names them
 # The compilers that the tool prefers, by the variables with which a caller names others.
 _GCC: Final = {"CC": "gcc", "CXX": "g++"}
 # The variables of CMake that name a compiler, or can do so.
@@ -118,6 +121,69 @@ def checks_undefined(model: Model) -> bool:
     )
 
 
+def targets_with_address_sanitizer(model: Model) -> tuple[str, ...]:
+    """Return the targets of which a part has the sanitizer for addresses.
+
+    Args:
+        model: What CMake has generated.
+
+    Returns:
+        Their names, in the order of the model; only parts in C and C++ count.
+    """
+    return _targets_with_a_part(model, _has_address_sanitizer)
+
+
+def targets_without_address_sanitizer(model: Model) -> tuple[str, ...]:
+    """Return the targets of which a part is without the sanitizer for addresses.
+
+    Args:
+        model: What CMake has generated.
+
+    Returns:
+        Their names, in the order of the model; only parts in C and C++ count.
+    """
+    return _targets_with_a_part(model, lambda words: not _has_address_sanitizer(words))
+
+
+def targets_without_werror(model: Model) -> tuple[str, ...]:
+    """Return the targets of which a part is compiled with warnings that are no errors.
+
+    Args:
+        model: What CMake has generated.
+
+    Returns:
+        Their names, in the order of the model; only parts in C and C++ count. A part
+        has `-Werror` when no later `-Wno-error` ends it; an option about one warning,
+        as `-Wno-error=NAME`, changes nothing here.
+    """
+    return _targets_with_a_part(model, lambda words: not _has_werror(words))
+
+
+def _targets_with_a_part(
+    model: Model, is_wanted: Callable[[Sequence[str]], bool]
+) -> tuple[str, ...]:
+    """Return the targets with a part in C or C++ whose flags are wanted."""
+    return tuple(
+        dict.fromkeys(
+            target
+            for (target, language), texts in model.flags.items()
+            if language in C_LANGUAGES
+            for text in texts
+            if is_wanted(text.split())
+        )
+    )
+
+
+def _has_address_sanitizer(words: Sequence[str]) -> bool:
+    return _ADDRESS in _sanitizers(words)
+
+
+def _has_werror(words: Sequence[str]) -> bool:
+    """Whether warnings are errors after all these compiler flags."""
+    last = [word for word in words if word in (_WERROR, _NO_WERROR)][-1:]
+    return last == [_WERROR]
+
+
 def _sanitizers(words: Sequence[str]) -> set[str]:
     """Return the sanitizers that are on after all these compiler flags."""
     sanitizers: set[str] = set()
@@ -135,7 +201,7 @@ def _first_without_checks(model: Model) -> tuple[str, str] | None:
     """Return a target that lacks checks of `asan`, and the options that it lacks."""
     lacking: dict[str, set[str]] = {}
     for (target, language), texts in model.flags.items():
-        if language in _CHECKED_LANGUAGES:
+        if language in C_LANGUAGES:
             for text in texts:
                 lacking.setdefault(target, set()).update(_lacking(text, language))
     for target, checks in lacking.items():

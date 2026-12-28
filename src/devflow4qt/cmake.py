@@ -54,6 +54,9 @@ _API: Final = Path(".cmake/api/v1")
 _CLIENT: Final = "client-devflow4qt"
 _CODE_MODEL: Final = "codemodel-v2"
 _CMAKE_FILES: Final = "cmakeFiles-v1"
+_TOOLCHAINS: Final = "toolchains-v1"  # from CMake 3.20 on
+# The languages whose compiler is one of C or C++, as CMake names them.
+C_LANGUAGES: Final = ("C", "CXX")
 _EXECUTABLE: Final = "EXECUTABLE"  # the type of a target that is a program
 
 
@@ -196,7 +199,7 @@ def request_model(folder: Path) -> None:
     query = folder / _API / "query" / _CLIENT
     try:
         query.mkdir(parents=True, exist_ok=True)
-        for kind in (_CODE_MODEL, _CMAKE_FILES):
+        for kind in (_CODE_MODEL, _CMAKE_FILES, _TOOLCHAINS):
             (query / kind).touch()
     except OSError as error:
         raise _unusable("write", error) from error
@@ -216,6 +219,20 @@ class Executable(NamedTuple):
     is_installed: bool
 
 
+class Compiler(NamedTuple):
+    """A compiler of C or C++ of a build.
+
+    Attributes:
+        language: `C` or `CXX`.
+        name: What CMake calls it, such as `GNU` or `Clang`.
+        version: Its version; empty when CMake does not know it.
+    """
+
+    language: str
+    name: str
+    version: str
+
+
 @dataclass(frozen=True)
 class Model:
     """What CMake has generated.
@@ -228,6 +245,8 @@ class Model:
             one text for each of its compile groups, equal ones once.
         files: Every CMake file that the run has read.
         programs: The programs that have a file, in the order of the reply.
+        compilers: The compilers of C and C++ that CMake can name; None when it says
+            nothing about the compilers.
     """
 
     build_type: str
@@ -236,6 +255,7 @@ class Model:
     flags: Mapping[tuple[str, str], tuple[str, ...]]
     files: tuple[Path, ...]
     programs: tuple[Executable, ...] = ()
+    compilers: tuple[Compiler, ...] | None = None
 
 
 def read_model(folder: Path) -> Model:
@@ -270,6 +290,7 @@ def read_model(folder: Path) -> Model:
             flags=_flags(targets),
             files=tuple(source / entry["path"] for entry in inputs["inputs"]),
             programs=_programs(folder, targets),
+            compilers=_compilers(reply, answers.get(_TOOLCHAINS, {})),
         )
     except (OSError, ValueError, KeyError, RecursionError) as error:
         raise ToolError(
@@ -302,6 +323,21 @@ def _programs(folder: Path, targets: list[Any]) -> tuple[Executable, ...]:
         )
         for target in targets
         if target["type"] == _EXECUTABLE and target.get("artifacts")
+    )
+
+
+def _compilers(reply: Path, answer: Any) -> tuple[Compiler, ...] | None:  # noqa: ANN401
+    # A CMake that does not know the question answers with an error, or not at all.
+    if "jsonFile" not in answer:
+        return None
+    return tuple(
+        Compiler(
+            entry["language"],
+            entry["compiler"]["id"],
+            entry["compiler"].get("version", ""),
+        )
+        for entry in _read_json(reply / answer["jsonFile"])["toolchains"]
+        if entry["language"] in C_LANGUAGES and "id" in entry["compiler"]
     )
 
 
