@@ -1,0 +1,16 @@
+# Decisions
+
+What the decisions of the owner left open, decided with [docs/goal.md](../../../docs/goal.md). "Tried" means with git 2.43, prek 0.5.7, pre-commit 4.6.2, clang-tidy 23.1.8, CMake 4.4.5 and Qt 6.8.3 on Linux, in small projects. The status of all is `proposed` until the owner has read them.
+
+| ID | Decision | Reason | Who | Undo |
+|---|---|---|---|---|
+| D01 | The hook for a push looks at the work tree and refuses a push of another commit. It does not make a copy of the pushed commit | two AI models of different families were asked and disagree. `docs/goal.md` then takes what is easier to undo and simpler: a copy can come later and only turns a refusal into a check. A copy needs code for submodules, Git LFS, tags, shallow and partial clones, and with the variables of a hook git changed the HEAD of the user from there (tried). Price: a new file that nobody has added goes unnoticed until the CI | agent; one model wants the copy, because the work tree can hide a forgotten file | easy |
+| D02 | Only changed lines count, those that the commits add against every commit that the remote has | whoever corrects a line in an old file is not asked to clean the file. Against the old state of the branch alone, a merge of `main` would bring the lines of others (tried) | agent; the owner has accepted "clang-tidy on the lines of a push" | easy |
+| D03 | What was due and could not be done refuses the push | a success for something that nobody checked is worse than a push with `--no-verify`. prek and pre-commit do not show the output of a hook that has passed, so a notice alone would be read by nobody; the hook asks them to show it always | agent; both models agree | easy |
+| D04 | A header is looked at through a source that includes it, not alone | alone, clang-tidy guesses its options from another source and reported errors that are none in 3 of 9 cases (tried) | agent | easy |
+| D05 | A header without such a source, and a source that is not built here, are named and refuse nothing | a file for Windows would refuse every push on Linux. `check` does the same | agent; one model wants a refusal for the header | easy |
+| D06 | Nothing is compiled but what a changed source needs, such as a program of the project that writes a header | a push with one changed source then takes 3 to 6 seconds (tried with 23 sources), against a whole build | agent | easy |
+| D07 | The hook for a commit is `devflow4qt format` without a part of its own | prek and pre-commit set aside what is not staged, and refuse a commit whose files have changed (tried) | agent | easy |
+| D08 | No option for a Qt or for variables of CMake: the Qt is that of `build/dev`, and the rest stands in the preset `strict-gcc` | the options in `.pre-commit-config.yaml` are the same for all developers | agent | easy to extend |
+| D09 | With prek and pre-commit only one branch of a push is looked at, and only the help says so | they read the list of the branches themselves and hand on one (tried). The hook cannot even notice it. A hook without them gets all | agent; both models agree | not by the tool |
+| D10 | Started by hand the hook is the same command, against what the remote had at the last fetch | a user wants to know it before the push, and it must not wait for input or the network | agent | easy |

@@ -1,0 +1,33 @@
+# Proposal
+
+## Why
+
+Wrong form and errors that clang-tidy could name are cheapest to correct before others see them. Today a developer has to think of `devflow4qt format` before each commit and of `devflow4qt check clang-tidy` before each push, and the second one builds the
+whole project for a change of one line. git can start both, but a hook that looks at the whole project is switched off after a week.
+
+## What Changes
+
+- New: `.pre-commit-hooks.yaml` in this repository, so that a project takes two hooks from the tool with prek or pre-commit: `devflow4qt-format` for a commit and `devflow4qt-pre-push` for a push.
+- New: `devflow4qt hook pre-push` looks with clang-tidy at the C and C++ lines that a push brings, and refuses the push when it finds something. Nothing is built but what the changed sources need, in the folder `build/pre-push`.
+- A user can start it by hand, before the push.
+- Both change nothing for a project that does not name them.
+
+## Capabilities
+
+### New Capabilities
+
+- `hook`: The hooks of git that a project takes from the tool.
+
+## Impact
+
+- `docs/project-interface.md`, "Commit hooks": what a project writes, and what the hooks need (uv in `PATH`, Python 3.12 for pre-commit).
+- `README.md`: a section about the hooks.
+- The CI takes both hooks from this repository into a sample project.
+- `decisions.md` lists what an agent has decided with `docs/goal.md`.
+
+## Not part of this change
+
+- Installing the hooks into a clone: `setup hooks`, version 0.2.0. Until then `prek install` does it.
+- A check of a commit that is not the one of the work tree, such as another branch: the hook refuses it. A copy of the pushed commit would find it, and also a file that nobody has added, but it needs much code around git, and in a trial git changed
+  the HEAD of the user from there. Such a copy can come later: it only turns a refusal into a check.
+- A hook for the message of a commit: the owner has put it off.
