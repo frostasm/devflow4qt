@@ -1,0 +1,409 @@
+"""The commands of a build, and the copy of them that clang-tidy gets."""
+
+import json
+import os
+import subprocess
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any, Final
+
+import pytest
+
+from devflow4qt.compile_commands import (
+    Entry,
+    hidden_in_unity,
+    options_to_ask,
+    read_entries,
+    write_copy,
+)
+from devflow4qt.output import ToolError
+from devflow4qt.programs import Program
+from tests.samples import CYRILLIC
+from tests.support import configure, not_as_root, write_project
+
+NAME: Final = "compile_commands.json"
+# What the copy adds to each command, so that clang says nothing about its options.
+SILENT: Final = (
+    "-Wno-unknown-warning-option",
+    "-Wno-ignored-gch",
+    "-Wno-ignored-optimization-argument",
+    "-Wno-unused-command-line-argument",
+    "-Wno-invalid-command-line-argument",
+)
+
+
+@pytest.fixture
+def build(tmp_path: Path) -> Path:
+    # The space shows whether the commands are split as a shell does it.
+    folder = tmp_path / "the project/build"
+    folder.mkdir(parents=True)
+    return folder
+
+
+def touch(path: Path, text: str = "") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def write_commands(build: Path, *entries: Mapping[str, object]) -> None:
+    content = json.dumps(entries, ensure_ascii=False)
+    (build / NAME).write_bytes(content.encode(errors="surrogateescape"))
+
+
+def entry(*options: str, name: str = "a.cpp") -> Entry:
+    """Return an entry with these options, as `read_entries()` gives it."""
+    file = Path("/p/src", name)
+    arguments = ("g++", *options, "-o", f"{name}.o", "-c", str(file))
+    return Entry(file, Path("/p/build"), arguments, Path(f"/p/build/{name}.o"))
+
+
+def copied(tmp_path: Path, *entries: Entry, refused: Sequence[str] = ()) -> list[Any]:
+    """Return what the copy of these entries holds."""
+    folder = tmp_path / "copy/clang-tidy"
+    write_copy(entries, refused, folder)
+    written: list[Any] = json.loads((folder / NAME).read_bytes())
+    return written
+
+
+def options_in_copy(
+    tmp_path: Path, *options: str, refused: Sequence[str] = ()
+) -> list[str]:
+    """Return what the copy makes of the options of a command."""
+    (written,) = copied(tmp_path, entry(*options), refused=refused)
+    arguments: list[str] = written["arguments"]
+    compiler, *others = arguments
+    count = len(entry().arguments) - 1 + len(SILENT)
+    assert compiler == "g++"
+    assert tuple(others[-count:]) == (*entry().arguments[1:], *SILENT)
+    return others[:-count]
+
+
+# --- Entries
+
+
+def test_an_entry_as_cmake_writes_it(build: Path) -> None:
+    source = touch(build.parent / "src/a.cpp")
+    built = touch(build / "CMakeFiles/app.dir/src/a.cpp.o")
+    write_commands(
+        build,
+        {
+            "directory": str(build),
+            "command": '/usr/bin/c++ -DNAME="\\"x y\\"" -o CMakeFiles/app.dir/src/a.cpp.o '
+            f'-c "{source}"',
+            "file": str(source),
+            "output": "CMakeFiles/app.dir/src/a.cpp.o",
+        },
+    )
+    arguments = (
+        "/usr/bin/c++",
+        '-DNAME="x y"',
+        "-o",
+        "CMakeFiles/app.dir/src/a.cpp.o",
+        "-c",
+        str(source),
+    )
+    assert read_entries(build) == [Entry(source, build, arguments, built)]
+
+
+def test_a_list_of_arguments_and_relative_paths(build: Path) -> None:
+    source = touch(build.parent / "src/a.cpp")
+    folder = build / "sub"
+    built = touch(folder / "a.o")
+    arguments = ("g++", "-c", "../../src/a.cpp", "-o", "a.o")
+    write_commands(
+        build,
+        {"directory": str(folder), "arguments": arguments, "file": "../../src/a.cpp"},
+    )
+    assert read_entries(build) == [Entry(source, folder, arguments, built)]
+
+
+def test_a_source_behind_a_link(build: Path) -> None:
+    source = touch(build.parent / "src/a.cpp")
+    touch(build / "a.o")
+    link = build.parent / "link"
+    link.symlink_to("src")
+    arguments = ("g++", "-o", "a.o", "-c", str(link / "a.cpp"))
+    write_commands(
+        build,
+        {"directory": str(build), "arguments": arguments, "file": arguments[-1]},
+    )
+    assert read_entries(build) == [Entry(source, build, arguments, build / "a.o")]
+
+
+def test_a_source_in_two_targets(build: Path) -> None:
+    source = touch(build.parent / "a.cpp")
+    objects = [touch(build / "one.o"), touch(build / "two.o")]
+    commands = [("g++", "-o", path.name, "-c", str(source)) for path in objects]
+    write_commands(
+        build,
+        *(
+            {"directory": str(build), "arguments": command, "file": str(source)}
+            for command in commands
+        ),
+    )
+    assert read_entries(build) == [
+        Entry(source, build, command, path)
+        for command, path in zip(commands, objects, strict=True)
+    ]
+
+
+def test_what_the_build_has_not_compiled(build: Path) -> None:
+    """Only what has an object file was compiled, and one without `-o` has none."""
+    source = touch(build.parent / "a.cpp")
+    touch(build / "a.o")
+    commands = (
+        ("g++", "-o", "other.o", "-c", str(source)),
+        ("g++", "-c", str(source)),
+        ("g++", "-c", str(source), "-o"),
+    )
+    write_commands(
+        build,
+        *(
+            {"directory": str(build), "arguments": command, "file": str(source)}
+            for command in commands
+        ),
+    )
+    assert read_entries(build) == []
+
+
+def test_names_that_are_no_text(build: Path) -> None:
+    """The bytes of a name stay as they are, also in the copy."""
+    name = os.fsdecode(b"\xff.cpp")
+    source = touch(build.parent / f"{CYRILLIC}/{name}")
+    touch(build / "a.o")
+    write_commands(
+        build,
+        {
+            "directory": str(build),
+            "command": f"g++ -o a.o -c '{source}'",
+            "file": str(source),
+        },
+    )
+    (found,) = read_entries(build)
+    assert found.file == source
+    write_copy([found], (), build / "clang-tidy")
+    assert os.fsencode(source) in (build / "clang-tidy" / NAME).read_bytes()
+
+
+def test_a_build_without_commands(build: Path) -> None:
+    with pytest.raises(ToolError) as error:
+        read_entries(build)
+    assert str(error.value) == (
+        f"{build / NAME} is not there, so nobody knows how the sources are compiled; "
+        "leave CMAKE_EXPORT_COMPILE_COMMANDS switched on, in the project, in the preset "
+        "and in -D, and build at least one source"
+    )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "",
+        "7",
+        "[7]",
+        '["text"]',
+        "[{}]",
+        '[{"directory": "/", "file": "a.cpp"}]',
+        '[{"directory": "/", "file": 7, "arguments": ["-o", "bin"]}]',
+        '[{"directory": "/", "file": "a.cpp", "command": "g++ \'"}]',
+    ],
+)
+def test_a_file_that_is_no_list_of_commands(build: Path, content: str) -> None:
+    touch(build / NAME, content)
+    with pytest.raises(ToolError) as error:
+        read_entries(build)
+    assert str(error.value) == (
+        f"{build / NAME} is no list of commands of a compiler; make sure that only "
+        "CMake writes this file"
+    )
+
+
+@not_as_root
+def test_a_file_that_nobody_may_read(build: Path) -> None:
+    touch(build / NAME, "[]").chmod(0)
+    with pytest.raises(ToolError) as error:
+        read_entries(build)
+    assert str(error.value) == (
+        f"cannot read {build / NAME}: Permission denied; allow reading it"
+    )
+
+
+# --- Unity builds
+
+
+def unity(build: Path, text: str, *options: str) -> Entry:
+    file = touch(build / "CMakeFiles/app.dir/Unity/unity_0_cxx.cxx", text)
+    return Entry(file, build, ("g++", *options, "-c", str(file)), build / "unity.o")
+
+
+def test_sources_in_a_unity_build(build: Path) -> None:
+    first, second = (touch(build.parent / f"src/{name}.cpp") for name in "ab")
+    text = (
+        "/* generated by CMake */\n\n"
+        "/* NOLINTNEXTLINE(bugprone-suspicious-include) */\n"
+        f'#include "{first}"\n\n#undef X\n'
+        f'#include "{build.parent}/src/../src/b.cpp"\n\n'
+    )
+    ordinary = entry()
+    assert hidden_in_unity([ordinary, unity(build, text)]) == {first, second}
+
+
+def test_a_unity_build_that_can_be_moved(build: Path) -> None:
+    """CMake names a file by a folder of `-I`, and what it has made by that of the file."""
+    source = touch(build.parent / "src/a.cpp")
+    made = touch(build / "made.cpp")
+    text = '#include "src/a.cpp"\n#include "../../../made.cpp"\n#include "none.cpp"\n'
+    options = ("-I/none", f"-I{build.parent}")
+    assert hidden_in_unity([unity(build, text, *options)]) == {source, made}
+
+
+def test_a_unity_build_that_is_gone(build: Path) -> None:
+    gone = unity(build, "")
+    gone.file.unlink()
+    with pytest.raises(ToolError) as error:
+        hidden_in_unity([gone])
+    assert str(error.value) == (
+        f"cannot read {gone.file}: No such file or directory; allow reading it"
+    )
+
+
+def test_a_source_with_a_name_like_a_unity_build(build: Path) -> None:
+    named = touch(build.parent / "Unity/unity_0.cpp", '#include "a.cpp"\n')
+    touch(named.with_name("a.cpp"))
+    found = Entry(named, build, ("g++", "-c", str(named)), build / "a.o")
+    assert hidden_in_unity([found]) == set()
+
+
+# --- Options that clang may refuse
+
+
+def test_the_options_to_ask_about() -> None:
+    first = entry(
+        "-fno-gcse", "-O2", "-DX", "-Wall", "-mavx", "-g", "-gctf", "-std=c++20"
+    )
+    second = entry("-mavx", "-fmodule-mapper=b.modmap", name="b.cpp")
+    assert options_to_ask([first, second]) == [
+        "-fno-gcse",
+        "-mavx",
+        "-g",
+        "-gctf",
+        "-fmodule-mapper=b.modmap",
+    ]
+
+
+def test_an_option_that_is_handed_on_is_no_question() -> None:
+    """clang refuses `-fno-pch-timestamp` itself, but takes it behind `-Xclang`."""
+    handed_on = ("-Xclang", "-fno-pch-timestamp", "-Xassembler", "-gz")
+    assert options_to_ask([entry(*handed_on, "-fPIC")]) == ["-fPIC"]
+
+
+# --- The copy
+
+
+def test_the_entries_of_the_copy(tmp_path: Path) -> None:
+    first, second = entry("-DX=a b"), entry("-O2", name="b.cpp")
+    assert copied(tmp_path, first, second) == [
+        {
+            "directory": "/p/build",
+            "file": "/p/src/a.cpp",
+            "arguments": [*first.arguments, *SILENT],
+            "output": "/p/build/a.cpp.o",
+        },
+        {
+            "directory": "/p/build",
+            "file": "/p/src/b.cpp",
+            "arguments": [*second.arguments, *SILENT],
+            "output": "/p/build/b.cpp.o",
+        },
+    ]
+
+
+def test_warnings_are_no_errors_in_the_copy(tmp_path: Path) -> None:
+    options = (
+        *(
+            "-Werror",
+            "-Wall",
+            "-Werror=format",
+            "-Wno-error=format",
+            "-pedantic-errors",
+        ),
+        *("-Xclang", "-Werror", "-Werrors-of-a-name", "-Wfatal-errors"),
+    )
+    assert options_in_copy(tmp_path, *options) == [
+        *("-Wall", "-Wno-error=format", "-pedantic"),
+        *("-Werrors-of-a-name", "-Wfatal-errors"),
+    ]
+
+
+def test_refused_options_are_not_in_the_copy(tmp_path: Path) -> None:
+    options = ("-fno-gcse", "-gctf", "-O2", "-fno-gcse-las", "-Xclang", "-gctf")
+    assert options_in_copy(tmp_path, *options, refused=["-fno-gcse", "-gctf"]) == [
+        *("-O2", "-fno-gcse-las", "-Xclang", "-gctf")
+    ]
+
+
+def test_a_precompiled_header_of_clang(tmp_path: Path) -> None:
+    """The text of the header follows its binary form, and is enough."""
+    options = (
+        *("-Winvalid-pch", "-Xclang", "-include-pch", "-Xclang", "/p/pch.hxx.pch"),
+        *("-Xclang", "-include", "-Xclang", "/p/pch.hxx", "-O2"),
+    )
+    assert options_in_copy(tmp_path, *options) == [
+        *("-Winvalid-pch", "-Xclang", "-include", "-Xclang", "/p/pch.hxx", "-O2")
+    ]
+
+
+def test_an_option_that_hands_on_nothing(tmp_path: Path) -> None:
+    file = entry().file
+    broken = Entry(
+        file, Path("/p"), ("g++", "-c", str(file), "-Xclang"), Path("/p/a.o")
+    )
+    (written,) = copied(tmp_path, broken)
+    assert written["arguments"] == [*broken.arguments, *SILENT]
+
+
+@not_as_root
+def test_a_copy_that_cannot_be_written(build: Path) -> None:
+    build.chmod(0o500)
+    with pytest.raises(ToolError) as error:
+        write_copy([entry()], (), build / "clang-tidy")
+    build.chmod(0o700)
+    assert str(error.value) == (
+        f"cannot write {build / 'clang-tidy'}: Permission denied; make room, or allow "
+        "writing there"
+    )
+
+
+# --- What CMake really writes
+
+
+def test_the_commands_of_a_real_build(
+    programs: Mapping[str, Program], tmp_path: Path
+) -> None:
+    project = write_project(
+        tmp_path / "the project",
+        "add_library(plain STATIC src/a.cpp src/c.c)\n"
+        "add_library(together STATIC src/a.cpp src/b.cpp)\n"
+        "set_target_properties(together PROPERTIES UNITY_BUILD ON)\n"
+        "add_library(moved STATIC src/d.cpp src/e.cpp)\n"
+        "set_target_properties(moved PROPERTIES\n"
+        "    UNITY_BUILD ON UNITY_BUILD_RELOCATABLE ON)\n"
+        "add_library(later EXCLUDE_FROM_ALL src/later.cpp)\n",
+        languages="C CXX",
+        files={
+            f"src/{name}": f"int {name[0]}_of_test;\n"
+            for name in ("a.cpp", "b.cpp", "c.c", "d.cpp", "e.cpp", "later.cpp")
+        },
+    )
+    build, source = project / "build", project / "src"
+    options = ("-G", "Ninja", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON")
+    assert configure(programs, project, *options).returncode == 0
+    assert read_entries(build) == []
+    ninja = [str(programs["ninja"].path), "-C", str(build), "-j", "2"]
+    subprocess.run(ninja, check=True, capture_output=True)
+    entries = read_entries(build)
+    names = {each.file for each in entries if each.file.is_relative_to(source)}
+    assert names == {source / "a.cpp", source / "c.c"}
+    hidden = {source / f"{name}.cpp" for name in "abde"}
+    assert hidden_in_unity(entries) == hidden

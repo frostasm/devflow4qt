@@ -7,20 +7,20 @@ In every task the tests come first and fail before their code is there. Each sce
 - [ ] 1.1 `build.py`, `build_choice.py`, `folder.py`: `make()` in three parts, a build that a command brings along, its place, its lock
 - [ ] 1.2 `cmake_commands.py`, `sanitizers.py`: defaults below the preset and `-D`, the compiler, options for Ninja and Make
 - [ ] 1.3 `process.py`: variables of the caller that do not count, a lock for `ask_bytes()`
-- [ ] 1.4 `at_once.py`: the number of jobs, a call for each answer in the order of the questions, one while it waits
-- [ ] 1.5 `formatting.py`, `sources.py`: choosing, looking at the settings and formatting as operations of one object; errors of their own for "no settings" and "no repository"; settings files without git; sources with a `.clang-tidy`
-- [ ] 1.6 `check_result.py`: the states of a step, its line, the last line, the exit status, the command after a failure
-- [ ] 1.7 `programs.py`, `data/programs.json`: clang-tidy, its version from `uv.lock`, the oldest one
+- [x] 1.4 `at_once.py`: the number of jobs, a call for each answer in the order of the questions, one while it waits
+- [x] 1.5 `formatting.py`, `sources.py`: choosing, looking at the settings and formatting as operations of one object; errors of their own for "no settings" and "no repository"; settings files without git; sources with a `.clang-tidy`
+- [x] 1.6 `check_result.py`: the states of a step, its line, the last line, the exit status, the command after a failure
+- [x] 1.7 `programs.py`, `data/programs.json`: clang-tidy, its version from `uv.lock`, the oldest one
 
 ## 2. The parts, independent of each other: each has files of its own
 
-- [ ] 2.1 `check_folders.py`: the lock of `build/check`, whose folder it is, what may not be in it, emptying
+- [x] 2.1 `check_folders.py`: the lock of `build/check`, whose folder it is, what may not be in it, emptying
 - [ ] 2.2 Planted faults in 2.1 and in 1.3, in a container
 - [ ] 2.3 `testing.py`, `testing_result.py`, `ctest.py`: the chosen tests apart from the arguments, the result as data, the commands of the tests
 - [ ] 2.4 `cmake.py`, `sanitizers.py`: the compilers, targets without the sanitizer for addresses and without `-Werror`, programs of targets
-- [ ] 2.5 `compile_commands.py`: the entries that count, unity builds, the copy for clang-tidy
-- [ ] 2.6 `clang_tidy.py`: its settings, the options that it refuses, the parts of its output
-- [ ] 2.7 `check_files.py`: the files of the project before and after a run
+- [x] 2.5 `compile_commands.py`: the entries that count, unity builds, the copy for clang-tidy
+- [x] 2.6 `clang_tidy.py`: its settings, the options that it refuses, the parts of its output
+- [x] 2.7 `check_files.py`: the files of the project before and after a run
 
 ## 3. The command
 
