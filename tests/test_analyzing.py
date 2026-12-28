@@ -9,10 +9,12 @@ import itertools
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import suppress
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -20,6 +22,7 @@ import pytest
 
 from devflow4qt import analyzing
 from devflow4qt.analyzing import ClangTidyPart, how_many_at_once, summary
+from devflow4qt.at_once import at_once
 from devflow4qt.build import Ready
 from devflow4qt.build_choice import Build
 from devflow4qt.check_builds import Builds
@@ -30,7 +33,14 @@ from devflow4qt.output import Output, Status, ToolError
 from devflow4qt.process import Command
 from devflow4qt.programs import CLANG_TIDY, Program
 from devflow4qt.suggest import Arguments
-from tests.processes import LIMIT_S, marked, started, unique_mark, wait_until
+from tests.processes import (
+    LIMIT_S,
+    REQUESTS,
+    marked,
+    started,
+    unique_mark,
+    wait_until,
+)
 from tests.support import (
     git,
     git_project,
@@ -766,6 +776,72 @@ def test_one_at_a_time(
     assert log.read_text().split() == ["begin", "end"] * 6
 
 
+@pytest.mark.parametrize(
+    ("option", "variable", "expected"), [(None, "", 12), (3, "5", 3), (None, "5", 5)]
+)
+def test_the_jobs_of_a_run(
+    option: int | None,
+    variable: str,
+    expected: int,
+    demo: Demo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The option, then the variable, then all processors, also more than eight."""
+    seen = []
+
+    def record[T, R](
+        work: Callable[[T], R],
+        items: Sequence[T],
+        *,
+        jobs: int | None = None,
+        each: Callable[[T, R], None] | None = None,
+        waiting: Callable[[int], None] | None = None,
+    ) -> list[R]:
+        seen.append(jobs)
+        return at_once(work, items, jobs=jobs, each=each, waiting=waiting)
+
+    monkeypatch.setattr(analyzing, "at_once", record)
+    monkeypatch.setattr(analyzing, "processors", lambda: 12)
+    monkeypatch.setenv("CMAKE_BUILD_PARALLEL_LEVEL", variable)
+    assert demo.run(jobs=option).has_passed
+    assert seen == [expected]
+
+
+def test_a_source_may_take_ten_minutes() -> None:
+    assert analyzing.LIMIT_S == 600
+
+
+def test_each_source_has_its_own_time(
+    demo: Demo,
+    other_tidy: Callable[[str], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One after the other, all together take longer than the limit of one."""
+    monkeypatch.setattr(analyzing, "LIMIT_S", 5.0)
+    other_tidy("sleep 2.6")  # and finds nothing, so a busy computer has time enough
+    assert demo.run(jobs=1).has_passed
+
+
+def test_a_clang_tidy_that_can_no_longer_be_started(
+    demo: Demo, other_tidy: Callable[[str], None]
+) -> None:
+    """That ends the step; it is no source that could not be read."""
+    other_tidy('chmod -x "$0"\nreal "$@"')
+    ended = demo.run(jobs=1)
+    assert not ended.has_passed
+    assert ended.text.startswith("cannot start ")
+
+
+def test_the_step_leaves_no_folder_open(demo: Demo) -> None:
+    """An open one would keep its lock after the run."""
+    assert demo.run().has_passed
+    open_files = []
+    for link in Path("/proc/self/fd").iterdir():
+        with suppress(FileNotFoundError):  # the one that lists them
+            open_files.append(str(link.readlink()))
+    assert str(demo.folder / "build/check") not in open_files
+
+
 def test_the_program_keeps_the_lock_of_the_folder(
     demo: Demo, other_tidy: Callable[[str], None], tmp_path: Path
 ) -> None:
@@ -830,8 +906,12 @@ def test_a_reader_that_has_seen_enough(
     assert err.splitlines()[-1] == "1"
 
 
+@pytest.mark.parametrize("number", REQUESTS, ids=lambda number: number.name)
 def test_a_request_to_stop(
-    demo: Demo, other_tidy: Callable[[str], None], tmp_path: Path
+    number: signal.Signals,
+    demo: Demo,
+    other_tidy: Callable[[str], None],
+    tmp_path: Path,
 ) -> None:
     """What the step knows until then has been shown."""
     demo.write("src/a.cpp", ZERO.format(name="a"))
@@ -845,12 +925,18 @@ def test_a_request_to_stop(
         with started(*arguments, cwd=demo.folder) as tool:
             wait_until(lambda: len(list(tmp_path.glob("ready*"))) == 2)
             begin = time.monotonic()
-            tool.terminate()
+            tool.send_signal(number)
             out, err = tool.communicate(timeout=LIMIT_S)
             assert marked(mark) == []
     assert time.monotonic() - begin < 20
     assert (tool.returncode, heads(out)) == (1, [zero("src/a.cpp:1:26")])
-    assert err.splitlines()[-1] == "devflow4qt: stopped by SIGTERM"
+    # Nothing about sources whose answers nobody has, and no command for one.
+    assert err.splitlines() == [
+        "devflow4qt: notice: left out: third_party/t.cpp: below a .clang-tidy that "
+        "switches off every check",
+        "devflow4qt: notice: left out: examples/e.cpp: not compiled by the step build",
+        f"devflow4qt: stopped by {number.name}",
+    ]
 
 
 # --- A dry run

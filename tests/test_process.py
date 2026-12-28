@@ -1571,6 +1571,36 @@ def test_a_question_in_bytes_without_an_answer(
     assert marked(mark) == []
 
 
+def test_a_question_without_an_answer_ends_its_program_at_once(
+    mark: str, tmp_path: Path
+) -> None:
+    """Also when it is the only process of its session."""
+    command = Command(("sh", "-c", 'exec sleep "$0"', mark), tmp_path)
+    begin = time.monotonic()
+    with pytest.raises(NoAnswerError):
+        ask_bytes(command, limit=0.2)
+    assert time.monotonic() - begin < 20  # it would sleep for a minute
+    assert marked(mark) == []
+
+
+def test_a_question_has_its_number_until_its_session_has_ended(
+    mark: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Afterwards another session could have it, and would be ended too."""
+    states: list[str | None] = []
+
+    def end_session(leader: int, grace: float) -> None:
+        states.append(state_of(leader))
+        keeper_module.end_session(leader, grace)
+
+    monkeypatch.setattr(process, "end_session", end_session)
+    with pytest.raises(NoAnswerError):
+        ask_bytes(Command(("bash", "-c", JOBS, mark), tmp_path), limit=0.2)
+    assert marked(mark) == []
+    (state,) = states
+    assert state is not None
+
+
 def test_a_question_in_bytes_has_the_limits_of_the_other_one() -> None:
     limits = inspect.signature(ask_bytes).parameters
     assert (limits["limit"].default, limits["helps"].default) == (60, "try it again")
@@ -1609,6 +1639,14 @@ def test_a_question_that_begins_while_they_are_stopped(tmp_path: Path) -> None:
     assert not isinstance(error, Exception)
     assert not (tmp_path / "begun").exists()
     assert ask_bytes(command).stdout == b"answer\n"
+
+
+def test_questions_are_possible_again_after_an_error_while_they_are_stopped(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(KeyError), stop_questions():
+        raise KeyError
+    assert ask_bytes(Command(("true",), tmp_path)).returncode == 0
 
 
 def test_a_question_in_bytes_that_cannot_start(tmp_path: Path) -> None:
