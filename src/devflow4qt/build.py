@@ -222,9 +222,12 @@ class Steps:
 
     Attributes:
         task: What a real run would do after configuring, as a dry run says it.
+        builds: Whether a real run builds `targets()` then, with a command that a dry run
+            can tell. Otherwise only the configured folder says what is built.
     """
 
     task: str = " and then build it"
+    builds: bool = True
 
     def check_cmake(self, cmake: Program) -> None:
         """Look at the program CMake, before anything is said about the build.
@@ -645,16 +648,20 @@ def _foretell_preset(
     variables = variables_for_presets(ninja.path) | choice.variables
     configuring = Command((str(cmake), *options), project, variables)
     tell_overridden(configuring, given.defines, output)
-    more = steps.variables(None)
-    building = build_command(cmake, Build(project, place), given.jobs, variables=more)
-    build_type = values_of(given.defines).get(BUILD_TYPE)
-    commands = [configuring, building, *steps.foretell(building, build_type)]
+    commands = [configuring]
+    if steps.builds:
+        more = steps.variables(None)
+        chosen = Build(project, place)
+        building = build_command(cmake, chosen, given.jobs, variables=more)
+        build_type = values_of(given.defines).get(BUILD_TYPE)
+        commands += [building, *steps.foretell(building, build_type)]
     if own:
         tell_unknown_own_preset(name, commands, output)
-        tell_unknown_go_on(place, output)
+        if steps.builds:
+            tell_unknown_go_on(place, output)
     else:
         tell_unknown_preset(name, commands, output)
-    if output.short:
+    if output.short and steps.builds:
         tell_unknown_program(output)
     if choice.certain:
         output.detail(str(choice.certain))
