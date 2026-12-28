@@ -47,6 +47,9 @@ _NEEDS: Final = {GERSEMI: ("pyyaml",)}  # to read its settings
 # `--verify-config`, which names the checks that it does not know.
 _OLDEST: Final = {GERSEMI: "0.28.0", CLANG_TIDY: "15"}
 _LOCK_FILE: Final = "uv.lock"  # also the origin of a version that it fixes
+# The markers that compare all numbers of the version of Python. uv writes them also for
+# one that a project has written with `python_version`.
+_OF_ALL_NUMBERS: Final = ("python_full_version", "implementation_version")
 _IGNORED: Final = ".gitignore"
 _PYPROJECT: Final = "pyproject.toml"
 _GROUP: Final = "dev"
@@ -407,10 +410,15 @@ def _remove_left_overs(programs: Path) -> None:
 
 
 def _digest(requirements: Sequence[str]) -> str:
-    """Name the choice that uv makes, which can differ on another computer."""
-    text = "\n".join(
-        [*requirements, platform.python_version(), sysconfig.get_platform()]
-    )
+    """Name the choice that uv makes, which can differ on another computer.
+
+    Of the version of Python only the first two numbers count, so that a runner with
+    another patch release installs nothing anew; unless a marker compares all of them.
+    """
+    python = platform.python_version()
+    if not any(marker in line for line in requirements for marker in _OF_ALL_NUMBERS):
+        python = python.rpartition(".")[0]
+    text = "\n".join([*requirements, python, sysconfig.get_platform()])
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 

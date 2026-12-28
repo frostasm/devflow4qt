@@ -285,6 +285,38 @@ def test_gersemi_belongs_to_a_python_and_a_computer(
     assert folders()[1] != gersemi
 
 
+@pytest.mark.parametrize(
+    ("marker", "is_kept"),
+    [
+        ("sys_platform == 'linux'", True),
+        ("python_full_version >= '3.12.1'", False),
+        ("implementation_version >= '3.12.1'", False),
+    ],
+)
+def test_the_last_number_of_the_version_of_python(
+    marker: str,
+    is_kept: bool,
+    data: Path,
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A runner can have another Python than a start by hand, and needs no other folder.
+
+    Only a marker that compares all of the version lets uv choose by its last number.
+    """
+
+    def folder() -> str:
+        ninja = find_programs(("ninja",), project, Output(dry_run=True))["ninja"]
+        return ninja.path.parent.parent.name
+
+    write_pyproject(project, f'"ninja==1.13.2 ; {marker}"')
+    lock(project)
+    monkeypatch.setattr(platform, "python_version", lambda: "3.99.0")
+    first = folder()
+    monkeypatch.setattr(platform, "python_version", lambda: "3.99.1")
+    assert (folder() == first) is is_kept
+
+
 @pytest.mark.usefixtures("home")  # gersemi makes a folder for its cache there
 def test_the_start_of_gersemi(
     programs: Mapping[str, Program], project: Path, monkeypatch: pytest.MonkeyPatch
