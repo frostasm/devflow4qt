@@ -13,7 +13,7 @@ import pytest
 from devflow4qt.check_result import Step
 from devflow4qt.cli import COMMANDS, OWN, build_parser
 from devflow4qt.output import Status
-from tests.samples_check import WHOLE
+from tests.samples_check import PLAIN, WHOLE
 from tests.samples_format import (
     CPP,
     CPP_DONE,
@@ -154,13 +154,13 @@ def test_what_differs_in_the_options_of_format(tool: Tool, tmp_path: Path) -> No
     assert said.keys().isdisjoint({"-j", "--jobs"})
 
 
-@pytest.mark.parametrize("command", ["build", "test", "run", "check"])
+@pytest.mark.parametrize("command", ["build", "test", "run", "check", "hook"])
 def test_the_programs_that_get_the_jobs(
     command: str, tool: Tool, tmp_path: Path
 ) -> None:
     said = descriptions(tool(command, "--help", cwd=tmp_path).out)["--jobs"]
     default = "as CMake and CTest decide"
-    if command == "check":
+    if command in ("check", "hook"):
         default = (
             "as CMake and CTest decide, and for clang-tidy the value of "
             "CMAKE_BUILD_PARALLEL_LEVEL or the number of processors"
@@ -288,6 +288,8 @@ def test_the_examples_work_when_pasted(
             (project / "src/new.cpp").write_text("int  b ;\n", encoding="utf-8")
         elif "devflow4qt check" in line:  # a CI names every step
             project = git_project(folder, WHOLE)
+        elif "devflow4qt hook" in line:  # without settings it has nothing to look at
+            project = git_project(folder, PLAIN)
         else:
             project = write_project(folder, body, languages=languages, files=files)
         run = paste(line, project, programs_home)

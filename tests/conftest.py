@@ -28,9 +28,11 @@ from tests.support import Result
 PROGRAMS: Final = ("cmake", "ninja", CLANG_FORMAT, GERSEMI, CLANG_TIDY)
 # Variables that change what CMake, Qt, a compiler, uv or git do, or how wide a help is; a
 # test sets its own.
-# Git gives those of the repository to its hooks, and one of them runs the tests.
+# Git gives those of the repository to its hooks, and prek tells them of the push: one of
+# them runs the tests.
 _OF_THE_TEST: Final = re.compile(
-    r"CMAKE_.*|CTEST_.*|Qt.*|QT.*|CC|CXX|.*FLAGS|XDG_\w+_HOME|GIT_.*|COLUMNS|LINES"
+    r"CMAKE_.*|CTEST_.*|Qt.*|QT.*|CC|CXX|.*FLAGS|XDG_\w+_HOME|GIT_.*|PRE_COMMIT.*|"
+    r"COLUMNS|LINES"
 )
 
 

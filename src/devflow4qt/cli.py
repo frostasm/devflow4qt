@@ -12,7 +12,7 @@ from importlib.metadata import metadata, version
 from pathlib import Path
 from typing import Any, Final, NamedTuple, NoReturn, Self, cast, override
 
-from devflow4qt import build, checking, formatting, running, testing
+from devflow4qt import build, checking, formatting, hooking, running, testing
 from devflow4qt.output import (
     COMMAND,
     LostOutputError,
@@ -73,6 +73,10 @@ examples, in the folder of a project or below it:
 
 # What decides about the number of jobs without `--jobs`.
 _JOBS: Final = "as CMake and CTest decide"
+_JOBS_OF_CLANG_TIDY: Final = (
+    f"{_JOBS}, and for clang-tidy the value of CMAKE_BUILD_PARALLEL_LEVEL or the number "
+    "of processors"
+)
 
 # The short option of argparse for the help.
 _HELP: Final = "-h"
@@ -88,6 +92,7 @@ COMMANDS: Mapping[str, Handler] = {
     "run": running.run,
     "check": checking.check,
     "format": formatting.format_sources,
+    "hook": hooking.hook,
 }
 
 
@@ -134,8 +139,7 @@ OWN: Mapping[str, Own] = {
         checking.EXAMPLES,
         has_names=True,
         has_dashes=False,
-        jobs=f"{_JOBS}, and for clang-tidy the value of CMAKE_BUILD_PARALLEL_LEVEL or "
-        "the number of processors",
+        jobs=_JOBS_OF_CLANG_TIDY,
     ),
     "format": Own(
         formatting.SUMMARY,
@@ -145,6 +149,13 @@ OWN: Mapping[str, Own] = {
         has_paths=True,
         jobs=None,
         has_result=True,
+    ),
+    "hook": Own(
+        hooking.SUMMARY,
+        hooking.add_arguments,
+        hooking.DESCRIPTION,
+        hooking.EXAMPLES,
+        jobs=_JOBS_OF_CLANG_TIDY,
     ),
 }
 

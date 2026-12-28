@@ -250,7 +250,7 @@ When there are lines to look at, but the hook cannot do it, or git cannot say wh
 - **THEN** the exit status is 1, and the output has the message of git
 
 ### Requirement: Which commits
-The hook SHALL take the pushed commit that prek or pre-commit names, and when they name only a branch, as for the first push of a project, the commit of this branch; for a tag its commit. When they name a push, but the clone has no such commit, the push SHALL be refused with 1; no other commit is looked at in its place. The last line SHALL name the branch or the commit, and say that prek and pre-commit have named only this one.
+The hook SHALL take the pushed commit that prek or pre-commit names, and when they name only a branch, as for the first push of a project, the commit of this branch; for a tag its commit. When they name a push, but the clone has no such commit, the push SHALL be refused with 1, and no other commit looked at. Unless it says why nothing could be looked at, the last line SHALL name the branch or the commit, and say that prek and pre-commit have named only this one.
 
 #### Scenario: Two branches at once
 - **WHEN** a user pushes the branches `a` and `b` with one command, and prek names `a`

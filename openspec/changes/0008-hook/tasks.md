@@ -15,7 +15,7 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 2. The command
 
-- [ ] 2.1 `hooking.py` and `cli.py`: the arguments, the order of a run up to the settings, the last lines. Scenarios: New branch, Error that comes back, Error that a merge brings back, Merge of main, Rebased branch, New fork, First push of a project, Shallow clone, File that git takes for a binary one, Only documents, Only removed lines, Project without settings, Another branch, Staged change of the settings, Submodule of another commit, Forgotten settings, Source that is not on the disk, Repository that git refuses, First push of another branch, By hand without anything new
+- [x] 2.1 `hooking.py` and `cli.py`: the arguments, the order of a run up to the settings, the last lines. Scenarios: New branch, Error that comes back, Error that a merge brings back, Merge of main, Rebased branch, New fork, First push of a project, Shallow clone, File that git takes for a binary one, Only documents, Only removed lines, Project without settings, Another branch, Staged change of the settings, Submodule of another commit, Forgotten settings, Source that is not on the disk, Repository that git refuses, First push of another branch, By hand without anything new
 - [ ] 2.2 `hook_build.py`: configuring, making what sources need, the second try
 - [ ] 2.3 `hook_look.py`: which sources and headers, what counts, what became of each file
 - [ ] 2.4 Planted faults in 1.5 and 2.2, in a container

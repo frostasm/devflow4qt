@@ -1,0 +1,725 @@
+"""The order of a run of `hook pre-push`, and each way in which it ends before the build.
+
+A stand-in takes the place of the build and of the look at the sources: it notes the lines
+that count, and ends the run as a test wants it.
+"""
+
+import shutil
+import signal
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Final, NoReturn
+
+import pytest
+
+from devflow4qt import hooking
+from devflow4qt.changed_lines import ALL, Lines
+from devflow4qt.output import Output, Stopped, ToolError
+from devflow4qt.pushed import Push
+from devflow4qt.sources import Git
+from devflow4qt.suggest import Arguments, suggest
+from tests.samples_check import CHECKS, TIDY_SETTINGS
+from tests.samples_format import HEAD, NO_PROJECT, Tool, write
+from tests.samples_push import (
+    FEAT,
+    HISTORIES,
+    MAIN,
+    ORIGIN,
+    A,
+    B,
+    Repository,
+    clone,
+    complaint,
+    repository,
+    text,
+    told,
+)
+from tests.support import Result, end, not_as_root, notices, snapshot, write_project
+
+HOOK: Final = ("hook", "pre-push")
+LISTS: Final = "CMakeLists.txt"
+NO_CHECKS: Final = "Checks: '-*'\n"
+PROJECT: Final = {LISTS: HEAD, TIDY_SETTINGS: CHECKS, A: text(30), B: text(10)}
+# The end of the stand-in, and the first line of a source as it changes it.
+LOOKED: Final = "the stand-in has looked"
+NO_CHECK: Final = (
+    "has a .clang-tidy in its folder or above it that switches a check on; the line "
+    "Checks: 'bugprone-*' does that"
+)
+ONLY_FEAT: Final = "; prek and pre-commit have named only feat"
+START: Final = ", and the hook looks at the files on the disk; "
+AT_END: Final = ", so the result is not for the pushed commit; "
+STASH: Final = (
+    "put your changes away with git stash, push again, and get them back with git stash "
+    "pop --index"
+)
+
+
+@dataclass
+class StandIn:
+    """Stands for the build and the look at the sources.
+
+    Attributes:
+        act: What happens in the look.
+        used: The files that it says it has used.
+        error: How it ends; None for a success.
+        lines: The numbers of the lines that count, or `all`, by the paths from the
+            current folder; None as long as nobody has asked it.
+        given: The arguments of the run.
+        with_checks: The settings files that it got and that have a check.
+    """
+
+    act: Callable[[], object] = lambda: None
+    used: frozenset[Path] = frozenset()
+    error: ToolError | None = None
+    lines: dict[str, set[int] | str] | None = None
+    given: Arguments | None = None
+    with_checks: set[Path] = field(default_factory=set)
+
+    def look(
+        self,
+        changed: hooking._Changed,
+        push: Push,
+        project: Path,
+        given: Arguments,
+        output: Output,
+    ) -> hooking._Looked:
+        root = Path.cwd()
+        self.lines = {
+            str(path.relative_to(root)): numbers(lines)
+            for path, lines in changed.lines.items()
+        }
+        self.given = given
+        self.with_checks = {
+            path for path, settings in changed.settings.items() if settings.has_checks
+        }
+        self.act()
+        return hooking._Looked(self.used, self._last_line)
+
+    def _last_line(self) -> str:
+        if self.error:
+            raise self.error
+        return LOOKED
+
+
+def numbers(lines: Lines) -> set[int] | str:
+    return "all" if lines == ALL else {n for n in range(-1, 101) if n in lines}
+
+
+@pytest.fixture(autouse=True)
+def stand_in(monkeypatch: pytest.MonkeyPatch) -> StandIn:
+    made = StandIn()
+    monkeypatch.setattr(hooking, "_look", made.look)
+    return made
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Repository:
+    """A project whose `main` was pushed to `origin`, with a check for all sources."""
+    return clone(tmp_path / "demo", PROJECT)
+
+
+@pytest.fixture
+def feat(repo: Repository) -> Repository:
+    """The same with the branch `feat`, which changes line 5 of `A` and is checked out."""
+    HISTORIES["new branch"](repo)
+    return repo
+
+
+@pytest.fixture
+def bare(tmp_path: Path) -> dict[str, str]:
+    """The variables of a computer with git and nothing else, also none of the programs."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    program = shutil.which("git")
+    assert program
+    (folder / "git").symlink_to(program)
+    return {"PATH": str(folder), "UV": "", "XDG_DATA_HOME": str(tmp_path / "data")}
+
+
+@pytest.fixture
+def temporary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """The place of temporary folders, in which no run may leave anything."""
+    folder = tmp_path / "temporary"
+    folder.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(folder))
+    yield folder
+    assert list(folder.iterdir()) == []
+
+
+def push_of(
+    tool: Tool,
+    repo: Repository,
+    *options: str,
+    branch: str = FEAT,
+    remote: str = ORIGIN,
+    env: Mapping[str, str] = {},
+) -> Result:
+    """Run the hook as prek starts it for a push of a branch."""
+    commit = repo.git("rev-parse", branch)
+    variables = told(commit, f"refs/heads/{branch}", remote=remote)
+    return tool(*HOOK, *options, cwd=repo.folder, env={**variables, **env})
+
+
+def said(status: int, last: str) -> tuple[int, str]:
+    return status, f"devflow4qt: {last}"
+
+
+def nothing(why: str) -> tuple[int, str]:
+    """Return the end of a push of `feat` that is not refused, and brings nothing."""
+    return said(0, f"nothing was looked at{why}{ONLY_FEAT}")
+
+
+# --- The lines of a push
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "new branch",
+        "error that comes back",
+        "error that a merge brings back",
+        "merge with a conflict",
+        "rebased branch",
+    ],
+)
+@pytest.mark.scenario("hook", "New branch")
+@pytest.mark.scenario("hook", "Error that comes back")
+@pytest.mark.scenario("hook", "Error that a merge brings back")
+@pytest.mark.scenario("hook", "Merge of main")
+@pytest.mark.scenario("hook", "Rebased branch")
+def test_the_lines_of_a_push(
+    name: str, tool: Tool, repo: Repository, stand_in: StandIn
+) -> None:
+    expected = HISTORIES[name](repo).lines
+    assert end(push_of(tool, repo)) == said(0, LOOKED)
+    assert stand_in.lines == expected
+
+
+@pytest.mark.scenario("hook", "New fork")
+def test_a_new_fork(tool: Tool, feat: Repository, stand_in: StandIn) -> None:
+    feat.add_remote("fork")
+    assert end(push_of(tool, feat, remote="fork")) == said(0, LOOKED)
+    assert stand_in.lines == {A: {5}}
+
+
+@pytest.mark.scenario("hook", "First push of a project")
+def test_the_first_push_of_a_project(
+    tool: Tool, tmp_path: Path, stand_in: StandIn
+) -> None:
+    """pre-commit names only the branch then."""
+    repo = repository(tmp_path / "demo", PROJECT)
+    repo.add_remote()
+    result = tool(*HOOK, cwd=repo.folder, env=told("", f"refs/heads/{MAIN}"))
+    assert end(result) == said(0, LOOKED)
+    assert stand_in.lines == {A: "all", B: "all"}
+    assert notices(result.err) == []
+
+
+@pytest.fixture
+def shallow(tmp_path: Path, repo: Repository) -> Repository:
+    """A clone with the last commit of `main`, and two commits on `feat` on top of it."""
+    repo.commit_lines(A, 1)
+    repo.push(MAIN)
+    source = f"file://{tmp_path / 'demo-origin.git'}"
+    repo.git("clone", "--quiet", "--depth", "1", source, "../shallow")
+    made = Repository(tmp_path / "shallow")
+    made.git("switch", "--quiet", "--create", FEAT)
+    made.commit_lines(A, 5)
+    made.commit_lines(B, 2)
+    return made
+
+
+@pytest.mark.scenario("hook", "Shallow clone")
+def test_a_shallow_clone(tool: Tool, shallow: Repository, stand_in: StandIn) -> None:
+    result = push_of(tool, shallow)
+    assert end(result) == said(0, LOOKED)
+    assert stand_in.lines == {A: {5}, B: {2}}
+    assert notices(result.err) == []
+
+
+def test_a_shallow_clone_without_a_commit_to_compare_with(
+    tool: Tool, shallow: Repository, stand_in: StandIn
+) -> None:
+    """As a CI has it that has fetched only one commit. What the notice names helps."""
+    shallow.git("update-ref", "-d", "refs/remotes/origin/HEAD")
+    shallow.git("update-ref", "-d", f"refs/remotes/origin/{MAIN}")
+    result = push_of(tool, shallow)
+    assert end(result) == said(0, LOOKED)
+    assert stand_in.lines == {A: "all", B: "all"}
+    assert notices(result.err) == [
+        "all lines of C and C++ count, because this shallow clone has no commit of a "
+        "remote to compare with; git fetch --unshallow gets what is missing"
+    ]
+    shallow.git("fetch", "--quiet", "--unshallow")
+    result = push_of(tool, shallow)
+    assert stand_in.lines == {A: {5}, B: {2}}
+    assert notices(result.err) == []
+
+
+@pytest.mark.scenario("hook", "File that git takes for a binary one")
+def test_a_file_that_git_takes_for_a_binary_one(
+    tool: Tool, repo: Repository, stand_in: StandIn
+) -> None:
+    repo.git("switch", "--quiet", "--create", FEAT)
+    repo.commit({".gitattributes": "*.cpp -diff\n", A: text(31)})
+    assert end(push_of(tool, repo)) == said(0, LOOKED)
+    assert stand_in.lines == {A: {31}}
+
+
+# --- Nothing to look at
+
+
+@pytest.mark.scenario("hook", "Only documents")
+def test_only_documents(
+    tool: Tool, repo: Repository, bare: dict[str, str], stand_in: StandIn
+) -> None:
+    repo.git("switch", "--quiet", "--create", FEAT)
+    repo.commit({"README.md": "1\n"})
+    repo.git("switch", "--quiet", MAIN)
+    repo.change(A, 1)
+    repo.git("add", A)
+    result = push_of(tool, repo, env=bare)
+    assert end(result) == nothing(": feat has no new or changed line of C or C++")
+    assert stand_in.lines is None
+    assert result.err.count("\n") == 1
+    assert not Path(bare["XDG_DATA_HOME"]).exists()
+
+
+@pytest.mark.scenario("hook", "Only removed lines")
+def test_only_removed_lines(tool: Tool, repo: Repository) -> None:
+    repo.git("switch", "--quiet", "--create", FEAT)
+    repo.commit({A: text(20)})
+    assert end(push_of(tool, repo)) == nothing(
+        ": feat has no new or changed line of C or C++"
+    )
+
+
+@pytest.mark.parametrize("folder", [".", "app", "app/src"])
+def test_a_project_in_a_folder(
+    folder: str, tool: Tool, tmp_path: Path, stand_in: StandIn
+) -> None:
+    """The line names the folder from the top of the repository, wherever the user is."""
+    files = {
+        f"{place}/{name}": PROJECT[name]
+        for place in ("app", "tool")
+        for name in PROJECT
+    }
+    repo = clone(tmp_path / "demo", {LISTS: NO_PROJECT, **files})
+    repo.git("switch", "--quiet", "--create", FEAT)
+    commit = repo.commit_lines(f"tool/{A}", 5)
+    options = ["--project", "app"] if folder == "." else []
+    result = tool(*HOOK, *options, cwd=repo.folder / folder, env=told(commit))
+    assert end(result) == nothing(
+        ": feat has no new or changed line of C or C++ in app"
+    )
+    assert end(push_of(tool, repo, "--project", "tool")) == said(0, LOOKED)
+    assert stand_in.lines == {f"tool/{A}": {5}}
+
+
+def test_a_commit_that_a_remote_has(tool: Tool, feat: Repository) -> None:
+    """Without a branch, as for a tag, the last line has the beginning of the commit."""
+    feat.push(FEAT)
+    commit = feat.git("rev-parse", "HEAD")
+    env = told(commit, "refs/tags/v1")
+    assert end(tool(*HOOK, cwd=feat.folder, env=env)) == said(
+        0,
+        f"nothing was looked at: {commit[:10]} has no new or changed line of C or C++; "
+        f"prek and pre-commit have named only {commit[:10]}",
+    )
+
+
+@pytest.mark.scenario("hook", "By hand without anything new")
+def test_by_hand_without_anything_new(tool: Tool, repo: Repository) -> None:
+    assert end(tool(*HOOK, cwd=repo.folder)) == said(
+        0,
+        "nothing was looked at: the work tree has no new or changed line of C or C++",
+    )
+
+
+@pytest.mark.scenario("hook", "Project without settings")
+def test_a_project_without_settings(
+    tool: Tool, repo: Repository, bare: dict[str, str], stand_in: StandIn
+) -> None:
+    repo.git("rm", "--quiet", TIDY_SETTINGS)
+    repo.commit()
+    HISTORIES["new branch"](repo)
+    why = (
+        f": no C or C++ source in {repo.folder} has settings for clang-tidy; put a "
+        ".clang-tidy, such as one with the line Checks: 'bugprone-*', into this folder"
+    )
+    assert end(push_of(tool, repo, env=bare)) == nothing(why)
+    assert end(tool(*HOOK, cwd=repo.folder, env=bare)) == said(
+        0, f"nothing was looked at{why}"
+    )
+    assert stand_in.lines is None
+    assert not Path(bare["XDG_DATA_HOME"]).exists()
+
+
+def test_a_source_without_settings(
+    tool: Tool, repo: Repository, bare: dict[str, str], stand_in: StandIn
+) -> None:
+    """Those beside it do not count for it, so clang-tidy is not even installed."""
+    repo.git("rm", "--quiet", TIDY_SETTINGS)
+    repo.commit({f"lib/{TIDY_SETTINGS}": CHECKS, "lib/c.cpp": "1\n"})
+    repo.push(MAIN)
+    HISTORIES["new branch"](repo)
+    assert end(push_of(tool, repo, env=bare)) == nothing(
+        f" in {A}: no changed source {NO_CHECK}"
+    )
+    assert stand_in.lines is None
+    assert not Path(bare["XDG_DATA_HOME"]).exists()
+
+
+def test_settings_that_switch_every_check_off(
+    tool: Tool, repo: Repository, stand_in: StandIn
+) -> None:
+    """A changed header needs a source with a check, a changed source its own settings."""
+    repo.commit({TIDY_SETTINGS: NO_CHECKS, f"lib/{TIDY_SETTINGS}": CHECKS})
+    repo.push(MAIN)
+    repo.git("switch", "--quiet", "--create", FEAT)
+    repo.commit({A: text(31), "src/a.h": "1\n"})
+    assert end(push_of(tool, repo)) == nothing(
+        f" in {A} and src/a.h: no source of the project {NO_CHECK}"
+    )
+    repo.commit({"lib/c.cpp": ""})
+    assert end(push_of(tool, repo)) == said(0, LOOKED)
+    assert stand_in.lines == {A: {31}, "src/a.h": {1}}
+    assert stand_in.with_checks == {repo.folder / "lib" / TIDY_SETTINGS}
+    repo.git("rm", "--quiet", "src/a.h")
+    repo.commit()
+    assert end(push_of(tool, repo)) == nothing(f" in {A}: no changed source {NO_CHECK}")
+
+
+def test_a_project_of_headers(tool: Tool, tmp_path: Path) -> None:
+    repo = clone(tmp_path / "demo", {LISTS: HEAD, TIDY_SETTINGS: CHECKS})
+    repo.git("switch", "--quiet", "--create", FEAT)
+    repo.commit({"a.h": "1\n"})
+    assert end(push_of(tool, repo)) == nothing(
+        f": no file in {repo.folder} counts: it has no C or C++ source, or git ignores "
+        "it; see .gitignore"
+    )
+
+
+# --- The work tree of the pushed commit
+
+
+@pytest.mark.scenario("hook", "Another branch")
+def test_another_branch(tool: Tool, feat: Repository, stand_in: StandIn) -> None:
+    feat.git("switch", "--quiet", MAIN)
+    assert end(push_of(tool, feat)) == said(
+        1,
+        f"feat is pushed, but another commit is checked out{START}switch to it first "
+        "with git switch feat, and push again",
+    )
+    assert stand_in.lines is None
+
+
+@pytest.mark.scenario("hook", "First push of another branch")
+def test_the_first_push_of_another_branch(
+    tool: Tool, repo: Repository, tmp_path: Path
+) -> None:
+    repo.git("switch", "--quiet", "--create", "topic")
+    repo.commit_lines(A, 5)
+    repo.git("switch", "--quiet", MAIN)
+    env = told("", "refs/heads/topic", remote=f"file://{tmp_path}/other.git")
+    assert end(tool(*HOOK, cwd=repo.folder, env=env)) == said(
+        1,
+        f"topic is pushed, but another commit is checked out{START}switch to it first "
+        "with git switch topic, and push again",
+    )
+
+
+@pytest.mark.scenario("hook", "Staged change of the settings")
+def test_a_staged_change_of_the_settings(
+    tool: Tool, tmp_path: Path, bare: dict[str, str]
+) -> None:
+    files = {f"app/{name}": PROJECT[name] for name in (LISTS, A)}
+    repo = clone(tmp_path / "demo", {TIDY_SETTINGS: CHECKS, **files})
+    repo.git("switch", "--quiet", "--create", FEAT)
+    repo.commit_lines(f"app/{A}", 5)
+    write(repo.folder, {TIDY_SETTINGS: NO_CHECKS})
+    repo.git("add", TIDY_SETTINGS)
+    # This comes before the settings are read, so clang-tidy is not needed.
+    assert end(push_of(tool, repo, "--project", "app", env=bare)) == said(
+        1, f"{TIDY_SETTINGS} is not as in the pushed commit{START}{STASH}"
+    )
+
+
+def test_a_change_in_a_project_without_settings(tool: Tool, repo: Repository) -> None:
+    """The work tree comes first: the settings can be what the user has changed."""
+    HISTORIES["new branch"](repo)
+    repo.git("rm", "--quiet", TIDY_SETTINGS)
+    assert end(push_of(tool, repo)) == said(
+        1, f"{TIDY_SETTINGS} is not as in the pushed commit{START}{STASH}"
+    )
+
+
+@pytest.mark.scenario("hook", "Submodule of another commit")
+def test_a_submodule_of_another_commit(
+    tool: Tool, repo: Repository, tmp_path: Path
+) -> None:
+    library = clone(tmp_path / "library", {"lib.h": "1\n"})
+    library.commit({"lib.h": "2\n"})
+    library.push(MAIN)
+    repo.git("switch", "--quiet", "--create", FEAT)
+    source = str(tmp_path / "library-origin.git")
+    repo.git("submodule", "--quiet", "add", source, "lib")
+    repo.commit_lines(A, 5)
+    Repository(repo.folder / "lib").git("switch", "--quiet", "--detach", "HEAD~1")
+    assert end(push_of(tool, repo)) == said(
+        1,
+        f"the submodule lib is not at the commit that the pushed one names{START}commit "
+        "it, or take it back with git submodule update, and push again",
+    )
+
+
+@pytest.mark.scenario("hook", "Forgotten settings")
+def test_forgotten_settings(tool: Tool, feat: Repository, stand_in: StandIn) -> None:
+    write(feat.folder, {f"src/{TIDY_SETTINGS}": NO_CHECKS})
+    assert end(push_of(tool, feat)) == said(
+        1,
+        f"src/{TIDY_SETTINGS} is new, and git neither knows nor ignores it, so the push "
+        "would come without these settings; add it to git and commit it, or let git "
+        "ignore it",
+    )
+    assert stand_in.lines is None
+
+
+@pytest.mark.scenario("hook", "Source that is not on the disk")
+def test_a_source_that_is_not_on_the_disk(tool: Tool, feat: Repository) -> None:
+    feat.git("sparse-checkout", "set", "docs")
+    assert end(push_of(tool, feat)) == said(
+        1,
+        f"{A} is not on the disk{START}add its folder with git sparse-checkout add, and "
+        "push again",
+    )
+
+
+# --- By hand
+
+
+def test_by_hand_the_files_on_the_disk_count(
+    tool: Tool, repo: Repository, stand_in: StandIn, temporary: Path
+) -> None:
+    """Staged or not, and whatever git does not know: nothing of it refuses anything.
+
+    Git gets a copy of the index, and what it writes stays there.
+    """
+    repo.change(A, 5)
+    repo.git("add", A)
+    repo.change(B, 3)
+    write(repo.folder, {"src/new.cpp": "1\n", f"src/{TIDY_SETTINGS}": CHECKS})
+    write(repo.folder, {"used.h": ""})
+    stand_in.used = frozenset({repo.folder / "used.h"})
+    stand_in.act = lambda: repo.change(B, 4)
+    git = repo.folder / ".git"
+    before = snapshot(git)
+    result = tool(*HOOK, cwd=repo.folder)
+    assert end(result) == said(0, LOOKED)
+    assert stand_in.lines == {A: {5}, B: {3}, "src/new.cpp": "all"}
+    assert snapshot(git) == before
+
+
+# --- After the look
+
+
+def test_a_change_during_the_look(
+    tool: Tool, feat: Repository, stand_in: StandIn
+) -> None:
+    """Nobody can trust the result, so its line does not come."""
+    stand_in.act = lambda: feat.change(B, 1)
+    stand_in.error = ToolError("a finding")
+    assert end(push_of(tool, feat)) == said(
+        1, f"{B} is not as in the pushed commit{AT_END}{STASH}"
+    )
+
+
+def test_a_used_file_that_git_does_not_know(
+    tool: Tool, feat: Repository, stand_in: StandIn
+) -> None:
+    """The first by its name. One that is new and was not used does not matter."""
+
+    def write_more() -> None:
+        write(feat.folder, {"src/b.h": "", "src/a.h": "", "src/0.h": ""})
+
+    stand_in.act = write_more
+    stand_in.used = frozenset(feat.folder / f"src/{name}" for name in ("b.h", "a.h"))
+    stand_in.used |= {feat.folder / A}
+    stand_in.error = ToolError("a finding")
+    assert end(push_of(tool, feat)) == said(
+        1,
+        "src/a.h is new, and git neither knows nor ignores it, so the push would come "
+        "without this file, which was used here; add it to git and commit it, or let "
+        "git ignore it",
+    )
+    write(feat.folder, {".git/info/exclude": "*.h\n"})
+    assert end(push_of(tool, feat)) == said(1, "a finding")
+
+
+# --- What cannot be done
+
+
+@pytest.mark.scenario("hook", "Repository that git refuses")
+def test_a_repository_that_git_refuses(
+    tool: Tool,
+    feat: Repository,
+    stand_in: StandIn,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    result = push_of(tool, feat)
+    assert end(result) == said(
+        1, f"git cannot read the repository of {feat.folder}; see its message above"
+    )
+    assert complaint(feat.folder, "status") in result.err
+    assert stand_in.lines is None
+
+
+def test_a_commit_that_is_not_there(tool: Tool, feat: Repository) -> None:
+    commit = "2" * 40
+    assert end(tool(*HOOK, cwd=feat.folder, env=told(commit))) == said(
+        1,
+        f"the runner of the hook says that {commit} is pushed, but this clone has no "
+        "such commit; push a commit that is there",
+    )
+
+
+@not_as_root
+def test_an_index_that_cannot_be_read(
+    tool: Tool, feat: Repository, temporary: Path
+) -> None:
+    index = feat.folder / ".git/index"
+    index.chmod(0)
+    assert end(tool(*HOOK, cwd=feat.folder)) == said(
+        1,
+        f"cannot copy {index}: Permission denied; allow reading it, or make room in the "
+        "temporary folder",
+    )
+
+
+def test_a_stop_while_git_compares(
+    tool: Tool, feat: Repository, temporary: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing is left of the copy of the index then either."""
+
+    def stop(_git: Git, _push: Push, _project: Path, index: Path) -> NoReturn:
+        index.write_bytes(b"")
+        assert index.is_relative_to(temporary)
+        raise Stopped(signal.SIGTERM)
+
+    monkeypatch.setattr(hooking, "added_lines", stop)
+    assert end(tool(*HOOK, cwd=feat.folder)) == said(1, "stopped by SIGTERM")
+
+
+def test_a_project_outside_of_a_repository(tool: Tool, tmp_path: Path) -> None:
+    project = write_project(tmp_path / "demo")
+    assert end(tool(*HOOK, cwd=project)) == said(
+        2,
+        f"{project} is in no git repository, and only git tells which files of a folder "
+        "count; git init makes it one",
+    )
+
+
+def test_a_computer_without_git(tool: Tool, feat: Repository, tmp_path: Path) -> None:
+    result = tool(*HOOK, cwd=feat.folder, env={"PATH": str(tmp_path / "none")})
+    assert end(result) == said(
+        3,
+        "git is not there, and only git tells which files of a folder count; install git",
+    )
+
+
+def test_a_computer_without_uv(
+    tool: Tool, feat: Repository, bare: dict[str, str], stand_in: StandIn
+) -> None:
+    result = push_of(tool, feat, env=bare)
+    assert (result.status, stand_in.lines) == (3, None)
+    assert result.last.startswith("devflow4qt: uv is not there; install it: ")
+
+
+def test_broken_settings(tool: Tool, feat: Repository, stand_in: StandIn) -> None:
+    """Those of a source that the push does not change matter only for a header."""
+    feat.commit({"lib/c.cpp": "", f"lib/{TIDY_SETTINGS}": "Checkz: '*'\n"})
+    assert end(push_of(tool, feat)) == said(0, LOOKED)
+    stand_in.lines = None
+    feat.commit({"src/a.h": "1\n"})
+    result = push_of(tool, feat)
+    settings = feat.folder / "lib" / TIDY_SETTINGS
+    assert (result.status, stand_in.lines) == (2, None)
+    assert result.last.startswith(
+        f"devflow4qt: clang-tidy 23.1.8 does not accept {settings}; "
+    )
+
+
+# --- A dry run
+
+
+def test_a_dry_run(
+    tool: Tool, feat: Repository, bare: dict[str, str], stand_in: StandIn
+) -> None:
+    """It names the files first, and goes on without what is missing."""
+    names = ["src/new file.cpp", *(f"src/{number}.h" for number in range(10, 25))]
+    write(feat.folder, dict.fromkeys(names, "1\n"))
+    del bare["PATH"], bare["UV"]
+    before = snapshot(feat.folder)
+    result = tool(*HOOK, "--dry-run", cwd=feat.folder, env=bare)
+    assert end(result) == said(0, LOOKED)
+    files = sorted([A, *names])
+    assert result.err.splitlines()[: len(files)] == [
+        f"devflow4qt: {name} has new or changed lines" for name in files
+    ]
+    assert notices(result.err) == [
+        "only a real run can find out whether clang-tidy accepts the settings, because "
+        "it is not installed yet"
+    ]
+    assert "clang-tidy==23.1.8" in result.out
+    assert snapshot(feat.folder) == before
+    assert not Path(bare["XDG_DATA_HOME"]).exists()
+
+
+def test_a_dry_run_for_a_push(tool: Tool, feat: Repository, stand_in: StandIn) -> None:
+    """What would refuse the push is an answer of a dry run, and no failure of it."""
+    assert end(push_of(tool, feat, "--dry-run")) == said(0, LOOKED)
+    feat.git("switch", "--quiet", MAIN)
+    result = push_of(tool, feat, "--dry-run")
+    assert result.err.splitlines() == [
+        f"devflow4qt: {A} has new or changed lines",
+        "devflow4qt: a real run would fail: feat is pushed, but another commit is "
+        f"checked out{START}switch to it first with git switch feat, and push again",
+    ]
+    assert result.status == 0
+
+
+# --- The arguments
+
+
+def test_the_arguments_of_a_run(
+    tool: Tool, feat: Repository, stand_in: StandIn
+) -> None:
+    """A line that repeats the run has all of them, and the hook."""
+    options = ("--project", "demo", "--qt-path", "Qt", "-DA=1", "--jobs", "2")
+    env = told(feat.git("rev-parse", FEAT))
+    top = feat.folder.parent
+    assert tool(*HOOK, *options, cwd=top, env=env).status == 0
+    assert stand_in.given is not None
+    line = f"devflow4qt hook {' '.join(options)} pre-push"
+    assert suggest(stand_in.given) == line
+    assert tool(*line.split()[1:], cwd=top, env=env).status == 0
+
+
+@pytest.mark.parametrize(
+    ("words", "problem"),
+    [
+        ([], "the following arguments are required: HOOK"),
+        (["commit"], "argument HOOK: invalid choice: 'commit' "),
+        (["pre-push", "origin"], "unrecognized arguments: origin"),
+    ],
+)
+def test_what_is_no_hook(
+    words: list[str], problem: str, tool: Tool, feat: Repository
+) -> None:
+    result = tool("hook", *words, cwd=feat.folder)
+    assert result.status == 2
+    assert result.last.startswith(f"devflow4qt: {problem}")
+    assert result.last.endswith("; see devflow4qt hook --help")
