@@ -314,7 +314,7 @@ both and how to go on.
 ### Requirement: Folders that are not used
 The tool SHALL configure only in a folder that is new or empty, or that belongs to this project, links resolved. The folder `build/` of the project counts as empty when it holds
 only other build folders of the project. The tool SHALL change nothing in any other folder, in one that holds the project, or in one that
-`docs/project-interface.md` reserves, end with 2, and name the reason and a way that works. It SHALL build nothing in a folder with several configurations.
+`docs/project-interface.md` reserves for another command, end with 2, and name the reason and a way that works. It SHALL build nothing in a folder with several configurations.
 
 #### Scenario: Folder of another project
 - **WHEN** a preset names a folder outside of the project in which another project was built
@@ -337,7 +337,7 @@ only other build folders of the project. The tool SHALL change nothing in any ot
 - **THEN** nothing is built, the exit status is 2, and the output shows the commands of plain CMake for it
 
 ### Requirement: Commands that remove a folder
-The tool SHALL NOT remove a build folder itself. It SHALL show a command that does so only for a folder in the project that is a build of this project and holds
+`build`, and every command that builds in the same folders, SHALL NOT remove or empty one itself. It SHALL show a command that does so only for a folder in the project that is a build of this project and holds
 no other build folder, no folder that the tool keeps for itself, no file that git knows, and nothing that the command itself needs. The message SHALL say that everything in the folder is removed.
 
 #### Scenario: Folder around other builds

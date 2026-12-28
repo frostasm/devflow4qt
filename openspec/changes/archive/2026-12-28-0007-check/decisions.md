@@ -1,6 +1,6 @@
 # Decisions
 
-What the decisions of the owner left open, decided with [docs/goal.md](../../../docs/goal.md). "Tried" means with clang-tidy 18.1.3 and 23.1.8, GCC 13.3, CMake 4.4.5 and Qt 6.8.3 on Linux, in a small project and in KeePassXC 2.8.0. The status of all is `proposed` until the owner has read them.
+What the decisions of the owner left open, decided with [docs/goal.md](../../../../docs/goal.md). "Tried" means with clang-tidy 18.1.3 and 23.1.8, GCC 13.3, CMake 4.4.5 and Qt 6.8.3 on Linux, in a small project and in KeePassXC 2.8.0. The status of all is `proposed` until the owner has read them.
 
 | ID | Decision | Reason | Who | Undo |
 |---|---|---|---|---|
