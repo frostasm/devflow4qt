@@ -30,6 +30,7 @@ from devflow4qt.output import Output, ToolError, listed, shown, write
 from devflow4qt.process import Command, NoAnswerError, ask_bytes
 from devflow4qt.programs import CLANG_TIDY, find_programs
 from devflow4qt.sources import (
+    ABOVE,
     Group,
     Kind,
     LeftOut,
@@ -104,7 +105,7 @@ class ClangTidyPart:
 
         Raises:
             Stopped: A signal has asked the tool to stop.
-            LeftOutError: The settings of each source switch off every check.
+            LeftOutError: No source has settings that switch a check on.
             ToolError: With `Status.WRONG` for settings that clang-tidy does not accept; or
                 it cannot be found, installed or started.
         """
@@ -127,7 +128,10 @@ class ClangTidyPart:
             if not self._settings[settings].has_checks
         ]
         if len(others) == len(self._sources):
-            raise LeftOutError(f"each source is {_NO_CHECKS}")
+            # Others can have no settings at all, so this does not speak of each source.
+            reason = f"no C or C++ source has a {_SETTINGS} that switches a check on, {ABOVE}"
+            helps = "one with the line Checks: 'bugprone-*' in this folder does it"
+            raise LeftOutError(reason, f"{reason}; {helps}")
         self._leave_out(others, _NO_CHECKS)
 
     def needed(self) -> Iterable[Path]:

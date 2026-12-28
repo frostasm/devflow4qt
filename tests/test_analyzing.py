@@ -355,10 +355,18 @@ def test_a_repository_that_git_refuses(
     assert "dubious ownership" in capsys.readouterr().err
 
 
-def test_only_code_of_others(demo: Demo) -> None:
-    demo.write(SETTINGS, NO_CHECKS)
-    reason = "each source is below a .clang-tidy that switches off every check"
-    assert left_out(demo) == (reason, reason)
+@pytest.mark.parametrize("place", ["", "third_party/"])
+def test_settings_without_a_check(place: str, demo: Demo) -> None:
+    """Also when only those for code of others are left, and the sources have none."""
+    demo.write("third_party/t.cpp", "")
+    (demo.folder / SETTINGS).unlink()
+    demo.write(f"{place}{SETTINGS}", NO_CHECKS)
+    reason = (
+        "no C or C++ source has a .clang-tidy that switches a check on, in its folder or "
+        "above it in the repository"
+    )
+    helps = "one with the line Checks: 'bugprone-*' in this folder does it"
+    assert left_out(demo) == (reason, f"{reason}; {helps}")
 
 
 # --- The settings

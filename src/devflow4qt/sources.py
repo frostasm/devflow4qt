@@ -187,13 +187,13 @@ _NAME_FILES: Final = _Advice(
     instead=", or name only files that are there",  # which needs no git
 )
 
-_ABOVE: Final = "in its folder or above it in the repository"
+ABOVE: Final = "in its folder or above it in the repository"
 _WORDS: Final = {
     Kind.FORMAT: _Words(
         empty=_EMPTY,
         lacking=(
             "no C or C++ file has a .clang-format, and no CMake file a .gersemirc, "
-            f"{_ABOVE}"
+            f"{ABOVE}"
         ),
         no_settings=(
             "no file in {project} has settings for its formatter; put a .clang-format "
@@ -203,7 +203,7 @@ _WORDS: Final = {
     ),
     Kind.CLANG_TIDY: _Words(
         empty="it has no C or C++ source, or git ignores it; see .gitignore",
-        lacking=f"no C or C++ source has a .clang-tidy {_ABOVE}",
+        lacking=f"no C or C++ source has a .clang-tidy {ABOVE}",
         no_settings=(
             "no C or C++ source in {project} has settings for clang-tidy; put a "
             ".clang-tidy, such as one with the line Checks: 'bugprone-*', into this "
