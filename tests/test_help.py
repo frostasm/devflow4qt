@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 from importlib.metadata import metadata
 from pathlib import Path
 
@@ -78,7 +79,7 @@ def test_the_overview(tool: Tool, tmp_path: Path) -> None:
     assert (asked.status, asked.err) == (0, "")
     assert bare == asked
     assert list(empty.iterdir()) == []
-    for command in ("run", "check", "format"):
+    for command in ("run", "check", "format", "hook pre-push"):
         assert f"devflow4qt {command}" in examples(asked.out)
     # What the tool installs for itself.
     about = " ".join(asked.out.split())
@@ -94,8 +95,9 @@ def test_the_overview(tool: Tool, tmp_path: Path) -> None:
     ]
     # Who has seen that a build can remove files wants to know who removes a folder.
     assert (
-        "Only check empties build folders, its own below build/check. The tool never "
-        "removes a build folder: delete one that you do not need any more."
+        "Only check and hook empty build folders, their own ones in build/check and "
+        "build/pre-push. The tool never removes a build folder: delete one that you do "
+        "not need any more."
     ) in about
     statuses = asked.out.partition("\nexit status:\n")[2].partition("\n\n")[0]
     assert re.findall(r"^  (\d)  \S", statuses, re.MULTILINE) == [
@@ -407,3 +409,40 @@ def test_the_line_of_the_help_for_changed_files(
     for name, code in before.items():
         assert (project / name).read_text(encoding="utf-8") == code, name
     assert not (project / "src/removed.cpp").exists()
+
+
+def test_what_the_help_of_hook_says(tool: Tool, tmp_path: Path) -> None:
+    """The points of the requirement, and what somebody needs after a refusal."""
+    text = tool("hook", "--help", cwd=tmp_path).out
+    described = text.partition("\npositional arguments:")[0]
+    said = " ".join(described.split())
+    for sentence in (
+        "prek install",
+        "A file without them is left out and refuses nothing",
+        "git ls-remote https://github.com/frostasm/devflow4qt",
+        'the last line that begins with "devflow4qt:" says why and what helps',
+        "The hook can empty this folder in any run, and you can delete it at any time when "
+        "no hook is running.",
+        "prek and pre-commit can take changes that are not staged out of your files until "
+        "the hooks have ended. Do not edit files meanwhile: what you save can be lost.",
+        "SKIP=devflow4qt-pre-push git push",
+        '"git push --no-verify" leaves out every hook for a push, also that of Git LFS, '
+        "without which the files of LFS are not sent.",
+        "prek run --hook-stage pre-push devflow4qt-pre-push",
+    ):
+        assert sentence in said, sentence
+    # What is not there yet has no place in it.
+    assert "setup hooks" not in said
+
+
+def test_the_readme_has_the_configuration_of_the_help(
+    tool: Tool, tmp_path: Path
+) -> None:
+    readme = Path(__file__).parents[1] / "README.md"
+    (block,) = re.findall(
+        r"^```yaml\n(.+?)^```$",
+        readme.read_text(encoding="utf-8"),
+        re.MULTILINE | re.DOTALL,
+    )
+    text = tool("hook", "--help", cwd=tmp_path).out
+    assert f"\n\n{textwrap.indent(block, '  ')}\n" in text

@@ -27,31 +27,116 @@ from devflow4qt.work_tree import check_settings_known, check_work_tree, unknown_
 
 PRE_PUSH: Final = "pre-push"  # the only hook so far
 
-SUMMARY: Final = "look at the lines of a push with clang-tidy, as a hook of git"
+SUMMARY: Final = "look at new lines with clang-tidy, by hand or in each git push"
 
 # The help of the command, beside its options.
 DESCRIPTION: Final = """\
 Look with clang-tidy at the lines of C and C++ that a push brings, and refuse
-the push when there is an error in them.
+the push when there is an error in them. git starts this through prek or
+pre-commit, two programs that manage hooks; you can also start it by hand.
 
-prek and pre-commit start the hook pre-push during "git push". You can start
-it by hand too, at any time: then it looks at the files on the disk, also at
-what is not committed yet, and refuses nothing. The exit status is 1 when
-there is an error.
+To switch it on for a project, write this into .pre-commit-config.yaml in the
+root of the git repository. A second hook then formats the files of a commit:
 
-A line counts when it is new against the newest commits that the remotes have,
-as this clone knows them. A .clang-tidy in the folder of a source or above it,
-up to the root of the git work tree, switches the hook on, and its
-WarningsAsErrors says what is an error; without it every finding is one. When
-no line of C or C++ is new, or no check is switched on, nothing is configured,
-and the push is not refused.
+  default_install_hook_types: [pre-commit, pre-push]
+  default_language_version:
+    python: python3.12
+  repos:
+    - repo: https://github.com/frostasm/devflow4qt
+      rev: TAG-OR-COMMIT
+      hooks:
+        - id: devflow4qt-format
+        - id: devflow4qt-pre-push
 
-In a push the files on the disk have to be those of the pushed commit, or the
-push is refused: switch to the branch, and put other changes away before.
+rev is the version of devflow4qt: a tag, or the full hash of a commit. This
+prints them: git ls-remote https://github.com/frostasm/devflow4qt
+Then install both hooks, once in each clone:
 
-The project is configured in build/pre-push, and only what the sources need
-before they are compiled is built there, such as generated headers. The tool
-changes nothing else in the project, and nothing in the repository."""
+  uv tool install prek
+  prek install
+
+"pre-commit install" does the same, but needs the Python that the file names,
+3.12 or newer, on the computer; prek gets one by itself.
+
+A project in a folder of the repository, here app, is named in both hooks. For
+a second project add both once more, with its folder:
+
+      hooks:
+        - id: devflow4qt-format
+          args: [--project, app, --]
+        - id: devflow4qt-pre-push
+          args: [--project, app]
+
+"git commit" then formats the C, C++ and CMake files of the commit, as
+"devflow4qt format" does. When a file has changed, the commit is refused: look
+at the change, stage it with git add, and commit again.
+
+"git push" then looks at the new lines. A line is new when the newest commits
+of the remotes, as this clone knows them, do not have it; in the first push of
+a project all lines are new. The push is refused, and the last line that
+begins with "devflow4qt:" says why and what helps, when
+
+  - clang-tidy finds an error in a new line, or one with a note there. Every
+    finding is an error, unless WarningsAsErrors in .clang-tidy names those
+    that are
+  - clang cannot read a source that has to be looked at
+  - the files on the disk are not those of the pushed commit, because another
+    branch is checked out, or a change is staged and not committed
+  - a file that was used is new, and neither in git nor ignored by it
+  - something is missing, such as a compiler or a Qt
+
+The settings are .clang-format, .gersemirc and .clang-tidy, each in the folder
+of a file or above it, up to the root of the repository. A file without them
+is left out and refuses nothing, and so is one that the build does not use. A
+header is looked at through one source that includes it.
+
+By hand, "devflow4qt hook pre-push" looks at the new lines of the files on the
+disk, also at those that are not committed yet. So after a refusal correct the
+line, start this until it ends with 0, commit, and push again. Without
+devflow4qt in your PATH use prek, which leaves out what is not staged:
+
+  prek run --hook-stage pre-push devflow4qt-pre-push
+
+During a commit and a push, prek and pre-commit can take changes that are not
+staged out of your files until the hooks have ended. Do not edit files
+meanwhile: what you save can be lost. The output comes only at the end.
+
+The first push of a clone can take minutes, and so can one with many files. A
+server can close the connection meanwhile. For ssh these lines in
+~/.ssh/config keep it open:
+
+  Host *
+    ServerAliveInterval 30
+
+The project is configured in build/pre-push, with the Qt of build/dev and the
+preset strict-gcc of the project, if they are there. Only what the sources
+need before they are compiled is built, such as generated headers, and it
+stays for the next push. The hook can empty this folder in any run, and you
+can delete it at any time when no hook is running. The tool changes nothing
+else in the project, and nothing in the repository. -D and --qt-path count
+only for one start; "devflow4qt build --qt-path FOLDER" chooses the Qt of a
+new build/dev, and so that of all pushes.
+
+To push without this one hook, name it in SKIP:
+
+  SKIP=devflow4qt-pre-push git push
+
+No later push looks at these lines, because the remote has them then.
+"git push --no-verify" leaves out every hook for a push, also that of Git LFS,
+without which the files of LFS are not sent.
+
+The hook does not see
+
+  - what is outside of the new lines, such as an old call of a function that
+    has changed
+  - more than one branch of a push: prek and pre-commit name only one, and the
+    last line of the hook says which
+  - lines that a remote has got without the hook
+  - headers that only clang includes, by #ifdef __clang__: the compiler of the
+    build says which source includes a header
+
+"devflow4qt check clang-tidy" looks at all sources of the build. Let a CI run
+it."""
 EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
   {COMMAND} hook {PRE_PUSH}

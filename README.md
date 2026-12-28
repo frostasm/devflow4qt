@@ -17,7 +17,7 @@ for it but a `CMakeLists.txt` that asks for Qt 6; what else the tool uses when i
 | `build`, `test`, `run` | build the project, run its tests, start its program |
 | `format`, `check` | format the files, run all checks |
 | `install` | install what was built into a folder; with `--with-qt` also what a program needs of Qt, so that it starts on a computer without Qt |
-| `hook` | what the commit hooks start |
+| `hook` | what git starts in every push, and a user by hand: look only at the new lines |
 
 It does not replace CMake. Plain CMake, CTest and an editor stay a full way to work, in the same
 folders and with the presets of the project, and the tool prints the commands with which it builds. Every developer
@@ -38,7 +38,7 @@ for that. A Qt on the computer that fits is used as it is. Otherwise
 
 ## Status
 
-In preparation: nothing is released yet. `build`, `test`, `run`, `format` and `check` work on Linux, the other commands are still to come.
+In preparation: nothing is released yet. `build`, `test`, `run`, `format`, `check` and `hook` work on Linux, the other commands are still to come.
 
 ## Build a project
 
@@ -153,6 +153,40 @@ failed and what nobody has looked at:
   settings that `format` knows for it.
 
 `devflow4qt check --help` has the rest.
+
+## Hooks for commits and pushes
+
+git can start two parts of this by itself: one hook formats the files of every commit, the other one looks with clang-tidy at the lines that a
+push brings. A project takes them with [prek](https://github.com/j178/prek) or [pre-commit](https://pre-commit.com). This is the
+`.pre-commit-config.yaml` for it, in the root of the repository:
+
+```yaml
+default_install_hook_types: [pre-commit, pre-push]
+default_language_version:
+  python: python3.12
+repos:
+  - repo: https://github.com/frostasm/devflow4qt
+    rev: TAG-OR-COMMIT
+    hooks:
+      - id: devflow4qt-format
+      - id: devflow4qt-pre-push
+```
+
+`rev` is a tag of this repository, or the full hash of a commit as long as there is no release. `prek install`, once in each clone, installs both:
+
+| Command | What happens |
+|---|---|
+| `git commit` | formats the C, C++ and CMake files of the commit. When one has changed, the commit is refused: look at the change, add it, and commit again |
+| `git push` | looks at the new lines of C and C++, and refuses the push when there is an error in them |
+| `devflow4qt hook pre-push` | looks at the new lines by hand, also at those that are not committed yet |
+
+- The settings are those of `format` and `check`. A file without them is left out and refuses nothing.
+- Old lines do not count, so a project with many old findings can begin at once. `devflow4qt check clang-tidy`, such as in the CI, looks at all sources.
+- A push does not build the project. It configures it in `build/pre-push`, and makes only what a source needs before it is compiled, such as
+  generated headers. The first push takes the longest. **The hook can empty this folder in any run**, so keep nothing there.
+- prek and pre-commit can take changes that are not staged out of your files until the hooks have ended. Do not edit files meanwhile: what you save can be lost.
+
+`devflow4qt hook --help` has the rest, also for a project in a folder of its repository, how to leave out one hook, and what the hook does not see.
 
 ## Start it in a project
 

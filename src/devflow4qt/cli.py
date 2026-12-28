@@ -52,9 +52,9 @@ _ABOUT: Final = """\
 It installs CMake, Ninja, clang-format, gersemi and clang-tidy when it needs
 them, with uv into ~/.local/share/devflow4qt, or below XDG_DATA_HOME, and
 prints the commands that install, build and test. It builds in the folder
-build/ of a project. Only check empties build folders, its own below
-build/check. The tool never removes a build folder: delete one that you do not
-need any more."""
+build/ of a project. Only check and hook empty build folders, their own ones
+in build/check and build/pre-push. The tool never removes a build folder:
+delete one that you do not need any more."""
 _EXAMPLES: Final = f"""\
 examples, in the folder of a project or below it:
   {COMMAND} build
@@ -67,6 +67,9 @@ examples, in the folder of a project or below it:
       format its C, C++ and CMake files
   {COMMAND} check
       run all checks that the project switches on, in new builds
+  {COMMAND} hook pre-push
+      look with clang-tidy only at new lines; its help says how git starts
+      this in every push, and format in every commit
   {COMMAND} build --help
       every option of build
 """

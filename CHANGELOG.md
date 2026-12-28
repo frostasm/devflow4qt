@@ -54,10 +54,21 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     step has a line about its result, and after a failure the output has a command that looks only at this error again.
   - `CXXFLAGS`, `ASAN_OPTIONS`, `GTEST_FILTER` and other variables of the caller that could hide an error do not count, and ccache answers nothing.
   - A finding of clang-tidy counts when it is in a file of the project, also in a header, and not in one that `moc` or `uic` has made.
+- `devflow4qt hook pre-push` looks with clang-tidy at the lines of C and C++ that a push brings, and refuses the push when there is an error in
+  them, on Linux. Started by hand it looks at the files on the disk:
+  - prek and pre-commit can take it from this repository as the hook `devflow4qt-pre-push`, and with it `devflow4qt-format`, which formats the
+    files of a commit.
+  - A line counts when it is new against the newest commits of the remotes, as the clone knows them. Without such a line, or without a
+    `.clang-tidy`, clang-tidy looks at nothing.
+  - It configures the project in `build/pre-push`, with the preset `strict-gcc` and the Qt of `build/dev` when they are there, and makes only what
+    the sources need before they are compiled. What was made stays for the next push.
+  - A changed header is looked at through one source that includes it.
+  - A push is refused too when the files on the disk are not those of the pushed commit, when a file that was used is neither in git nor
+    ignored by it, and when the hook cannot look at the lines.
 - The tool installs CMake 4.4.5, Ninja 1.13.2, clang-format 23.1.8, clang-tidy 23.1.8 and gersemi 0.30.0 for itself with uv, when a run needs
   them. A project can choose other versions in the group `dev` of its `pyproject.toml`, for gersemi 0.28.0 or newer, for clang-tidy 15 or newer.
 - Of [what the tool uses of a project](docs/project-interface.md), `build` uses the folder of the project, the presets, the versions
   of CMake and Ninja, and the build folders with their `devflow4qt-info.txt`. `test` uses the same, and the tests that are registered
   for CTest with their labels. `run` uses the same as `build`, and the programs with their rule for the installation. `format` uses the
   folder of the project, the files that git names, the settings of the formatters and their versions. `check` uses all of this but the
-  programs, and `.clang-tidy`.
+  programs, and `.clang-tidy`. `hook` uses the build `strict-gcc` and `.clang-tidy` as `check` does, and the commits and the remotes of git.

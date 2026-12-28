@@ -4,6 +4,7 @@ A stand-in takes the place of the build and of the look at the sources: it notes
 that count, and ends the run as a test wants it.
 """
 
+import re
 import shutil
 import signal
 from collections.abc import Callable, Iterator, Mapping
@@ -12,6 +13,10 @@ from pathlib import Path
 from typing import Final, NoReturn
 
 import pytest
+from pre_commit.clientlib import (  # type: ignore[import-untyped]
+    load_config,
+    load_manifest,
+)
 
 from devflow4qt import hooking
 from devflow4qt.changed_lines import ALL, Lines
@@ -723,3 +728,59 @@ def test_what_is_no_hook(
     assert result.status == 2
     assert result.last.startswith(f"devflow4qt: {problem}")
     assert result.last.endswith("; see devflow4qt hook --help")
+
+
+# --- The help
+
+
+@pytest.mark.scenario("hook", "Help")
+def test_the_example_for_the_configuration(tool: Tool, tmp_path: Path) -> None:
+    """pre-commit reads it, and it names both hooks and lets one command install them."""
+    text = tool("hook", "--help", cwd=tmp_path).out
+    # The lines that belong to an example are indented, and no line in it is empty.
+    whole = re.search(
+        r"^  default_install_hook_types:.*\n(?:  .*\n)*", text, re.MULTILINE
+    )
+    assert whole
+    lines = re.compile(r"^(?P<hooks> +hooks:\n)(?: +.*\n)*", re.MULTILINE)
+    folder = lines.search(text, whole.end())
+    assert folder
+    offered = load_manifest(Path(__file__).parents[1] / ".pre-commit-hooks.yaml")
+    ids = [hook["id"] for hook in offered]
+    before = whole[0].partition(folder["hooks"])[0]
+
+    file = tmp_path / ".pre-commit-config.yaml"
+    file.write_text(whole[0], encoding="utf-8")
+    config = load_config(str(file))
+    kinds = config["default_install_hook_types"]
+    assert kinds == [stage for hook in offered for stage in hook["stages"]]
+    assert config["default_language_version"]["python"] == "python3.12"
+    (source,) = config["repos"]
+    assert source["repo"] == "https://github.com/frostasm/devflow4qt"
+    assert source["hooks"] == [{"id": name} for name in ids]
+
+    # The part for a project in a folder takes the place of the same lines.
+    file.write_text(before + folder[0], encoding="utf-8")
+    (source,) = load_config(str(file))["repos"]
+    assert source["hooks"] == [
+        {"id": hook["id"], "args": ["--project", "app", *hook["args"]]}
+        for hook in offered
+    ]
+
+
+@pytest.mark.scenario("hook", "What the hook does not see")
+def test_the_limits_in_the_help(tool: Tool, tmp_path: Path) -> None:
+    help_of_hook = tool(*HOOK, "--help", cwd=tmp_path)
+    assert help_of_hook == tool("hook", "--help", cwd=tmp_path)
+    said_there = " ".join(help_of_hook.out.split())
+    limits = said_there.partition("The hook does not see - ")[2]
+    for words in (
+        "outside of the new lines",
+        "more than one branch of a push",
+        "lines that a remote has got without the hook",
+        "headers that only clang includes",
+        '"devflow4qt check clang-tidy" looks at all sources of the build',
+    ):
+        assert words in limits, words
+    assert "A server can close the connection meanwhile" in said_there
+    assert "Host * ServerAliveInterval 30 " in said_there
