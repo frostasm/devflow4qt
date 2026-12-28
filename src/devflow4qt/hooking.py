@@ -59,8 +59,8 @@ pre-commit, two programs that manage hooks; you can also start it by hand.
 
 To switch it on for a project, write this into .pre-commit-config.yaml in the
 root of the git repository. A second hook then formats the files of a commit.
-clang-tidy looks at nothing without a .clang-tidy; one in the root with the line
-Checks: 'bugprone-*' is enough.
+clang-tidy looks at nothing without a .clang-tidy; one in the root with the
+line Checks: 'bugprone-*' is enough.
 
   default_install_hook_types: [pre-commit, pre-push]
   default_language_version:
@@ -105,8 +105,8 @@ begins with "devflow4qt:" says why and what helps, when
     that are
   - clang cannot read a source that has to be looked at
   - the files on the disk are not those of the pushed commit, because another
-    branch is checked out, or a change is not committed (prek and pre-commit put
-    away what is not staged, but not in the first push to a remote)
+    branch is checked out, or a change is not committed (prek and pre-commit
+    put away what is not staged, but not in the first push to a remote)
   - a .clang-tidy, a source of the build, or a header that was included is new,
     and neither in git nor ignored by it
   - something is missing, such as a compiler or a Qt
