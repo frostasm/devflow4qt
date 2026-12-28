@@ -10,6 +10,7 @@ from typing import Any, Final
 import pytest
 
 from devflow4qt.compile_commands import (
+    COPY_FOLDER,
     Entry,
     hidden_in_unity,
     options_to_ask,
@@ -19,7 +20,7 @@ from devflow4qt.compile_commands import (
 from devflow4qt.output import ToolError
 from devflow4qt.programs import Program
 from tests.samples import CYRILLIC
-from tests.support import configure, not_as_root, write_project
+from tests.support import configure, not_as_root, snapshot, write_project
 
 NAME: Final = "compile_commands.json"
 # What the copy adds to each command, so that clang says nothing about its options.
@@ -60,7 +61,7 @@ def entry(*options: str, name: str = "a.cpp") -> Entry:
 
 def copied(tmp_path: Path, *entries: Entry, refused: Sequence[str] = ()) -> list[Any]:
     """Return what the copy of these entries holds."""
-    folder = tmp_path / "copy/clang-tidy"
+    folder = tmp_path / COPY_FOLDER
     write_copy(entries, refused, folder)
     written: list[Any] = json.loads((folder / NAME).read_bytes())
     return written
@@ -182,8 +183,8 @@ def test_names_that_are_no_text(build: Path) -> None:
     )
     (found,) = read_entries(build)
     assert found.file == source
-    write_copy([found], (), build / "clang-tidy")
-    assert os.fsencode(source) in (build / "clang-tidy" / NAME).read_bytes()
+    write_copy([found], (), build / COPY_FOLDER)
+    assert os.fsencode(source) in (build / COPY_FOLDER / NAME).read_bytes()
 
 
 def test_a_build_without_commands(build: Path) -> None:
@@ -336,6 +337,12 @@ def test_warnings_are_no_errors_in_the_copy(tmp_path: Path) -> None:
     ]
 
 
+def test_no_option_of_the_copy_switches_all_warnings_off(tmp_path: Path) -> None:
+    """With it clang-tidy leaves out what `clang-diagnostic-*` finds."""
+    options = ("-Wall", "-w", "-Wno-format", "-Xclang", "-w", "-O2")
+    assert options_in_copy(tmp_path, *options) == ["-Wall", "-Wno-format", "-O2"]
+
+
 def test_refused_options_are_not_in_the_copy(tmp_path: Path) -> None:
     options = ("-fno-gcse", "-gctf", "-O2", "-fno-gcse-las", "-Xclang", "-gctf")
     assert options_in_copy(tmp_path, *options, refused=["-fno-gcse", "-gctf"]) == [
@@ -367,12 +374,62 @@ def test_an_option_that_hands_on_nothing(tmp_path: Path) -> None:
 def test_a_copy_that_cannot_be_written(build: Path) -> None:
     build.chmod(0o500)
     with pytest.raises(ToolError) as error:
-        write_copy([entry()], (), build / "clang-tidy")
+        write_copy([entry()], (), build / COPY_FOLDER)
     build.chmod(0o700)
     assert str(error.value) == (
-        f"cannot write {build / 'clang-tidy'}: Permission denied; make room, or allow "
-        "writing there"
+        f"cannot write {build / COPY_FOLDER}: Permission denied; make room, or allow writing "
+        "there"
     )
+
+
+def in_the_way(path: Path) -> str:
+    return (
+        f"{path} is there already, but only this command may make it; let the project "
+        "use another name"
+    )
+
+
+@pytest.mark.parametrize(
+    "what", ["a folder", "a file", "a link to a folder", "a link to nothing"]
+)
+def test_a_place_of_the_copy_that_is_taken(
+    what: str, build: Path, tmp_path: Path
+) -> None:
+    """The build can have made it, and a link could lead to files of the user."""
+    outside = touch(tmp_path / "outside" / NAME, "mine")
+    folder = build / COPY_FOLDER
+    if what == "a folder":
+        folder.mkdir()
+    elif what == "a file":
+        touch(folder)
+    elif what == "a link to a folder":
+        folder.symlink_to(outside.parent)
+    else:
+        folder.symlink_to(tmp_path / "nothing")
+    before = snapshot(tmp_path)
+    with pytest.raises(ToolError) as error:
+        write_copy([entry()], (), folder)
+    assert str(error.value) == in_the_way(folder)
+    assert snapshot(tmp_path) == before
+
+
+def test_a_link_that_comes_into_the_folder_of_the_copy(
+    build: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Something else can write into the new folder before the tool does."""
+    outside = touch(tmp_path / "outside", "mine")
+    copy = build / COPY_FOLDER / NAME
+    make = Path.mkdir
+
+    def and_link(folder: Path) -> None:
+        make(folder)
+        copy.symlink_to(outside)
+
+    monkeypatch.setattr(Path, "mkdir", and_link)
+    with pytest.raises(ToolError) as error:
+        write_copy([entry()], (), copy.parent)
+    assert str(error.value) == in_the_way(copy)
+    assert outside.read_text(encoding="utf-8") == "mine"
 
 
 # --- What CMake really writes

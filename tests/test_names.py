@@ -2,7 +2,7 @@
 
 import pytest
 
-from devflow4qt.names import MOST_LISTED, similar, some
+from devflow4qt.names import MOST_LISTED, counted, similar, some
 
 
 @pytest.mark.parametrize(
@@ -44,3 +44,11 @@ def test_some_of_many_names(count: int, said: str) -> None:
 
 def test_how_a_name_is_said() -> None:
     assert some(["a b", "c"], str.upper) == "A B and C"
+
+
+@pytest.mark.parametrize(
+    ("number", "said"),
+    [(0, "0 sources"), (1, "1 source"), (2, "2 sources"), (21, "21 sources")],
+)
+def test_a_number_with_its_word(number: int, said: str) -> None:
+    assert counted(number, "source") == said

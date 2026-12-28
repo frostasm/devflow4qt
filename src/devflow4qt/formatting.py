@@ -12,7 +12,7 @@ from typing import Final, NamedTuple, Self
 from devflow4qt.clang_format import ClangFormat
 from devflow4qt.formatters import Change, Formatter, Refusal, Result
 from devflow4qt.gersemi import Gersemi
-from devflow4qt.names import MOST_LISTED, some
+from devflow4qt.names import MOST_LISTED, counted, some
 from devflow4qt.output import COMMAND, Output, PassingError, ToolError, shown
 from devflow4qt.process import stop_if_asked
 from devflow4qt.programs import CLANG_FORMAT, GERSEMI, Program, find_programs
@@ -427,7 +427,7 @@ def _outcome(
 
 
 def _files(count: int) -> str:
-    return f"{count} file{'' if count == 1 else 's'}"
+    return counted(count, "file")
 
 
 def _names(paths: Iterable[Path]) -> list[str]:

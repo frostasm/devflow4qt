@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Final
 
+from devflow4qt.names import counted
 from devflow4qt.output import Status, ToolError, listed
 from devflow4qt.suggest import Arguments, offered, suggest
 
@@ -119,7 +120,8 @@ def finish(
         for state in State
     }
     parts = [_named_as(found[state], state.value) for state in _NOT_PASSED]
-    parts.append(_number_passed(len(found[State.PASSED])))
+    count = len(found[State.PASSED])
+    parts.append(f"{counted(count, 'step')} passed" if count else "no step passed")
     left_out = found[State.LEFT_OUT]
     were = "was left out" if len(left_out) == 1 else "were left out"
     parts.append(_named_as(left_out, were))
@@ -151,12 +153,6 @@ def _named_as(outcomes: Sequence[Outcome], words: str) -> str:
     if not outcomes:
         return ""
     return f"{listed([outcome.step.value for outcome in outcomes])} {words}"
-
-
-def _number_passed(number: int) -> str:
-    if not number:
-        return "no step passed"
-    return f"{number} step{'' if number == 1 else 's'} passed"
 
 
 def _again(given: Arguments, outcomes: Sequence[Outcome]) -> Arguments:

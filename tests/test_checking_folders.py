@@ -35,8 +35,8 @@ from devflow4qt.record import (
     write_record,
 )
 from devflow4qt.suggest import Arguments, needed_paths
-from tests.processes import LIMIT_S, started
-from tests.support import git, not_as_root, paste, snapshot
+from tests.processes import LIMIT_S, read_until, started
+from tests.support import git, git_project, not_as_root, paste, snapshot
 
 STRICT: Final = "strict-gcc"
 ASAN: Final = "asan"
@@ -592,6 +592,85 @@ def test_a_file_that_git_knows_behind_a_link(project: Path, tmp_path: Path) -> N
     assert "git knows src/main.o in it" in message
 
 
+@pytest.mark.parametrize("inner", ["the folder itself", "the project"])
+def test_a_file_that_only_an_outer_repository_knows(
+    inner: str, project: Path, tmp_path: Path
+) -> None:
+    """The one that is nearest answers with an empty list."""
+    folder = a_build(project)
+    known = a_file(folder / "a b/notes")
+    outer = project if inner == "the folder itself" else tmp_path
+    git(outer, "init", "--quiet")
+    git(outer, "add", "--force", str(known))
+    git(folder if inner == "the folder itself" else project, "init", "--quiet")
+    with nothing_changes(tmp_path):
+        end = refusal(lambda: empty(project))
+    assert end == (
+        Status.WRONG,
+        f"{folder} cannot be emptied, because git knows a b/notes in it; "
+        "move that to another place with git mv",
+    )
+
+
+def test_an_outer_repository_that_gives_no_answer(
+    project: Path, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    folder = a_build(project)
+    in_a_repository(project)
+    a_file(tmp_path / ".git", "gitdir: /none/of/these\n")
+    with nothing_changes(tmp_path):
+        end = refusal(lambda: empty(project))
+    assert end == (
+        Status.FAILED,
+        f"git does not say whether it knows a file in {folder}; see its message above, "
+        "or move that folder away",
+    )
+    assert "/none/of/these" in capfd.readouterr().err
+
+
+def test_a_project_that_is_a_submodule(project: Path, tmp_path: Path) -> None:
+    """The outer repository knows only the submodule, and nothing in it."""
+    in_a_repository(project)
+    git(project, "commit", "--quiet", "--message", "first")
+    git(tmp_path, "init", "--quiet")
+    git(tmp_path, "submodule", "--quiet", "add", "./demo", "demo")
+    folder = a_build(project)
+    empty(project)
+    assert names(folder) == []
+
+
+def test_a_submodule_in_the_folder(project: Path, tmp_path: Path) -> None:
+    """The project says that it is there, so it is no part of a build."""
+    folder = a_build(project)
+    in_a_repository(project)
+    git_project(folder / "dep")
+    git(project, "add", "--force", str(folder / "dep"))
+    with nothing_changes(tmp_path):
+        status, message = refusal(lambda: empty(project))
+    assert status is Status.WRONG
+    assert "git knows dep in it" in message
+
+
+def test_a_name_that_git_could_take_for_a_pattern(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nor does a variable of the caller change how git reads it."""
+    project = tmp_path / ":(top)d*"
+    a_build(tmp_path / "demo")
+    folder = a_build(project)
+    git(tmp_path, "init", "--quiet")
+    git(tmp_path, "add", "--force", "demo")
+    empty(project)
+    assert names(folder) == []
+
+    a_build(project)
+    git(tmp_path, "add", "--force", ".")
+    monkeypatch.setenv("GIT_LITERAL_PATHSPECS", "1")
+    status, message = refusal(lambda: empty(project))
+    assert status is Status.WRONG
+    assert "git knows CMakeCache.txt in it" in message
+
+
 def in_a_repository(project: Path) -> None:
     git(project, "init", "--quiet")
     git(project, "add", "CMakeLists.txt")
@@ -896,6 +975,75 @@ def test_a_toolchain_file_of_the_folder(named: bool, project: Path) -> None:
     else:
         empty(project, needed=needed)
         assert names(folder) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "needed"),
+    [
+        ("CMAKE_TOOLCHAIN_FILE", "{folder}/tools/file", "tools/file"),
+        ("CMAKE_TOOLCHAIN_FILE", "build/check/asan/tools/file", "tools/file"),
+        # CMake looks for it in the build folder first.
+        ("CMAKE_TOOLCHAIN_FILE", "tools/file", "tools/file"),
+        ("CMAKE_TOOLCHAIN_FILE", "~/tools/file", "tools/file"),
+        ("CMAKE_PREFIX_PATH", "/none:{folder}/tools", "tools"),
+        ("CMAKE_PREFIX_PATH", "/none:~/tools", "tools"),
+        ("Qt6_DIR", "{folder}/tools", "tools"),
+        ("QT_DIR", "{folder}/tools", "tools"),
+        ("Qt6_ROOT", "/none:{folder}/tools", "tools"),
+        ("QT_ROOT", "{folder}/tools", "tools"),
+        ("CC", "{folder}/tools/file -m64", "tools/file"),
+        ("CXX", "ccache {folder}/tools/file", "tools/file"),
+        ("CXX", "{folder}/my tools/file", "my tools/file"),
+        ("CC", "gcc-of-the-folder -m64", "tools/gcc-of-the-folder"),
+    ],
+)
+def test_what_a_variable_of_the_caller_names(
+    *,
+    name: str,
+    value: str,
+    needed: str,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CMake reads it for a new folder, so the run needs what it names."""
+    folder = a_build(project)
+    a_file(folder / "tools/file")
+    a_file(folder / "my tools/file")
+    a_file(folder / "tools/gcc-of-the-folder").chmod(0o755)
+    monkeypatch.setenv("HOME", str(folder))
+    monkeypatch.setenv("PATH", f"{os.environ['PATH']}{os.pathsep}{folder}/tools")
+    monkeypatch.setenv(name, value.format(folder=folder))
+    chosen = Build(project, Path("build/check/asan"))
+    with nothing_changes(tmp_path):
+        paths = list(needed_paths(chosen, Arguments("check")))
+        end = refusal(lambda: empty(project, needed=paths))
+    assert end == needed_refusal(folder, folder / needed)
+
+
+def test_a_variable_of_the_caller_that_cmake_does_not_read(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = a_build(project)
+    monkeypatch.setenv("NOTES", str(folder / "src/main.o"))
+    chosen = Build(project, Path("build/check/asan"))
+    empty(project, needed=needed_paths(chosen, Arguments("check")))
+    assert names(folder) == []
+
+
+def test_an_option_that_names_the_home_folder(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shell leaves `~` in the value of `-D` as it is, and CMake replaces it."""
+    folder = a_build(project)
+    toolchain = a_file(folder / "tools/file")
+    monkeypatch.setenv("HOME", str(project))
+    defines = ["CMAKE_TOOLCHAIN_FILE=~/build/check/asan/tools/file"]
+    chosen = Build(project, Path("build/check/asan"))
+    paths = list(needed_paths(chosen, Arguments("check", defines=defines)))
+    with nothing_changes(tmp_path):
+        end = refusal(lambda: empty(project, needed=paths))
+    assert end == needed_refusal(folder, toolchain)
 
 
 # While something else changes the folders.
@@ -1312,6 +1460,40 @@ def test_a_place_where_no_folder_can_be_made(project: Path) -> None:
     )
 
 
+@not_as_root
+@pytest.mark.parametrize("folders", [(ASAN,), BOTH], ids=["first", "second"])
+def test_a_folder_that_cannot_be_made_while_others_are_emptied(
+    folders: Sequence[str], project: Path
+) -> None:
+    """One could be empty by now, so this is no wrong start of the command any more."""
+    emptied = a_build(project, STRICT)
+    check = project / "build/check"
+    check.chmod(0o500)
+    try:
+        end = refusal(lambda: empty(project, folders))
+    finally:
+        check.chmod(0o700)
+    assert end == (
+        Status.FAILED,
+        f"cannot use {check / ASAN} as the build folder: Permission denied; "
+        "remove what is in its way, or allow reading and writing there",
+    )
+    assert (names(emptied) == []) is (folders == BOTH)
+
+
+@not_as_root
+def test_a_check_folder_that_cannot_be_made_after_the_look(project: Path) -> None:
+    with held(project, Output()) as found:
+        found.look([ASAN], ())
+        project.chmod(0o500)
+        try:
+            status, message = refusal(found.empty)
+        finally:
+            project.chmod(0o700)
+    assert status is Status.FAILED
+    assert message.startswith(f"cannot use {project / 'build/check'} as the build ")
+
+
 def test_folders_that_are_nested_too_deep(
     project: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -1412,6 +1594,7 @@ def test_a_run_that_is_killed_at_any_moment(project: Path) -> None:
             capture_output=True,
             text=True,
             check=False,
+            timeout=LIMIT_S,
         )
         ends.append((run.returncode, run.stdout))
         assert len(snapshot(folder)) - 1 == max(entries - left, 0)
@@ -1458,12 +1641,12 @@ def test_a_second_run_ends_at_once(first: str, project: Path) -> None:
     code = (sys.executable, "-c", HOLDS, str(project), first)
     with started(*code, cwd=project, stdin=subprocess.PIPE) as other:
         assert other.stdout is not None
-        assert other.stdout.readline() == "held\n"
+        assert read_until(other.stdout, b"\n") == b"held\n"
         with nothing_changes(project):
             assert refusal(lambda: empty(project)) == is_running(project)
         # Nothing is changed by a dry run, so it does not mind.
         empty(project, output=Output(dry_run=True))
-        assert other.communicate("\n")[0] == ""
+        assert other.communicate("\n", LIMIT_S)[0] == ""
     empty(project)
 
 
@@ -1492,9 +1675,9 @@ def test_a_program_that_is_left_keeps_the_lock(project: Path) -> None:
     with left:
         try:
             assert left.stdout is not None
-            assert left.stdout.readline() == b"\n"
+            assert read_until(left.stdout, b"\n") == b"\n"
             assert refusal(lambda: empty(project)) == is_running(project)
-            left.communicate(b"\n")
+            left.communicate(b"\n", LIMIT_S)
         except BaseException:
             left.kill()
             raise

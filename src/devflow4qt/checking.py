@@ -31,7 +31,7 @@ from devflow4qt.check_result import (
 )
 from devflow4qt.check_step import LeftOutError, Part, choose_files
 from devflow4qt.formatting import Formatting
-from devflow4qt.names import some
+from devflow4qt.names import counted, some
 from devflow4qt.output import (
     COMMAND,
     LostOutputError,
@@ -476,7 +476,7 @@ def _tell_changed(before: Files | None, project: Path, output: Output) -> str:
         return ""
     names = [_from_here(path) for path in paths]
     output.notice(f"changed during the run: {some(names, str)}")
-    return names[0] if len(names) == 1 else f"{len(names)} files"
+    return names[0] if len(names) == 1 else counted(len(names), "file")
 
 
 def _from_here(path: Path) -> str:
@@ -532,7 +532,7 @@ class _Format:
         unformatted = [change.original.path for change in formatted.changes]
         if refused or unformatted:
             raise self._what_is_wrong(refused, unformatted)
-        files = "1 file" if formatted.looked_at == 1 else f"{formatted.looked_at} files"
+        files = counted(formatted.looked_at, "file")
         return f"{files}, {listed(formatted.versions)}"
 
     def _what_is_wrong(
@@ -549,7 +549,7 @@ class _Format:
             *sorted(unformatted, key=os.fsencode),
         ]
         names = some([_from_here(path) for path in paths], str)
-        short = names if len(paths) == 1 else f"{len(paths)} files"
+        short = names if len(paths) == 1 else counted(len(paths), "file")
         them = "it" if len(paths) == 1 else "them"
         given = Arguments(
             "format", project=self._given.project, verbose=self._given.verbose

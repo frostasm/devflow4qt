@@ -16,9 +16,24 @@ from devflow4qt.cmake import read_cache
 from devflow4qt.defines import define_options, values_of
 from devflow4qt.folder import PLACE_VARIABLE, is_disposable, leads_into
 from devflow4qt.output import COMMAND, shown
-from devflow4qt.qt import real_path
+from devflow4qt.qt import (
+    FOLDER_VARIABLES,
+    PREFIX_VARIABLE,
+    ROOT_VARIABLES,
+    path_as_cmake,
+    real_path,
+)
 
 _TOOLCHAIN: Final = "CMAKE_TOOLCHAIN_FILE"
+_COMPILERS: Final = ("CC", "CXX")
+# The variables of the caller that lead CMake to a file or a folder for a new build.
+_READ_BY_CMAKE: Final = (
+    _TOOLCHAIN,
+    PREFIX_VARIABLE,
+    *FOLDER_VARIABLES,
+    *ROOT_VARIABLES,
+    *_COMPILERS,
+)
 # An environment that uv removes after the run, as with `uv run --with` or `--isolated`.
 _TEMPORARY: Final = re.compile(r"/builds-v\d+/\.tmp")
 
@@ -218,7 +233,8 @@ def needed_paths(
 ) -> Iterator[Path]:
     """Yield what can be a path of a run: its Python, its options and its variables.
 
-    Also what an option replaces in the preset: the run after this one needs it again.
+    Also what an option replaces in the preset: the run after this one needs it again. Of
+    the caller only the variables count that CMake itself reads.
 
     Args:
         chosen: What is built, and in which folder.
@@ -230,16 +246,31 @@ def needed_paths(
     for path in (arguments.project, arguments.qt_path):
         if path is not None:
             yield Path.cwd() / path
+    environment = {name: os.environ.get(name, "") for name in _READ_BY_CMAKE}
     values = list(values_of(arguments.defines).items())
-    values.append((_TOOLCHAIN, cache.get(_TOOLCHAIN, "")))
     if chosen.preset:
+        environment |= chosen.preset.environment
         values += chosen.preset.values.items()
-        for value in chosen.preset.environment.values():
-            yield from (chosen.project / item for item in value.split(os.pathsep))
+    yield from _paths_of_environment(chosen.project, environment)
+    values += [(_TOOLCHAIN, each.get(_TOOLCHAIN, "")) for each in (cache, environment)]
     for name, value in values:
-        yield from (chosen.project / item for item in value.split(";"))
+        yield from (path_as_cmake(chosen.project, item) for item in value.split(";"))
         if name == _TOOLCHAIN and value:
             # CMake looks for it in the build folder first, and Conan writes it there. The
             # cache names the place of before when the folder was moved.
             below = value.removeprefix(f"{cache.get(PLACE_VARIABLE, '')}/")
             yield chosen.folder / below
+
+
+def _paths_of_environment(
+    project: Path, environment: Mapping[str, str]
+) -> Iterator[Path]:
+    """Yield what can be a path in the variables with which a build is configured."""
+    for value in environment.values():
+        yield from (path_as_cmake(project, item) for item in value.split(os.pathsep))
+    for name in _COMPILERS:
+        # The arguments follow the program, as in `ccache g++` or `clang++ -m64`.
+        for word in environment[name].split():
+            yield path_as_cmake(project, word)
+            if found := shutil.which(word):
+                yield Path(found)

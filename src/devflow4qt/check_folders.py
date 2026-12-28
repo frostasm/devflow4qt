@@ -26,7 +26,7 @@ from devflow4qt.folder import (
     check_usable,
     leads_into,
     lock_folder,
-    question_for_git,
+    questions_for_git,
 )
 from devflow4qt.output import Output, Status, ToolError, shown
 from devflow4qt.process import ask, stop_if_asked
@@ -132,7 +132,7 @@ class Held:
                 self._print_line(folder)
             return
         if self._check is None:
-            with _using(self._path):
+            with _using(self._path, Status.FAILED):
                 self._path.mkdir(parents=True, exist_ok=True)
                 self._check = self._open_check()
         self._folders = {
@@ -259,7 +259,7 @@ class Held:
     def _emptied(self, name: str, folder: _Folder, check: int) -> _Folder:
         """Do what `empty()` does for one folder, and return it as it is then."""
         path, number = folder.path, folder.number
-        with _using(path):
+        with _using(path, Status.FAILED):  # another one can be empty already
             if number is None:
                 try:
                     os.mkdir(name, dir_fd=check)
@@ -289,8 +289,8 @@ class Held:
 
 
 @contextmanager
-def _using(path: Path) -> Generator[None]:
-    """End the command when the system refuses a folder of the check."""
+def _using(path: Path, status: Status = Status.WRONG) -> Generator[None]:
+    """End the command with this status when the system refuses a folder of the check."""
     try:
         yield
     except OSError as error:
@@ -298,12 +298,12 @@ def _using(path: Path) -> Generator[None]:
             raise ToolError(
                 f"{shown(path)} is a link, but a build of this command needs a folder of "
                 "its own there; remove the link",
-                Status.WRONG,
+                status,
             ) from error
         raise ToolError(
             f"cannot use {shown(path)} as the build folder: {error.strerror}; "
             "remove what is in its way, or allow reading and writing there",
-            Status.WRONG,
+            status,
         ) from error
 
 
@@ -343,29 +343,29 @@ def _check_mounts(path: Path, *, is_empty: bool) -> None:
 
 def _check_git(path: Path, output: Output) -> None:
     """Refuse a folder with a file that git knows, or about which it says nothing."""
-    question = question_for_git(real_path(path))
-    if question is None:
-        return
-    if shutil.which(question.args[0]) is None:
+    place = real_path(path)
+    questions = questions_for_git(place)
+    if questions and shutil.which(questions[0].args[0]) is None:
         raise ToolError(
             "git is not there, and only git tells whether it knows a file in "
             f"{shown(path)}; install git, or move that folder away",
             Status.MISSING,
         )
-    answer = ask(question)
-    if answer.returncode != 0:
-        output.failure(question.text(), answer.stderr)
-        raise ToolError(
-            f"git does not say whether it knows a file in {shown(path)}; see its message "
-            "above, or move that folder away"
-        )
-    if answer.stdout:
-        first = answer.stdout.split("\n", 1)[0]
-        raise _kept(
-            path,
-            f"git knows {shown(first)} in it",
-            "move that to another place with git mv",
-        )
+    for question in questions:
+        answer = ask(question)
+        if answer.returncode != 0:
+            output.failure(question.text(), answer.stderr)
+            raise ToolError(
+                f"git does not say whether it knows a file in {shown(path)}; see its "
+                "message above, or move that folder away"
+            )
+        if answer.stdout:
+            first = question.folder / answer.stdout.partition("\0")[0]
+            raise _kept(
+                path,
+                f"git knows {shown(os.path.relpath(first, place))} in it",
+                "move that to another place with git mv",
+            )
 
 
 def _is_same(path: Path, status: os.stat_result) -> bool:

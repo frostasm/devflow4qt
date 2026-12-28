@@ -1,13 +1,14 @@
 """Processes that a test starts: each has a mark in its arguments, and none is left."""
 
 import os
+import select
 import signal
 import subprocess
 import time
 from collections.abc import Callable, Collection, Generator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import NamedTuple
+from typing import IO, NamedTuple
 from uuid import uuid4
 
 from devflow4qt.output import limit_writing
@@ -111,6 +112,22 @@ class Below:
             and now.start == seen.start
             and now.state != "Z"
         }
+
+
+def read_until(pipe: IO[str] | IO[bytes], text: bytes) -> bytes:
+    """Return what comes through a pipe up to a text and perhaps some of what follows.
+
+    It fails when the text takes too long, or when the other end is closed before.
+    """
+    found = b""
+    deadline = time.monotonic() + LIMIT_S
+    while text not in found:
+        left = max(0, deadline - time.monotonic())
+        assert select.select([pipe], [], [], left)[0], f"{text!r} is not in {found!r}"
+        given = os.read(pipe.fileno(), 65536)
+        assert given, f"nothing comes any more, and {text!r} is not in {found!r}"
+        found += given
+    return found
 
 
 @contextmanager

@@ -288,6 +288,22 @@ def files_of_the_project(project: Path, output: Output) -> frozenset[Path]:
         NoRepositoryError: The project is in no repository.
         ToolError: Git is not there, or gives no list.
     """
+    builds = real_path(project) / _BUILDS
+    found = files_that_count(project, output)
+    return frozenset(path for path in found if builds not in path.parents)
+
+
+def files_that_count(project: Path, output: Output) -> frozenset[Path]:
+    """Return the files of a project in which a finding counts, as absolute paths.
+
+    These are all that git tracks, and those that it would add. But below the folder
+    `build` of the project only the tracked ones count: a build can have made any other.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        NoRepositoryError: The project is in no repository.
+        ToolError: Git is not there, or gives no list.
+    """
     project = real_path(project)
     if _repository_of(project) is None:
         raise _no_repository(project, "")
@@ -296,8 +312,8 @@ def files_of_the_project(project: Path, output: Output) -> frozenset[Path]:
         raise _no_git("")
     git = _Git(project, output, program)
     builds = project / _BUILDS
-    found = git.tracked((project,)) | git.untracked((project,))
-    return frozenset(path for path in found if builds not in path.parents)
+    added = (path for path in git.untracked((project,)) if builds not in path.parents)
+    return frozenset(git.tracked((project,)).union(added))
 
 
 def clang_tidy_settings_above(path: Path) -> Path | None:

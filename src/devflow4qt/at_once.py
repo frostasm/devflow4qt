@@ -42,8 +42,10 @@ def at_once[T, R](
     Raises:
         Stopped: A signal has asked the tool to stop, and no program is left.
         Exception: What `work` has raised for the first item with an error, or what `each`
-            or `waiting` has raised. Those that wait then never begin, the programs that
-            are running are stopped, and nothing is running any more.
+            or `waiting` has raised. Then the programs that are running are stopped, the
+            items that still wait never begin, and nothing is running any more. An error of
+            `work` counts only when all items before this one are done; until then others
+            begin.
     """
     pool = ThreadPoolExecutor(
         min(processors(), _MOST_AT_ONCE) if jobs is None else jobs

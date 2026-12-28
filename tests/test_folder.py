@@ -1611,6 +1611,16 @@ def a_build(folder: str, project: str = "project") -> Step:
             id="with sources that FetchContent has taken with git",
         ),
         pytest.param(
+            "project/build/dev",
+            [
+                a_build("project/build/dev"),
+                a_known_file("project/build/dev/package.sh", "."),
+                a_known_file("project/CMakeLists.txt"),
+            ],
+            False,
+            id="with a file that a repository around that of the project knows",
+        ),
+        pytest.param(
             "project/build",
             [a_build("project/build"), a_file("project/.git")],
             False,

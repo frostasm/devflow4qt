@@ -22,6 +22,7 @@ from devflow4qt.sources import (
     NoSettingsError,
     Selection,
     files_of_the_project,
+    files_that_count,
     has_settings_without_git,
     select,
     select_for,
@@ -1322,6 +1323,22 @@ def test_all_files_that_git_names(tmp_path: Path) -> None:
         *("src/build/a.txt", "tracked.log"),
     )
     assert files_of_the_project(project, Output()) == frozenset(
+        project / name for name in names
+    )
+
+
+def test_the_files_whose_findings_count(tmp_path: Path) -> None:
+    """A project can have files of its own below `build`, and then git tracks them."""
+    root = git_project(tmp_path / "repository", {"build/beside.txt": ""})
+    project = write_project(root / "app")
+    write(project, "build/tracked.cpp", "build/dev/tracked.h")
+    git(root, "add", "--all")
+    write(project, "new.cpp", "build/new.cpp", "build/dev/new.h", "src/build/a.cpp")
+    names = (
+        *("CMakeLists.txt", "build/tracked.cpp", "build/dev/tracked.h", "new.cpp"),
+        "src/build/a.cpp",
+    )
+    assert files_that_count(project, Output()) == frozenset(
         project / name for name in names
     )
 

@@ -13,7 +13,12 @@ from typing import Final
 import pytest
 
 from devflow4qt.clang_tidy import Answer, ClangTidy, Finding, Settings, read_answer
-from devflow4qt.compile_commands import options_to_ask, read_entries, write_copy
+from devflow4qt.compile_commands import (
+    COPY_FOLDER,
+    options_to_ask,
+    read_entries,
+    write_copy,
+)
 from devflow4qt.output import Output, Status, ToolError
 from devflow4qt.process import Command, ask_bytes
 from devflow4qt.programs import CLANG_TIDY, Program
@@ -112,8 +117,8 @@ def look(
     build = compiled(settings.parent, source, *options)
     entries = read_entries(build)
     refused = tidy.refused_options(options_to_ask(entries))
-    write_copy(entries, refused, build / "clang-tidy")
-    command = tidy.command(source, tidy.read_settings(settings), build / "clang-tidy")
+    write_copy(entries, refused, build / COPY_FOLDER)
+    command = tidy.command(source, tidy.read_settings(settings), build / COPY_FOLDER)
     return read_answer(ask_bytes(command), build), refused
 
 
@@ -527,6 +532,21 @@ def test_a_wrong_value_that_only_the_run_shows(line: str) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Error while trying to load a compilation database:\n"
+        "json-compilation-database: Expected array.\nRunning without flags.",
+        "Skipping /p/a.cpp. Compile command not found.",
+    ],
+    ids=["no commands", "none for the source"],
+)
+def test_a_source_that_was_not_read_with_its_command(message: str) -> None:
+    """clang-tidy ends with 0 then; so do 18 and 23."""
+    answer = read_answer(said("", f"{message}\n{ERRORS_OF_18}", status=0), FOLDER)
+    assert answer == Answer(errors=(f"{message}\n{ERRORS_OF_18}".rstrip(),))
+
+
 def test_lines_that_nobody_knows() -> None:
     text = f"Something new:\n  two\n/p/a.cpp:3:19: warning: use nullptr [{NULLPTR}]\n"
     answer = read_answer(said(text, status=0), FOLDER)
@@ -614,6 +634,15 @@ def test_options_that_only_gcc_knows(tidy: ClangTidy, project: Path) -> None:
     assert look(tidy, settings, source, *options) == (Answer(), refused)
 
 
+def test_warnings_that_the_build_switches_off(tidy: ClangTidy, project: Path) -> None:
+    """The settings of clang-tidy say what counts, and not `-w` of the compiler."""
+    check = "clang-diagnostic-unused-variable"
+    settings = write(project / SETTINGS, f"Checks: '-*,clang-diagnostic-*,{NULLPTR}'\n")
+    source = write(project / "a.cpp", "void a() { int b; }\n")
+    answer, _ = look(tidy, settings, source, "-Wall", "-w")
+    assert places(answer) == [(source, "1:16", check, True)]
+
+
 def test_a_precompiled_header_of_gcc(tidy: ClangTidy, project: Path) -> None:
     """A source gets a header only from there, as with `target_precompile_headers()`."""
     settings = write(project / SETTINGS, f"Checks: '-*,clang-diagnostic-*,{NULLPTR}'\n")
@@ -624,6 +653,27 @@ def test_a_precompiled_header_of_gcc(tidy: ClangTidy, project: Path) -> None:
     source = write(project / "a.cpp", "int size(std::vector<int> &v);\n")
     options = ("-Winvalid-pch", "-include", str(header))
     assert look(tidy, settings, source, *options) == (Answer(), set())
+
+
+@pytest.mark.parametrize(
+    ("commands", "message"),
+    [
+        (None, "Error while trying to load a compilation database:"),
+        ("[]", "Skipping {source}. Compile command not found."),
+    ],
+)
+def test_commands_that_are_gone(
+    commands: str | None, message: str, tidy: ClangTidy, project: Path
+) -> None:
+    settings = write(project / SETTINGS, CHECKS)
+    source = write(project / "a.cpp", CORRECTED.format(name="a"))
+    if commands is not None:
+        write(project / COPY_FOLDER / "compile_commands.json", commands)
+    command = tidy.command(source, tidy.read_settings(settings), project / COPY_FOLDER)
+    given = ask_bytes(command)
+    assert given.returncode == 0
+    (error,) = read_answer(given, project).errors
+    assert error.splitlines()[0] == message.format(source=source)
 
 
 def test_a_source_in_c(tidy: ClangTidy, project: Path) -> None:
@@ -686,7 +736,7 @@ def test_the_command_for_the_user(tidy: ClangTidy, project: Path) -> None:
     options = ("-I../include", f"-I{project}/build", "-O9", "-static-libgcc")
     answer, _ = look(tidy, settings, source, *options)
     names = [each.name for each in answer.findings if each.path in (header, source)]
-    commands = project / "build/clang-tidy"
+    commands = project / "build" / COPY_FOLDER
     line = tidy.command(source, settings_of(settings), commands, names).text()
 
     write(source, text + CORRECTED.format(name="a"))

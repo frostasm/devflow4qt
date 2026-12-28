@@ -1,4 +1,4 @@
-"""Names in a message: those like a wrong one, and lists that are short enough to read."""
+"""Words of a message: similar names, short lists of names, and numbers with a plural."""
 
 import difflib
 from collections.abc import Callable, Sequence
@@ -35,3 +35,8 @@ def some(words: Sequence[str], say: Callable[[str], str] = repr) -> str:
     if more := len(words) - len(said):
         said.append(f"{more} more")
     return listed(said)
+
+
+def counted(number: int, what: str) -> str:
+    """Return a number with what it counts, such as `1 file` or `2 files`."""
+    return f"{number} {what}{'' if number == 1 else 's'}"

@@ -142,8 +142,14 @@ def test_waiting_counts_what_is_done_behind_a_slow_first_item() -> None:
 
 def test_waiting_is_called_at_its_pace_also_when_items_end_quickly() -> None:
     counts: list[int] = []
+
+    def work(_: int) -> None:
+        if len(counts) < 4:
+            time.sleep(0.02)
+
     begin = time.monotonic()
-    at_once(lambda _: time.sleep(0.02), range(40), jobs=1, waiting=counts.append)
+    # Far more than are done until the fourth call.
+    at_once(work, range(2000), jobs=1, waiting=counts.append)
     elapsed = time.monotonic() - begin
     assert 4 <= len(counts) <= elapsed / LOOK_S + 1
     assert counts == sorted(counts)
@@ -178,21 +184,23 @@ def test_an_error_of_each_ends_all(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_an_error_of_waiting_ends_all() -> None:
-    has_ended = Event()
-    begun = []
+    is_called = Event()
+    begun, ended = [], []
 
     def work(number: int) -> None:
         begun.append(number)
-        time.sleep(0.5)  # still at work when `waiting` raises
-        has_ended.set()
+        assert is_called.wait(LIMIT_S)
+        time.sleep(0.2)  # still at work when `waiting` raises
+        ended.append(number)
 
     def waiting(done: int) -> None:
+        is_called.set()
         raise KeyError(done)
 
     with pytest.raises(KeyError, match=r"^0$"):
-        at_once(work, range(20), jobs=1, waiting=waiting)
-    assert has_ended.is_set()
-    assert begun == [0]
+        at_once(work, range(200), jobs=1, waiting=waiting)
+    assert begun == ended  # also the one that was running
+    assert len(begun) < 200
 
 
 def test_an_error_of_work_ends_all_with_more_jobs_than_processors(

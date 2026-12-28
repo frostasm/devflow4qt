@@ -348,28 +348,33 @@ def _holds_more_than_a_build(folder: Path) -> bool:
 
 def _may_hold_files_of_git(folder: Path) -> bool:
     """Whether git knows a file in a folder, or gives no answer."""
-    question = question_for_git(folder)
-    if question is None:
-        return False
     try:
-        answer = ask(question)
+        answers = [ask(question) for question in questions_for_git(folder)]
     except ToolError:
         return True
-    return answer.returncode != 0 or bool(answer.stdout)
+    return any(answer.returncode != 0 or answer.stdout for answer in answers)
 
 
-def question_for_git(folder: Path) -> Command | None:
-    """Return the command that names the files in a folder that git knows.
+def questions_for_git(folder: Path) -> list[Command]:
+    """Return the commands that name the files in a folder that git knows.
 
-    None without a repository around the folder: then there is nothing to ask.
+    One for each repository around the folder, the nearest first: a repository says nothing
+    about the files that only one around it knows. Of a submodule, that one knows only the
+    folder. Each starts in the root of its repository, and has the names from there with a
+    zero byte behind each.
 
     Args:
         folder: The folder, with links resolved.
     """
-    around = ((above / REPOSITORY).exists() for above in (folder, *folder.parents))
-    if not any(around):
-        return None
-    return Command(("git", "ls-files"), folder, dict.fromkeys(HOOK_VARIABLES))
+    # Unlike `:(literal)`, this option also wins over a variable of the caller.
+    start = ("git", "--literal-pathspecs", "ls-files", "-z", "--")
+    return [
+        Command(
+            (*start, str(folder.relative_to(root))), root, dict.fromkeys(HOOK_VARIABLES)
+        )
+        for root in (folder, *folder.parents)
+        if (root / REPOSITORY).exists()
+    ]
 
 
 def leads_into(path: Path, folder: Path) -> bool:

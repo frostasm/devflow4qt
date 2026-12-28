@@ -14,9 +14,10 @@ from typing import Final
 import pytest
 
 from devflow4qt import analyzing
+from devflow4qt.compile_commands import COPY_FOLDER
 from devflow4qt.output import COMMAND
 from devflow4qt.programs import CLANG_TIDY, Program
-from tests.processes import LIMIT_S, marked, unique_mark, wait_until
+from tests.processes import LIMIT_S, marked, read_until, unique_mark, wait_until
 from tests.support import (
     Result,
     cmake_lines,
@@ -24,6 +25,7 @@ from tests.support import (
     git_project,
     notices,
     with_other_tidy,
+    write_presets,
 )
 
 type Tool = Callable[..., Result]
@@ -141,7 +143,7 @@ def test_a_step_that_needs_a_build(tool: Tool, tmp_path: Path) -> None:
     assert "left out: examples/a.cpp: not compiled by the step build" in notices(
         result.err
     )
-    assert f"1 source {VERSION}, no finding" in result.err
+    assert f"no finding in 1 source {VERSION}" in result.err
 
 
 @pytest.mark.scenario("check", "Without the network")
@@ -195,6 +197,32 @@ def test_a_precompiled_header(tool: Tool, tmp_path: Path) -> None:
     project = demo(tmp_path, {"src/a.cpp": "std::vector<int> a;\n"}, body)
     result = tool("check", "clang-tidy", cwd=project)
     assert (result.status, last(result)) == (0, BOTH_PASSED)
+
+
+def test_a_header_that_only_a_preset_finds(tool: Tool, tmp_path: Path) -> None:
+    files = {"src/a.cpp": "#include <here.h>\n", "only/here.h": "inline int a;\n"}
+    project = demo(tmp_path, files)
+    environment = {"CPATH": "${sourceDir}/only"}
+    write_presets(project, {"name": "strict-gcc", "environment": environment})
+    result = tool("check", "clang-tidy", cwd=project)
+    assert (result.status, last(result)) == (0, BOTH_PASSED)
+
+
+@pytest.mark.parametrize("name", [CLANG_TIDY, COPY_FOLDER])
+def test_a_link_that_the_build_has_made(name: str, tool: Tool, tmp_path: Path) -> None:
+    """The tool writes only into a folder that it has made itself."""
+    link = f"${{CMAKE_SOURCE_DIR}}/notes ${{CMAKE_BINARY_DIR}}/{name}"
+    body = f"{LIBRARY}file(CREATE_LINK {link} SYMBOLIC)\n"
+    notes = "notes/compile_commands.json"
+    project = demo(tmp_path, {notes: "mine"}, body)
+    result = tool("check", "clang-tidy", cwd=project)
+    assert (project / notes).read_text(encoding="utf-8") == "mine"
+    if name == CLANG_TIDY:
+        assert (result.status, last(result)) == (0, BOTH_PASSED)
+    else:
+        assert result.status == 1
+        taken = project / "build/check/strict-gcc" / COPY_FOLDER
+        assert last(result).startswith(f"{FAILED}{taken} is there already, but only ")
 
 
 @pytest.mark.scenario("check", "Unity build")
@@ -279,7 +307,7 @@ def test_a_finding_in_a_header(tool: Tool, tmp_path: Path) -> None:
     result = tool("check", "clang-tidy", cwd=project)
     assert (result.status, heads(result)) == (1, [("a.h", NULLPTR)])
     assert last(result).startswith(
-        f"{FAILED}2 sources {VERSION}, 1 finding: 1 {NULLPTR}; "
+        f"{FAILED}1 finding in 2 sources {VERSION}: {NULLPTR}; "
     )
 
 
@@ -302,7 +330,23 @@ target_include_directories(demo PRIVATE third_party ${CMAKE_BINARY_DIR})
     }
     result = tool("check", "clang-tidy", cwd=demo(tmp_path, files, body))
     assert (result.status, last(result), heads(result)) == (0, BOTH_PASSED, [])
-    assert f"1 source {VERSION}, no finding" in result.err
+    assert f"no finding in 1 source {VERSION}" in result.err
+
+
+def test_sources_below_the_folder_for_builds(tool: Tool, tmp_path: Path) -> None:
+    """A project can have some there, and what is looked at counts."""
+    body = "add_library(demo STATIC build/tracked.cpp build/new.cpp)\n"
+    files = {
+        ".gitignore": "/build/check/\n",
+        "build/tracked.cpp": ZERO.format(name="a"),
+    }
+    project = demo(tmp_path, files, body)
+    write(project / "build/new.cpp", ZERO.format(name="b"))
+    result = tool("check", "clang-tidy", cwd=project)
+    assert (result.status, sorted(heads(result))) == (
+        1,
+        [("new.cpp", NULLPTR), ("tracked.cpp", NULLPTR)],
+    )
 
 
 @pytest.mark.scenario("check", "Headers that the project names")
@@ -325,7 +369,9 @@ def test_findings_that_are_no_errors(tool: Tool, tmp_path: Path) -> None:
     result = tool("check", "clang-tidy", cwd=demo(tmp_path, files))
     assert (result.status, last(result)) == (0, BOTH_PASSED)
     assert heads(result) == [("a.cpp", NULLPTR)]
-    assert f"1 finding: 1 {NULLPTR}; 1 finding is no error" in result.err
+    assert (
+        f"1 finding in 1 source {VERSION}: {NULLPTR}; 1 finding is no error"
+    ) in result.err
 
 
 @pytest.mark.scenario("check", "Finding that is still there")
@@ -417,12 +463,13 @@ def test_a_reader_that_has_seen_enough(
                 stderr=errors,
             )
         assert tool.stdout is not None
-        while b"src/a.cpp:1:" not in tool.stdout.readline():
-            assert tool.poll() is None
-        wait_until(lambda: len(marked(mark)) == 1)
-        tool.stdout.close()
+        try:
+            read_until(tool.stdout, b"src/a.cpp:1:")
+            wait_until(lambda: len(marked(mark)) == 1)
+            tool.stdout.close()
+        finally:
+            is_closed.touch()  # or the stand-in for `b.cpp` would go on for ever
         begin = time.monotonic()
-        is_closed.touch()
         assert tool.wait(LIMIT_S) == 1
         assert marked(mark) == []
     assert time.monotonic() - begin < 20  # the last program would sleep for a minute

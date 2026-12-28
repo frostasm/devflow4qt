@@ -210,14 +210,15 @@ def named_by(
         qt_at(folder)
         for name in FOLDER_VARIABLES
         # An empty value would be the current folder.
-        if (value := values.get(name)) and _has_config(folder := _path_in(base, value))
+        if (value := values.get(name))
+        and _has_config(folder := path_as_cmake(base, value))
     ]
     for name in ROOT_VARIABLES:
         items = values.get(name, "").split(separator)
-        below = (qt_below(_path_in(base, item)) for item in items if item)
+        below = (qt_below(path_as_cmake(base, item)) for item in items if item)
         direct.append(next((qt for qt in below if qt), None))
     prefixes = [
-        _qt_if_readable(_path_in(base, item))
+        _qt_if_readable(path_as_cmake(base, item))
         for item in values.get(PREFIX_VARIABLE, "").split(separator)
         if item and Path(item) not in skip
     ]
@@ -362,15 +363,20 @@ def _kit_of_this_computer() -> str:
     return "gcc_arm64" if platform.machine() in ("aarch64", "arm64") else "gcc_64"
 
 
-def _path_in(base: Path, value: str) -> Path:
-    """Return the folder that a variable names; CMake replaces `~` in it too."""
+def path_as_cmake(base: Path, value: str) -> Path:
+    """Return a path as CMake reads it in the value of a variable: it replaces `~` too.
+
+    Args:
+        base: The folder from which a relative one counts.
+        value: The value.
+    """
     # Unlike `Path.expanduser()`, this does not raise for a user who is not there.
     return base / os.path.expanduser(value)  # noqa: PTH111
 
 
 def _path_of_cache(cache: Mapping[str, str], value: str) -> Path:
     """Return the folder that a cache names; CMake leaves a relative one as it is."""
-    return _path_in(Path(cache.get(HOME_VARIABLE, "")), value)
+    return path_as_cmake(Path(cache.get(HOME_VARIABLE, "")), value)
 
 
 def _has_config(cmake_folder: Path) -> bool:

@@ -12,10 +12,14 @@ from devflow4qt.output import ToolError, shown, unreadable
 from devflow4qt.qt import real_path
 
 COMPILE_COMMANDS: Final = "compile_commands.json"
+# The folder in that of a build in which the tool writes its copy of this file. A project
+# can have a folder `clang-tidy` of its own there.
+COPY_FOLDER: Final = "devflow4qt-clang-tidy"
 
 _OBJECT: Final = "-o"
 _INCLUDE_FOLDER: Final = "-I"
 _WARNINGS_AS_ERRORS: Final = "-Werror"
+_NO_WARNINGS: Final = "-w"
 # These hand the next argument on, to clang itself, the assembler or another part.
 _HANDS_ON: Final = "-X"
 # A precompiled header of clang in its binary form, which another version cannot read. The
@@ -161,16 +165,17 @@ def write_copy(
 ) -> None:
     """Write a list of commands that clang-tidy can use.
 
-    The copy has no `-Werror`, because clang warns about more than GCC, no option that
-    clang refuses, and no binary form of a precompiled header.
+    The copy has no `-Werror`, because clang warns about more than GCC, no `-w`, with which
+    clang-tidy would leave out what the settings want to see, no option that clang refuses,
+    and no binary form of a precompiled header.
 
     Args:
         entries: The commands of the sources that clang-tidy will look at.
         refused: The options that clang refuses.
-        folder: Where `compile_commands.json` is written; made when it is not there.
+        folder: Where `compile_commands.json` is written. This makes the folder.
 
     Raises:
-        ToolError: It cannot be written.
+        ToolError: Something is there already, or it cannot be written.
     """
     copy = [
         {
@@ -184,8 +189,15 @@ def write_copy(
     text = json.dumps(copy, ensure_ascii=False, indent=1)
     path = folder / COMPILE_COMMANDS
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(text.encode(errors="surrogateescape"))
+        # Neither of these follows a link that the build or a test has made there.
+        folder.mkdir()
+        with path.open("xb") as file:
+            file.write(text.encode(errors="surrogateescape"))
+    except FileExistsError as error:
+        raise ToolError(
+            f"{shown(error.filename)} is there already, but only this command may make "
+            "it; let the project use another name"
+        ) from error
     except OSError as error:
         raise ToolError(
             f"cannot write {shown(error.filename or path)}: {error.strerror}; make room, "
@@ -196,11 +208,12 @@ def write_copy(
 def _for_clang(arguments: Sequence[str], refused: Collection[str]) -> list[str]:
     """Return a command of the build as clang-tidy gets it."""
     changed: list[str] = []
+    dropped = (_WARNINGS_AS_ERRORS, _NO_WARNINGS)
     together = _together(arguments)
     for words in together:
         if words == _BINARY_HEADER:
             next(together, None)  # the file
-        elif words[-1].partition("=")[0] == _WARNINGS_AS_ERRORS or words[0] in refused:
+        elif words[-1].partition("=")[0] in dropped or words[0] in refused:
             pass
         elif words == ("-pedantic-errors",):
             changed.append("-pedantic")

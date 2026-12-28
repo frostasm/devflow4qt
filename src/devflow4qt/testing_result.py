@@ -15,6 +15,7 @@ from devflow4qt.ctest import (
     read_report,
     same_name,
 )
+from devflow4qt.names import counted
 from devflow4qt.output import ToolError, shown
 from devflow4qt.process import Command
 from devflow4qt.suggest import offered, suggest
@@ -188,15 +189,15 @@ def told(run: TestRun) -> str:
     rest = (Outcome.SKIPPED, Outcome.DISABLED)
     if run.failed:
         said = [
-            f"{_counted(len(run.failed), 'test')} failed",
+            f"{counted(len(run.failed), 'test')} failed",
             *_told(counts, Outcome.PASSED, *rest),
         ]
     elif run.has_passed:
-        said = [f"{_counted(run.passed, 'test')} passed", *_told(counts, *rest)]
+        said = [f"{counted(run.passed, 'test')} passed", *_told(counts, *rest)]
     else:
         said = _told(counts, *rest)
         if run.passed:
-            said.append(f"{_counted(run.passed, 'fixture')} passed")
+            said.append(f"{counted(run.passed, 'fixture')} passed")
     return ", ".join(said)
 
 
@@ -215,10 +216,6 @@ def chosen_passed(entries: Sequence[Entry], chosen: Sequence[Test]) -> int:
 
 def _names(entries: Sequence[Entry]) -> Counter[str]:
     return Counter(entry.name for entry in entries)
-
-
-def _counted(number: int, what: str) -> str:
-    return f"{number} {what}{'' if number == 1 else 's'}"
 
 
 def _told(counts: Mapping[Outcome, int], *ways: Outcome) -> list[str]:

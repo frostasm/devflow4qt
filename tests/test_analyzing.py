@@ -29,7 +29,9 @@ from devflow4qt.check_builds import Builds
 from devflow4qt.check_folders import held
 from devflow4qt.check_result import Step
 from devflow4qt.check_step import LeftOutError, Part
+from devflow4qt.compile_commands import COPY_FOLDER
 from devflow4qt.output import Output, Status, ToolError
+from devflow4qt.presets import Preset
 from devflow4qt.process import Command
 from devflow4qt.programs import CLANG_TIDY, Program
 from devflow4qt.suggest import Arguments
@@ -143,11 +145,16 @@ class Demo:
         return part
 
     def run(
-        self, output: Output = PLAIN, jobs: int | None = 2, folder: Path = STRICT
+        self,
+        output: Output = PLAIN,
+        jobs: int | None = 2,
+        folder: Path = STRICT,
+        preset: Preset | None = None,
     ) -> Ended:
-        """Do the whole step as `check` does it."""
+        """Do the whole step as `check` does it, with a folder that was emptied before."""
+        shutil.rmtree(self.folder / folder / COPY_FOLDER, ignore_errors=True)
         part = self.prepared(output, jobs)
-        self.builds.strict = ready(self.folder, folder)
+        self.builds.strict = ready(self.folder, folder, preset)
         try:
             with held(self.folder, output) as folders:
                 text, has_passed = part.run(folders), True
@@ -156,11 +163,11 @@ class Demo:
         return Ended(has_passed, text, *self._capsys.readouterr())
 
 
-def ready(project: Path, place: Path = STRICT) -> Ready:
+def ready(project: Path, place: Path = STRICT, preset: Preset | None = None) -> Ready:
     """Return what the step `build` leaves behind after a success."""
     return Ready(
         given=Arguments("check"),
-        chosen=Build(project, place),
+        chosen=Build(project, place, preset=preset),
         cmake=Program("cmake", "", Path("cmake"), ""),
         lock=None,
         building=Command(("cmake", "--build", str(place)), project),
@@ -231,7 +238,7 @@ def demo(
     yield demo
     git(built, "reset", "--hard", "--quiet")
     git(built, "clean", "-d", "--force", "--quiet")
-    shutil.rmtree(built / STRICT / "clang-tidy", ignore_errors=True)
+    shutil.rmtree(built / STRICT / COPY_FOLDER, ignore_errors=True)
 
 
 @pytest.fixture
@@ -432,14 +439,14 @@ def test_a_finding_in_a_source_and_one_in_a_header(
         "devflow4qt: notice: left out: examples/e.cpp: not compiled by the step build",
         "devflow4qt: after a correction, this looks at src/a.cpp again (--verbose has "
         "this for 1 more source):",
-        f"{program} -p {shlex.quote(f'{folder}/{STRICT}/clang-tidy')} --quiet "
+        f"{program} -p {shlex.quote(f'{folder}/{STRICT}/{COPY_FOLDER}')} --quiet "
         "--use-color=false '--warnings-as-errors=*' '--header-filter=.*' "
         f"{shlex.quote(f'--line-filter={names}')} "
         f"{shlex.quote(f'{folder}/src/a.cpp')}",
     ]
     assert (ended.has_passed, ended.text) == (
         False,
-        f"3 sources {VERSION}, 2 findings: 2 {NULLPTR}; {SWITCH_OFF}",
+        f"2 findings in 3 sources {VERSION}: {NULLPTR}; {SWITCH_OFF}",
     )
 
 
@@ -448,7 +455,7 @@ def test_nothing_found(demo: Demo) -> None:
     demo.write("src/a.cpp", '#include "made.h"\n#include "t.h"\n')
     ended = demo.run()
     assert (ended.has_passed, ended.out) == (True, "")
-    assert ended.text == f"3 sources {VERSION}, no finding"
+    assert ended.text == f"no finding in 3 sources {VERSION}"
 
 
 def test_a_folder_of_others_with_only_headers(demo: Demo) -> None:
@@ -461,7 +468,7 @@ def test_a_folder_of_others_with_only_headers(demo: Demo) -> None:
     )
     ended = demo.run()
     assert heads(ended.out) == [zero("src/../include/i.h:1:26")]
-    assert ended.text.startswith(f"3 sources {VERSION}, 1 finding: 1 {NULLPTR}; ")
+    assert ended.text.startswith(f"1 finding in 3 sources {VERSION}: {NULLPTR}; ")
 
 
 def test_a_header_without_settings(demo: Demo) -> None:
@@ -490,11 +497,23 @@ def test_a_header_whose_settings_are_wrong(demo: Demo) -> None:
     assert str(error.value).startswith(f"clang-tidy 23.1.8 does not accept {settings};")
 
 
+def test_a_file_below_the_build_folder_that_git_tracks(demo: Demo) -> None:
+    """So no build has made it."""
+    demo.write("build/own.h", ZERO.format(name="own"))
+    git(demo.folder, "add", "--force", "build/own.h")
+    demo.write("src/a.cpp", '#include "../build/own.h"\n')
+    ended = demo.run()
+    assert (ended.has_passed, heads(ended.out)) == (
+        False,
+        [zero("src/../build/own.h:1:28")],
+    )
+
+
 def test_a_file_that_git_ignores(demo: Demo) -> None:
     demo.write(".gitignore", "/build/\n/local.h\n")
     demo.write("local.h", ZERO.format(name="local"))
     demo.write("src/a.cpp", '#include "../local.h"\n')
-    assert demo.run().text == f"3 sources {VERSION}, no finding"
+    assert demo.run().text == f"no finding in 3 sources {VERSION}"
 
 
 def test_only_headers_that_the_settings_name(demo: Demo) -> None:
@@ -502,7 +521,7 @@ def test_only_headers_that_the_settings_name(demo: Demo) -> None:
     demo.write("src/vendor/json.hpp", ZERO.format(name="json"))
     demo.write("src/a.cpp", '#include "vendor/json.hpp"\n')
     ended = demo.run()
-    assert (ended.text, ended.out) == (f"3 sources {VERSION}, no finding", "")
+    assert (ended.text, ended.out) == (f"no finding in 3 sources {VERSION}", "")
 
 
 def test_findings_that_are_no_errors(demo: Demo) -> None:
@@ -512,7 +531,7 @@ def test_findings_that_are_no_errors(demo: Demo) -> None:
     assert heads(ended.out) == [zero("src/a.cpp:1:26", "warning")]
     assert (ended.has_passed, ended.text) == (
         True,
-        f"3 sources {VERSION}, 1 finding: 1 {NULLPTR}; 1 finding is no error",
+        f"1 finding in 3 sources {VERSION}: {NULLPTR}; 1 finding is no error",
     )
     assert offered(ended.err) == {}
 
@@ -520,7 +539,7 @@ def test_findings_that_are_no_errors(demo: Demo) -> None:
     ended = demo.run()
     assert (ended.has_passed, ended.text) == (
         False,
-        f"3 sources {VERSION}, 2 findings: 1 {NULLPTR} and 1 {ELSE}; "
+        f"2 findings in 3 sources {VERSION}: 1 {NULLPTR} and 1 {ELSE}; "
         f"1 finding is no error; {SWITCH_OFF}",
     )
     assert list(offered(ended.err)) == ["src/b.cpp"]
@@ -536,7 +555,7 @@ def test_a_finding_that_is_an_error_only_for_the_second_source(demo: Demo) -> No
     assert heads(ended.out) == [zero("src/a.h:1:29", "warning")]
     assert (ended.has_passed, ended.text) == (
         False,
-        f"4 sources {VERSION}, 1 finding: 1 {NULLPTR}; {SWITCH_OFF}",
+        f"1 finding in 4 sources {VERSION}: {NULLPTR}; {SWITCH_OFF}",
     )
     (command,) = offered(ended.err).items()
     assert command[0] == "third_party/t.cpp"
@@ -573,15 +592,22 @@ def test_the_commands_for_the_user(demo: Demo) -> None:
 @pytest.mark.parametrize(
     ("checks", "no_errors", "expected"),
     [
-        ((), 0, "no finding"),
-        (("b", "a", "b"), 0, "3 findings: 2 b and 1 a"),
-        (("a", "b"), 2, "2 findings: 1 a and 1 b; 2 findings are no errors"),
-        (tuple("eabcde"), 0, "6 findings: 2 e, 1 a, 1 b, 1 c and 1 d"),
-        (tuple("eabcdef"), 0, "7 findings: 2 e, 1 a, 1 b, 1 c, 1 d and 1 other check"),
+        (("b", "a", "b"), 0, "3 findings in 1 source {}: 2 b and 1 a"),
+        (
+            ("a", "b"),
+            2,
+            "2 findings in 1 source {}: 1 a and 1 b; 2 findings are no errors",
+        ),
+        (tuple("eabcde"), 0, "6 findings in 1 source {}: 2 e, 1 a, 1 b, 1 c and 1 d"),
+        (
+            tuple("eabcdef"),
+            0,
+            "7 findings in 1 source {}: 2 e, 1 a, 1 b, 1 c, 1 d and 1 other check",
+        ),
         (
             tuple("abcdefg"),
             1,
-            "7 findings: 1 a, 1 b, 1 c, 1 d, 1 e and 2 other checks; "
+            "7 findings in 1 source {}: 1 a, 1 b, 1 c, 1 d, 1 e and 2 other checks; "
             "1 finding is no error",
         ),
     ],
@@ -590,7 +616,12 @@ def test_the_checks_in_the_line_of_the_step(
     checks: tuple[str, ...], no_errors: int, expected: str
 ) -> None:
     text = summary(1, "23.1.8", checks, no_errors)
-    assert text == f"1 source {VERSION}, {expected}"
+    assert text == expected.format(VERSION)
+
+
+@pytest.mark.parametrize(("count", "sources"), [(1, "1 source"), (20, "20 sources")])
+def test_the_line_of_a_step_without_findings(count: int, sources: str) -> None:
+    assert summary(count, "23.1.8", (), 0) == f"no finding in {sources} {VERSION}"
 
 
 # --- What clang-tidy cannot read
@@ -617,7 +648,7 @@ def test_a_source_that_clang_does_not_understand(
     assert again(line, demo.folder) == 1
     assert (ended.has_passed, ended.text) == (
         False,
-        f"clang-tidy could not read src/a.cpp; 3 sources {VERSION}, no finding; "
+        f"clang-tidy could not read src/a.cpp; no finding in 3 sources {VERSION}; "
         f"{CORRECT}",
     )
 
@@ -627,8 +658,8 @@ def test_an_error_of_clang_beside_a_finding(demo: Demo) -> None:
     demo.write("src/b.cpp", ZERO.format(name="b"))
     ended = demo.run()
     assert ended.text == (
-        f"clang-tidy could not read src/a.cpp; 3 sources {VERSION}, "
-        f"1 finding: 1 {NULLPTR}; {SWITCH_OFF}"
+        f"clang-tidy could not read src/a.cpp; 1 finding in 3 sources {VERSION}: "
+        f"{NULLPTR}; {SWITCH_OFF}"
     )
     assert list(offered(ended.err)) == ["src/b.cpp"]
 
@@ -647,7 +678,9 @@ def test_a_source_that_takes_too_long(
         "clang-tidy gave no answer within 1 seconds; switch off checks that take long, "
         "such as clang-analyzer-*"
     )
-    assert ended.text.startswith("clang-tidy could not read src/a.cpp; 3 sources ")
+    assert ended.text.startswith(
+        "clang-tidy could not read src/a.cpp; 1 finding in 3 sources "
+    )
 
 
 def test_a_line_that_nobody_knows(
@@ -741,7 +774,30 @@ target_precompile_headers(demo PRIVATE <vector>)
         "clang does not know these options of the build, so clang-tidy works without "
         "them: -fno-canonical-system-headers"
     ]
-    assert ended.text == f"2 sources {VERSION}, no finding"
+    assert ended.text == f"no finding in 2 sources {VERSION}"
+
+
+def test_the_variables_of_a_preset(demo: Demo, tmp_path: Path) -> None:
+    """The build has found a header by one of them, and so does a pasted line."""
+    (tmp_path / "only").mkdir()
+    (tmp_path / "only/here.h").touch()
+    demo.write("src/a.cpp", "#include <here.h>\n" + ZERO.format(name="a"))
+    preset = Preset(
+        name="strict-gcc",
+        folder=demo.folder / STRICT,
+        values={},
+        environment={},
+        changes={"CPATH": (f"{tmp_path}/only",), "NOTES": ("nobody may see it",)},
+        untold=("NOTES",),
+    )
+    ended = demo.run(preset=preset)
+    assert heads(ended.out) == [zero("src/a.cpp:2:26")]
+    (line,) = offered(ended.err).values()
+    assert line.startswith(f"env CPATH={tmp_path}/only /")
+    assert "NOTES" not in line
+    assert again(line, demo.folder) == 1
+    demo.write("src/a.cpp", "#include <here.h>\n" + CORRECTED.format(name="a"))
+    assert again(line, demo.folder) == 0
 
 
 def test_modules_of_cxx(demo: Demo) -> None:
@@ -865,6 +921,7 @@ def test_the_number_of_sources_that_are_done(
     """Also into a file, and before the first source is done."""
     assert analyzing.PROGRESS_S <= 60
     monkeypatch.setattr(analyzing, "PROGRESS_S", 0.2)
+    monkeypatch.setattr(analyzing, "LIMIT_S", LIMIT_S)
     line = "clang-tidy: 2 of 3 sources are done"
     printed = tmp_path / "printed"
     # The first source ends only when the tool has told about the others.
@@ -902,7 +959,10 @@ def test_a_reader_that_has_seen_enough(
             *("sh", "-c", line, sys.executable, PROCESS, ROOT, str(has_ended)),
             cwd=demo.folder,
         ) as shell:
-            out, err = shell.communicate(timeout=LIMIT_S)
+            try:
+                out, err = shell.communicate(timeout=LIMIT_S)
+            finally:
+                has_ended.touch()  # or the stand-in for `b.cpp` would go on for ever
             assert marked(mark) == []
     assert time.monotonic() - begin < 30  # the last program would sleep for a minute
     assert heads(out) == [zero("src/a.cpp:1:26")]

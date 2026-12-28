@@ -27,6 +27,12 @@ _QUIET: Final = ("--quiet", "--use-color=false")
 _EMPTY_SOURCE: Final = (*_QUIET, os.devnull, _COMPILER, "-x", "c++")
 # What says on standard error that a settings file does not count, whatever the status is.
 _NOT_READ: Final = re.compile(r"^(?:Error parsing|Can't read) (.+): ", re.MULTILINE)
+# What says there that it does not know how the build has compiled a source. It then looks
+# at it without any option, or not at all, and ends with 0.
+_NO_COMMAND: Final = (
+    "Error while trying to load a compilation database",
+    "Compile command not found.",
+)
 # Behind a warning about a value that a check does not take: it then uses another one.
 _WRONG_VALUE: Final = "clang-tidy-config"
 _NO_CHECKS: Final = b"No checks enabled."
@@ -304,6 +310,6 @@ def read_answer(answer: CompletedProcess[bytes], folder: Path) -> Answer:
     if status != 0 and not (status == _FOUND and has_error):
         end_of_run = f"{CLANG_TIDY} ended with status {shell_status(status)}"
         errors.append("\n".join(filter(None, (messages, end_of_run))))
-    elif _NOT_READ.search(messages):  # so it has used other settings
-        errors.append(messages)
+    elif _NOT_READ.search(messages) or any(text in messages for text in _NO_COMMAND):
+        errors.append(messages)  # it has used other settings, or other options
     return Answer(tuple(findings), tuple(errors), rest=text[: starts[0]].rstrip())
