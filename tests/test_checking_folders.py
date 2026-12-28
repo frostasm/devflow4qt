@@ -12,6 +12,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from functools import partial
@@ -26,9 +27,15 @@ from devflow4qt.check_folders import held
 from devflow4qt.output import Output, Status, Stopped, ToolError
 from devflow4qt.process import stop_by_signals
 from devflow4qt.programs import programs_folder
-from devflow4qt.record import RECORD, Record, read_record, write_record
+from devflow4qt.record import (
+    RECORD,
+    Record,
+    read_record,
+    read_record_in,
+    write_record,
+)
 from devflow4qt.suggest import Arguments, needed_paths
-from tests.processes import started
+from tests.processes import LIMIT_S, started
 from tests.support import git, not_as_root, paste, snapshot
 
 STRICT: Final = "strict-gcc"
@@ -553,12 +560,13 @@ def test_a_message_stays_one_line(tmp_path: Path) -> None:
 # What git knows.
 
 
-@pytest.mark.parametrize("above", [False, True], ids=["its repository", "above"])
-def test_a_file_that_git_knows(above: bool, project: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("where", ["the project", "above it", "the folder itself"])
+def test_a_file_that_git_knows(where: str, project: Path, tmp_path: Path) -> None:
     """The repository needs no commit for that."""
     folder = a_build(project)
     known = a_file(folder / "a b/tool.sh")
-    root = tmp_path if above else project
+    roots = {"the project": project, "above it": tmp_path, "the folder itself": folder}
+    root = roots[where]
     git(root, "init", "--quiet")
     git(root, "add", "--force", str(known))
     with nothing_changes(project):
@@ -568,6 +576,20 @@ def test_a_file_that_git_knows(above: bool, project: Path, tmp_path: Path) -> No
         f"{folder} cannot be emptied, because git knows a b/tool.sh in it; "
         "move that to another place with git mv",
     )
+
+
+def test_a_file_that_git_knows_behind_a_link(project: Path, tmp_path: Path) -> None:
+    """The repository is around the disk to which `build` leads, not around the link."""
+    repository = tmp_path / "repository"
+    (repository / "disk").mkdir(parents=True)
+    (project / "build").symlink_to(repository / "disk")
+    a_build(project)
+    git(repository, "init", "--quiet")
+    git(repository, "add", "--force", "disk/check/asan/src/main.o")
+    with nothing_changes(tmp_path):
+        status, message = refusal(lambda: empty(project))
+    assert status is Status.WRONG
+    assert "git knows src/main.o in it" in message
 
 
 def in_a_repository(project: Path) -> None:
@@ -719,6 +741,22 @@ def test_a_mount_behind_a_link(
     assert f"because {mount} is mounted there" in message
 
 
+def test_a_mount_in_a_project_with_a_return_in_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a line break ends a line of the mounts; the system writes this one as it is."""
+    folder = a_build(tmp_path / "de\rmo")
+    info = a_mount(tmp_path, folder / "x")
+    monkeypatch.setattr(check_folders, "_MOUNTS", info)
+    with nothing_changes(tmp_path):
+        end = refusal(lambda: empty(tmp_path / "de\rmo"))
+    assert end == (
+        Status.WRONG,
+        f"{str(folder)!r} cannot be emptied, because {str(folder / 'x')!r} is mounted "
+        "there; unmount it",
+    )
+
+
 @pytest.mark.parametrize(
     "place", ["build", "build/check", "build/check/strict-gcc", "build/check/asan2"]
 )
@@ -765,6 +803,18 @@ def test_the_current_folder_is_not_emptied(
         f"{folder} cannot be emptied, because the current folder is in it; "
         f"change into another one, such as {project}",
     )
+
+
+def test_the_current_folder_behind_a_link_is_not_emptied(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    behind_a_link(project, tmp_path)
+    folder = project / "build/check/asan"
+    monkeypatch.chdir(folder)
+    with nothing_changes(tmp_path):
+        status, message = refusal(lambda: empty(project))
+    assert status is Status.WRONG
+    assert "because the current folder is in it" in message
 
 
 def needed_refusal(folder: Path, needed: Path) -> tuple[Status, str]:
@@ -957,6 +1007,195 @@ def test_a_file_that_comes_into_an_empty_folder_after_the_look(project: Path) ->
     assert message.startswith(f"{folder / 'file'} has come into the build folder ")
 
 
+def test_a_check_folder_that_is_exchanged_before_the_look(
+    project: Path, tmp_path: Path
+) -> None:
+    """The look goes on in the folder that has the lock, and another one stays."""
+    a_build(project)
+    with held(project, Output()) as found:
+        (project / "build/check").rename(tmp_path / "kept")
+        folder = a_build(project)
+        there = snapshot(folder)
+        found.look([ASAN], ())
+        end = refusal(found.empty)
+    assert end == (Status.FAILED, CHANGED.format(path=folder))
+    assert snapshot(folder) == there
+
+
+def test_a_check_folder_that_is_exchanged_before_a_folder_is_made(
+    project: Path, tmp_path: Path
+) -> None:
+    check = project / "build/check"
+    check.mkdir(parents=True)
+    with held(project, Output()) as found:
+        found.look([ASAN], ())
+        check.rename(tmp_path / "kept")
+        check.mkdir()
+        found.empty()
+        end = refusal(lambda: found.begin(ASAN))
+    assert end == (Status.FAILED, CHANGED.format(path=check))
+    assert names(check) == []
+    assert names(tmp_path / "kept") == [ASAN]
+
+
+def test_the_record_is_that_of_the_open_folder(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder with a proof takes the place of one without, as its record is read."""
+    a_build(project).rename(tmp_path / "proven")
+    folder = a_file(project / "build/check/asan/notes").parent
+    real = read_record_in
+
+    def exchanging(number: int, path: Path) -> Record | None:
+        folder.rename(tmp_path / "unproven")
+        (tmp_path / "proven").rename(folder)
+        return real(number, path)
+
+    monkeypatch.setattr(check_folders, "read_record_in", exchanging)
+    end = refusal(lambda: empty(project))
+    assert end == (Status.WRONG, NO_PROOF.format(asan=folder))
+    assert names(tmp_path / "unproven") == ["notes"]
+
+
+def test_a_record_is_opened_in_the_open_folder(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The folder is exchanged between the look at its record and the opening."""
+    a_build(project).rename(tmp_path / "proven")
+    folder = project / "build/check/asan"
+    strict = a_build(project, STRICT).rename(folder)
+    real = os.stat
+
+    def exchanging(
+        path: str, *, dir_fd: int | None = None, follow_symlinks: bool = True
+    ) -> os.stat_result:
+        status = real(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+        if path == RECORD and not (tmp_path / "unproven").exists():
+            strict.rename(tmp_path / "unproven")
+            (tmp_path / "proven").rename(folder)
+        return status
+
+    monkeypatch.setattr(os, "stat", exchanging)
+    end = refusal(lambda: empty(project))
+    made = project / "build/check" / STRICT
+    message = OTHER_PROOF.format(asan=folder, folder=made, project=project)
+    assert end == (Status.WRONG, message)
+
+
+@not_as_root
+def test_rights_are_given_to_the_open_folder_only(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another folder takes the place while a protected one in it is made writable."""
+    folder = a_build(project)
+    (folder / "src").chmod(0o500)
+    real = os.access
+
+    def exchanging(path: str, mode: int, *, dir_fd: int | None = None) -> bool:
+        allowed = real(path, mode, dir_fd=dir_fd)
+        if path == "." and not (tmp_path / "moved").exists():
+            folder.rename(tmp_path / "moved")
+            (folder / "src").mkdir(parents=True)
+            (folder / "src").chmod(0o500)
+        return allowed
+
+    monkeypatch.setattr(os, "access", exchanging)
+    try:
+        empty(project)
+        assert stat.S_IMODE((folder / "src").stat().st_mode) == 0o500
+    finally:
+        (folder / "src").chmod(0o700)
+    assert names(tmp_path / "moved") == []
+
+
+def test_a_record_that_becomes_a_link_while_it_is_read(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record was a file, and a link is there when it is opened."""
+    folder = a_build(project)
+    real = os.stat
+
+    def exchanging(
+        path: str, *, dir_fd: int | None = None, follow_symlinks: bool = True
+    ) -> os.stat_result:
+        status = real(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+        if path == RECORD and not (folder / RECORD).is_symlink():
+            (folder / RECORD).rename(tmp_path / "record")
+            (folder / RECORD).symlink_to(tmp_path / "record")
+        return status
+
+    monkeypatch.setattr(os, "stat", exchanging)
+    end = refusal(lambda: empty(project))
+    assert end == (
+        Status.WRONG,
+        f"cannot read {folder / RECORD}: Too many levels of symbolic links; "
+        "allow reading it",
+    )
+    assert (folder / "src/main.o").exists()
+
+
+def test_a_pipe_is_no_record(project: Path) -> None:
+    folder = a_build(project)
+    record = folder / RECORD
+    content = record.read_bytes()
+    record.unlink()
+    os.mkfifo(record)
+    # Who reads the pipe gets a good record, and does not wait for ever.
+    writer = threading.Thread(target=record.write_bytes, args=(content,), daemon=True)
+    writer.start()
+    try:
+        end = refusal(lambda: empty(project))
+    finally:
+        if record.is_fifo():  # let the writer end that still waits
+            reader = os.open(record, os.O_RDONLY | os.O_NONBLOCK)
+            writer.join(LIMIT_S)
+            os.close(reader)
+    assert end == (Status.WRONG, NO_PROOF.format(asan=folder))
+
+
+@pytest.fixture
+def as_on_btrfs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let an open folder list only what was there when it was opened or rewound."""
+    known: dict[int, set[str]] = {}
+    real_open, real_lseek, real_scandir = os.open, os.lseek, os.scandir
+
+    def opened(path: str, *arguments: int, **options: int) -> int:
+        number = real_open(path, *arguments, **options)
+        known.pop(number, None)
+        if stat.S_ISDIR(os.fstat(number).st_mode):
+            known[number] = set(os.listdir(number))  # noqa: PTH208
+        return number
+
+    def rewound(number: int, position: int, how: int) -> int:
+        end = real_lseek(number, position, how)
+        if number in known:
+            known[number] = set(os.listdir(number))
+        return end
+
+    @contextmanager
+    def listed(folder: int | str) -> Generator[Iterable[os.DirEntry[str]]]:
+        with real_scandir(folder) as entries:
+            if isinstance(folder, int):
+                yield [entry for entry in entries if entry.name in known[folder]]
+            else:
+                yield entries
+
+    monkeypatch.setattr(os, "open", opened)
+    monkeypatch.setattr(os, "lseek", rewound)
+    monkeypatch.setattr(os, "scandir", listed)
+
+
+@pytest.mark.usefixtures("as_on_btrfs")
+def test_a_file_that_an_open_folder_does_not_show_at_once(project: Path) -> None:
+    """The same as on Btrfs, wherever the tests run."""
+    folder = a_build(project)
+    with held(project, Output()) as found:
+        found.look([ASAN], ())
+        a_file(folder / "file")
+        found.empty()
+    assert names(folder) == []
+
+
 # The begin of a build.
 
 
@@ -1122,12 +1361,13 @@ def test_a_request_to_stop_ends_the_emptying(
 
 
 # The process of a test that is killed: it ends itself before it removes one entry more
-# than its second argument says.
+# than its second argument says. A folder lists the record first, as a system can.
 KILLED: Final = """\
-import os, signal, sys
+import contextlib, os, signal, sys
 from pathlib import Path
 from devflow4qt.check_folders import held
 from devflow4qt.output import Output
+from devflow4qt.record import RECORD
 
 left = int(sys.argv[2])
 
@@ -1143,6 +1383,16 @@ def counted(call):
     return end_or_call
 
 
+real_scandir = os.scandir
+
+
+@contextlib.contextmanager
+def record_first(folder):
+    with real_scandir(folder) as entries:
+        yield sorted(entries, key=lambda entry: entry.name != RECORD)
+
+
+os.scandir = record_first
 os.unlink, os.rmdir = counted(os.unlink), counted(os.rmdir)
 with held(Path(sys.argv[1]), Output()) as found:
     found.look(["asan"], ())
