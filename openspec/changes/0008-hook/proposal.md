@@ -18,6 +18,10 @@ whole project for a change of one line. git can start both, but a hook that look
 
 - `hook`: The hooks of git that a project takes from the tool.
 
+### Modified Capabilities
+
+- `check`: shows findings in a header of the project also when the project precompiles it. The hook uses the same code, and the review of it has found the gap.
+
 ## Impact
 
 - `docs/project-interface.md`, "Commit hooks": what a project writes, and what the hooks need (uv in `PATH`, Python 3.12 for pre-commit).

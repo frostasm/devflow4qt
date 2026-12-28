@@ -16,7 +16,7 @@ same:
 rejected:
   - finding: gpt-6.3-astra 1, a folder in the build that is a link to somewhere else, into which a program of the project writes
     reason: >-
-      The project writes there itself, in every build of its own too. What the tool writes goes through the open folder, and ".cmake" is removed before.
+      The project writes there itself, in every build of its own too. The tool removes ".cmake" before. That everything it writes goes through the open folder, as this reason said first, is not so for its record: see the review of the code.
   - finding: gpt-6.3-astra 5, a line that the pushed branch already has and "main" has corrected
     reason: >-
       The user has not written it in this push. The scenario now says that it is about a branch that no remote has.

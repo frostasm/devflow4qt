@@ -110,6 +110,10 @@ The hook reads the work tree, so this has to be that of the pushed commit. When 
 - **WHEN** `Checks: '-*'` in the `.clang-tidy` at the top of the repository is staged but not committed, and a push changes lines of C++ in the project `app` below it
 - **THEN** the push is refused, and the output names `.clang-tidy`, `git stash`, and `git stash pop --index` for afterwards
 
+#### Scenario: Merge that is not finished
+- **WHEN** the conflicts of a merge are solved and staged, but the merge is not committed, and the user pushes
+- **THEN** the push is refused, the output says to finish the merge or to give it up, and does not name `git stash`, which would forget it
+
 #### Scenario: Submodule of another commit
 - **WHEN** a pushed commit names another commit of a submodule than the one that is checked out there
 - **THEN** the push is refused, and the output names the submodule and `git submodule update`
@@ -170,12 +174,20 @@ A changed header SHALL be looked at through one source of the project that inclu
 - **WHEN** a push changes only `include/a.h`, there is only `src/.clang-tidy`, clang-tidy finds something in the changed line, and `src/a.cpp` and `src/b.cpp` include it
 - **THEN** the push is refused, and the output has the finding once and names the source through which it was found
 
+#### Scenario: Header that nobody can read
+- **WHEN** a push adds `#include "no_such.h"` to `include/a.h` and changes nothing else, and `src/a.cpp` includes `include/a.h`
+- **THEN** the push is refused, and the output has the place in `include/a.h`
+
+#### Scenario: Header that is precompiled
+- **WHEN** a push changes only `include/a.h`, which `target_precompile_headers` names, and clang-tidy finds something in the changed line
+- **THEN** the push is refused, and the output has the finding
+
 #### Scenario: Header behind a generated one
 - **WHEN** a push changes only `include/a.h`, which no file includes but `bridge.h`, and the build writes `bridge.h`, which `src/a.cpp` includes
 - **THEN** the header is looked at through `src/a.cpp`
 
 ### Requirement: Files that are not looked at
-A changed file SHALL be named with the reason, and change nothing in the exit status, when the build has no command for this source, no source includes this header, no check is switched on for it, or it is a module of C++. When every changed file is such a one, the last line SHALL say that nothing was looked at. When a header was looked at with settings that have a `HeaderFilterRegex`, a notice SHALL say that this decides whether findings in headers count.
+A changed file SHALL be named with the reason, and change nothing in the exit status, when the build has no command for this source, no source includes this header, no check is switched on for it, or it is or imports a module of C++. When every changed file is such a one, the last line SHALL say that nothing was looked at. When a header was looked at with settings that have a `HeaderFilterRegex`, a notice SHALL say that this decides whether findings in headers count.
 
 #### Scenario: Source for another system
 - **WHEN** a push changes only `src/port_win.cpp`, which is built only on Windows

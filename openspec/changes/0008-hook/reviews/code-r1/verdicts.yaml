@@ -1,0 +1,43 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the design of the hooks after the review of the code"
+  - "fix: refuse a push for the right reason and say what helps"
+  - "fix: look at more of what a push can break"
+note: >-
+  Neither reviewer could run the tool. An agent with a fresh context, claude-code:claude-opus-5-6, tried every finding in small projects. Two were true only in part, all others were true, though several with another example than that of the reviewer, and most only in rare cases. It found one more by the way, which is taken over: a source that imports a module of C++20 was refused in every push.
+findings: 32
+taken_over: all others
+same:
+  - [gpt-6.3-astra I1, claude-sonnet-5-6 4]
+smaller_than_proposed:
+  - finding: gpt-6.3-astra C1
+    correction: >-
+      The folder is compared before and after CMake, and its record is written only into the same one. An open folder for each write would change four commands for some microseconds. Severity: important, because somebody has to put a folder at exactly this place in these seconds.
+  - finding: gpt-6.3-astra C2
+    correction: >-
+      `-MF -` at the end of the question, and an answer has to name the source. Response files are not read.
+  - finding: gpt-6.3-astra I3
+    correction: >-
+      A file with a carriage return alone counts with all its lines. A filter that changes the number of lines is not noticed (D21).
+  - finding: gpt-6.3-astra I10
+    correction: >-
+      Ninja is asked in parts of a fixed number of names.
+  - finding: gpt-6.3-astra I11
+    correction: >-
+      One text for `check` and the hook, which names the command that helps for good.
+  - finding: claude-sonnet-5-6 6
+    correction: >-
+      The line also names the other worktree as a way; git itself says where it is.
+rejected:
+  - finding: gpt-6.3-astra I2, the mark is written before the files are made
+    reason: >-
+      It is written only when no program was stopped, so nothing in the folder is half made, and the next run makes what is missing. Tried: no push goes wrong. The sentence of the design was wrong and is corrected.
+  - finding: gpt-6.3-astra I5, the good answer of one command counts although the other one fails
+    reason: >-
+      clang-tidy would then get both commands, and the push of such a header could never pass. The notice names the source; D19 says it now.
+  - finding: gpt-6.3-astra I9, a structured identity of compilers and Qt
+    reason: >-
+      Another version, another path and another Qt are noticed, by the mark or by Ninja. Only another content behind the same path with the same version is not (D21).
+  - finding: gpt-6.3-astra M5, the notes are read in `check` too
+    reason: >-
+      A thousand findings with ten notes each cost half a second in a run of minutes.
