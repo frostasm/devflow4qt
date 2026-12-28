@@ -291,7 +291,8 @@ def test_an_unknown_command(tool: Tool, tmp_path: Path) -> None:
     assert result.status == 2
     # Python 3.14 names the choices without quotes.
     assert result.last.replace("'", "") == (
-        "devflow4qt: argument COMMAND: invalid choice: compile (choose from build, test, run, check, format); "
+        "devflow4qt: argument COMMAND: invalid choice: compile (choose from build, test, run, check, "
+        "format, hook); "
         "see devflow4qt --help"
     )
 
