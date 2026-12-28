@@ -72,8 +72,8 @@ line Checks: 'bugprone-*' is enough.
         - id: devflow4qt-format
         - id: devflow4qt-pre-push
 
-rev is the version of devflow4qt: its newest tag, or the full hash of a commit
-as long as there is none. This prints them:
+rev is the version of devflow4qt: its newest tag, or as long as there is none
+the full hash of a commit, such as that of HEAD. This prints them:
 
   git ls-remote https://github.com/frostasm/devflow4qt
 
@@ -156,7 +156,8 @@ To push without this one hook, name it in SKIP:
 
 No later push looks at these lines, because the remote has them then.
 "git push --no-verify" leaves out every hook for a push, also that of Git LFS,
-without which the files of LFS are not sent.
+without which the files of LFS are not sent. It is the way when this hook is
+the only one: prek refuses the push when SKIP names every hook of the project.
 
 The hook does not see
 

@@ -426,6 +426,7 @@ def test_what_the_help_of_hook_says(tool: Tool, tmp_path: Path) -> None:
         "prek and pre-commit can take changes that are not staged out of your files until "
         "the hooks have ended. Do not edit files meanwhile: what you save can be lost.",
         "SKIP=devflow4qt-pre-push git push",
+        "prek refuses the push when SKIP names every hook of the project",
         '"git push --no-verify" leaves out every hook for a push, also that of Git LFS, '
         "without which the files of LFS are not sent.",
         "prek run --hook-stage pre-push devflow4qt-pre-push",
