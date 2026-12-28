@@ -17,6 +17,7 @@ from devflow4qt.compile_commands import (
     hidden_in_unity,
     options_to_ask,
     read_entries,
+    uses_module,
     write_copy,
 )
 from devflow4qt.output import ToolError
@@ -351,6 +352,27 @@ def test_a_source_with_a_name_like_a_unity_build(build: Path) -> None:
     assert hidden_in_unity([found]) == set()
 
 
+# --- Modules
+
+
+@pytest.mark.parametrize(
+    "option", ["-fmodule-mapper=a.o.modmap", "@a.o.modmap"], ids=["gcc", "clang"]
+)
+def test_a_source_that_the_scan_has_found_modules_in(
+    option: str, tmp_path: Path
+) -> None:
+    """GCC 14 is the first one for which CMake looks for modules."""
+    named = Entry(tmp_path / "a.cpp", tmp_path, ("g++", option), tmp_path / "a.o")
+    assert not uses_module(named)
+    touch(tmp_path / "a.o.modmap", "$root .\n")
+    assert not uses_module(named)
+    touch(tmp_path / "a.o.modmap", "$root .\none CMakeFiles/demo.dir/one.gcm\n")
+    assert uses_module(named)
+    # An earlier run can have left the file, and the build scans no more.
+    unnamed = named._replace(arguments=("g++", "@options", "a.o.modmap"))
+    assert not uses_module(unnamed)
+
+
 # --- Options that clang may refuse
 
 
@@ -537,6 +559,28 @@ def test_a_precompiled_header_that_nobody_may_read(build: Path) -> None:
     assert (
         str(error.value) == f"cannot read {header}: Permission denied; allow reading it"
     )
+
+
+@pytest.mark.parametrize("name", ["../../config.h", "near \\1 by.h"])
+def test_a_relative_include_in_a_precompiled_header(
+    name: str, build: Path, tmp_path: Path
+) -> None:
+    """The compiler looks for it first beside the file, and the copy is elsewhere."""
+    header, _ = precompiled(build, "app", header=name)
+    found = touch(header.parent / name)
+    commands = copied(tmp_path, entry("-include", str(header)))
+    copy = Path(commands[0]["arguments"][2]).read_text(encoding="utf-8")
+    assert copy == PRECOMPILED.format(pragma="", header=header.parent / name)
+    assert Path(copy.split('"')[1]).samefile(found)
+
+
+def test_an_include_that_is_not_beside_a_precompiled_header(
+    build: Path, tmp_path: Path
+) -> None:
+    """The compiler finds it by the folders of the command, also from the copy."""
+    header, text = precompiled(build, "app", header="elsewhere.h")
+    copied(tmp_path, entry("-include", str(header)))
+    assert list(headers_in(tmp_path / COPY_FOLDER).values()) == [text]
 
 
 def test_an_option_that_hands_on_nothing(tmp_path: Path) -> None:

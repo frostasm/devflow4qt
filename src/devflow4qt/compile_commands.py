@@ -1,5 +1,6 @@
 """The commands with which a build has compiled its sources, and their copy for clang."""
 
+import functools
 import itertools
 import json
 import os
@@ -33,6 +34,8 @@ _SYSTEM_HEADER: Final = re.compile(
     rb"^#pragma (?:GCC|clang) system_header$", re.MULTILINE
 )
 _SYSTEM_FOLDER: Final = "-isystem"
+# A line that includes a file by its path from the folder of the file with the line.
+_RELATIVE_INCLUDE: Final = re.compile(rb'^#include "([^/\n"][^\n"]*)"$', re.MULTILINE)
 # A line with the number 3 behind it marks what follows as code of the system.
 _OF_THE_SYSTEM: Final = rb'# 1 "others" 3\n\g<0>\n# 1 "ours"'
 # Options that let the compiler write a file, or that change what `-M` writes.
@@ -51,6 +54,12 @@ _PEDANTIC_ERRORS: Final = "-pedantic-errors"
 # What CMake writes for a unity build, by the end of its path, and a line in it.
 _UNITY: Final = re.compile(r"/CMakeFiles/[^/]+\.dir/Unity/unity_[^/]*\Z")
 _INCLUDED: Final = re.compile(r'^#include "(.+)"$', re.MULTILINE)
+# The file of a module of C++20 for clang and for GCC, at the end of a name or among the
+# options that the scan of a source has written into a file beside its object.
+MODULE_FILE: Final = re.compile(r"\.(?:pcm|gcm)(?=[\"\s]|\Z)")
+# The argument by which a command names this file for clang and for GCC.
+_NAMES_THE_SCAN: Final = re.compile(r"(?:@|-fmodule-mapper=).*\.modmap\Z")
+_OF_THE_SCAN: Final = ".modmap"
 # clang refuses other options than GCC only among those for the code, the debugger and the
 # processor.
 _ASKED: Final = ("-f", "-g", "-m")
@@ -178,6 +187,21 @@ def _included_in(entry: Entry) -> Iterator[Path]:
             yield real_path(path)
 
 
+def uses_module(entry: Entry) -> bool:
+    """Whether a source is a module of C++20 or imports one, by the scan of its build.
+
+    What the source needs has to be made before. A scan that the command does not name is
+    one of an earlier run.
+    """
+    if not any(map(_NAMES_THE_SCAN.match, entry.arguments)):
+        return False
+    try:
+        options = Path(f"{entry.object}{_OF_THE_SCAN}").read_bytes()
+    except FileNotFoundError:
+        return False
+    return MODULE_FILE.search(os.fsdecode(options)) is not None
+
+
 def options_to_ask(entries: Iterable[Entry]) -> list[str]:
     """Return the options that GCC may know and clang not, each once."""
     # A dict as a set that keeps its order.
@@ -206,7 +230,8 @@ def write_copy(
     The copy has no `-Werror`, because clang warns about more than GCC, no `-w`, with which
     clang-tidy would leave out what the settings want to see, no option that clang refuses,
     and no binary form of a precompiled header. Its text is there once more beside the
-    commands, so that findings in its headers are shown.
+    commands, so that findings in its headers are shown, with the files that it names by a
+    path from its own place.
 
     Args:
         entries: The commands of the sources that clang-tidy will look at.
@@ -293,11 +318,22 @@ def _open_header(
         raise unreadable(error) from error
     if not count:
         return argument
+    text = _RELATIVE_INCLUDE.sub(functools.partial(_from_place_of, path), text)
     for option, value in itertools.pairwise(command):
         if option == _SYSTEM_FOLDER:
             named = rb'^#include "' + re.escape(os.fsencode(value)) + rb'/.*"$'
             text = re.sub(named, _OF_THE_SYSTEM, text, flags=re.MULTILINE)
     return str(folder / headers.setdefault(text, f"{len(headers)}-{path.name}"))
+
+
+def _from_place_of(file: Path, found: re.Match[bytes]) -> bytes:
+    """Return a line of a precompiled header as its copy has it.
+
+    The compiler looks first beside the file for what such a line names, and the copy is in
+    another folder.
+    """
+    path = file.parent / os.fsdecode(found[1])
+    return b'#include "%s"' % os.fsencode(path) if path.is_file() else found[0]
 
 
 def for_question(arguments: Sequence[str]) -> list[str]:

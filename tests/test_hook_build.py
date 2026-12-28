@@ -20,8 +20,8 @@ import pytest
 from devflow4qt import check_folders, hook_build
 from devflow4qt.check_folders import FINISHED
 from devflow4qt.cmake import read_cache
-from devflow4qt.compile_commands import COPY_FOLDER, Entry, for_question
-from devflow4qt.hook_build import HookBuild, Made, NotMadeError, uses_module
+from devflow4qt.compile_commands import COPY_FOLDER, Entry, for_question, uses_module
+from devflow4qt.hook_build import HookBuild, Made, NotMadeError
 from devflow4qt.output import (
     LostOutputError,
     Output,
@@ -684,16 +684,6 @@ def test_a_module_of_the_project(hook: Hook) -> None:
         assert ("one.h" in came) == (not is_used_again)
         assert not [name for name in came if name.endswith((".o", ".a", ".pcm"))]
         assert uses == [True, True, False]
-
-
-def test_a_module_of_gcc(tmp_path: Path) -> None:
-    """GCC 14 is the first one for which CMake looks for modules."""
-    entry = Entry(tmp_path / "a.cpp", tmp_path, ("g++",), tmp_path / "a.o")
-    assert not uses_module(entry)
-    write(tmp_path, {"a.o.modmap": "$root .\n"})
-    assert not uses_module(entry)
-    write(tmp_path, {"a.o.modmap": "$root .\none CMakeFiles/demo.dir/one.gcm\n"})
-    assert uses_module(entry)
 
 
 @needs_scan

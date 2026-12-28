@@ -537,6 +537,16 @@ def test_a_build_that_git_does_not_ignore(new: Demo) -> None:
     assert new.repo.git("status", "--porcelain") == "?? build/"
 
 
+def test_a_build_that_is_a_link(new: Demo, tmp_path: Path) -> None:
+    """A pattern such as `/build/` does not match a link, so git names it as new."""
+    env = told(new.repo.commit(new.more(W, CLEAN)))
+    disk = tmp_path / "another disk"
+    disk.mkdir()
+    (new.folder / "build").symlink_to(disk)
+    assert new.repo.git("status", "--porcelain") == "?? build"
+    assert end(new.run(env=env)) == said(0, f"{NONE}{ONLY_FEAT}")
+
+
 @pytest.mark.scenario("hook", "Files that change meanwhile")
 def test_files_that_change_meanwhile(
     demo: Demo, tool: Tool, with_tidy: WithTidy

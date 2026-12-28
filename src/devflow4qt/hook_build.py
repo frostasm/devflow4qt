@@ -39,6 +39,7 @@ from devflow4qt.cmake import CACHE, Model
 from devflow4qt.compile_commands import (
     COMPILE_COMMANDS,
     COPY_FOLDER,
+    MODULE_FILE,
     Entry,
     read_entries,
 )
@@ -89,10 +90,6 @@ _ANSWER: Final = re.compile(
 _INPUT: Final = re.compile(r"    (?P<mark>\|{1,2} )?(?P<name>.*)\n")
 # The binary form of a precompiled header. Its text is there after configuring.
 _BINARY_HEADER: Final = re.compile(r"/cmake_pch[^/]*\.(?:gch|pch)\Z")
-# The file of a module of C++20 for clang and for GCC, at the end of a name or among the
-# options that the scan of a source has written into a file beside its object.
-_MODULE: Final = re.compile(r"\.(?:pcm|gcm)(?=[\"\s]|\Z)")
-_OF_THE_SCAN: Final = ".modmap"
 
 
 class NotMadeError(ToolError):
@@ -342,7 +339,7 @@ class Made:
                     file
                     for file in rule.others
                     # A module is no target, and comes only with the source of it.
-                    if not (_BINARY_HEADER.search(file) or _MODULE.search(file))
+                    if not (_BINARY_HEADER.search(file) or MODULE_FILE.search(file))
                 ),
             )
 
@@ -440,18 +437,6 @@ def _who_needs(entries: Iterable[Entry]) -> str:
     sources = sorted({entry.file for entry in entries})
     needs = "needs before it is" if len(sources) == 1 else "need before they are"
     return f"{named(sources)} {needs} compiled"
-
-
-def uses_module(entry: Entry) -> bool:
-    """Whether a source is a module of C++20 or imports one, by the scan of its build.
-
-    What the source needs has to be made before.
-    """
-    try:
-        options = Path(f"{entry.object}{_OF_THE_SCAN}").read_bytes()
-    except FileNotFoundError:
-        return False
-    return _MODULE.search(os.fsdecode(options)) is not None
 
 
 def _tools(model: Model) -> str:

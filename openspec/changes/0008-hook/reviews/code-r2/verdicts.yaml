@@ -1,0 +1,35 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "fix: notice more that is not in the pushed commit"
+  - "fix: read what a compiler says about a source more carefully"
+note: >-
+  Both reviewers only read; one also tried parts of the code in memory. Each finding that was taken over got a test that failed before its correction, but for those named under `not_reproduced`. One more was found on the way: `check clang-tidy` failed for a source that imports a module of C++20.
+findings: 2 critical, 9 important and 7 minor of gpt-6.3-astra, 9 of claude-sonnet-5-6
+taken_over: all others
+same:
+  - [claude-sonnet-5-6 S3, gpt-6.3-astra M1]
+  - [claude-sonnet-5-6 S4, gpt-6.3-astra I7]
+  - [claude-sonnet-5-6 S6, gpt-6.3-astra I1]
+  - [claude-sonnet-5-6 S8, gpt-6.3-astra I6]
+  - [claude-sonnet-5-6 S9, gpt-6.3-astra M6 and M7]
+not_reproduced:
+  - finding: claude-sonnet-5-6 S5, a warning names a place that counts as an error
+    result: >-
+      GCC 13 and clang 18 write no warning for this question. It has `-w` now all the same, for others.
+  - finding: claude-sonnet-5-6 S7, the precompiled header of Ninja Multi-Config
+    result: >-
+      The file does lie one folder deeper, but neither `check` nor the hook builds with this generator: a preset that names it is refused before.
+smaller_than_proposed:
+  - finding: gpt-6.3-astra I3
+    correction: >-
+      For a changed header the settings above all sources on the disk have to be there. A settings file that is a link whose other end is left out is not noticed.
+rejected:
+  - finding: gpt-6.3-astra C2, an option of the project such as `-Wp,-MD,FILE` in a response file
+    reason: >-
+      The project itself tells the compiler to write this file, and every build that compiles the source does it.
+  - finding: gpt-6.3-astra I4, a link that git knows, which leads over one that it does not know
+    reason: >-
+      Two links behind each other, one of them never added. It is named among the risks in `design.md`.
+  - finding: gpt-6.3-astra I9, make all that the sources need with one command
+    reason: >-
+      What is needed are targets and generated files, not sources. The example has 16,000 files of modules, whose sources are not looked at.

@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 from collections.abc import Iterator, Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Final
 
@@ -18,12 +19,15 @@ LIMIT_S: Final = 120.0  # for one source
 _TARGET: Final = "devflow4qt"
 # The answer is a rule of a Makefile on standard output, with all files that the source
 # includes. Without `-MG` a file that is not there is an error: with it, the answer would
-# miss all that such a file includes. The last four win over options in a file that the
+# miss all that such a file includes. `-MF` and `-o` win over options in a file that the
 # command names with `@`, which could write into a file of the project; with `-MD` there
-# clang writes the source as it is after preprocessing besides.
-_ASK: Final = ("-M", "-MT", _TARGET, "-MF", "-", "-o", os.devnull)
-# What stands behind the path of a file in a message, and what gives this path a color.
-_LINE_NUMBER: Final = re.compile(r":[0-9]")
+# clang writes the source as it is after preprocessing besides. A file with a warning in
+# the message would count as a place of what is wrong; `-M` alone silences GCC and clang,
+# and `-w` says it for others.
+_ASK: Final = ("-M", "-MT", _TARGET, "-MF", "-", "-o", os.devnull, "-w")
+# What stands behind the path of a file in a message, and what gives this path a color. A
+# name can have the same in it.
+_LINE_NUMBER: Final = re.compile(r":(?=[0-9])")
 _COLOR: Final = re.compile(r"\x1b\[[0-9;]*[mK]")
 # Between two names the compiler can go on in a new line.
 _BREAK: Final = " \\\n"
@@ -34,6 +38,19 @@ _END: Final = re.compile(r"(?<!\\)\n")
 _NAME: Final = re.compile(r"(?:\\ |[^ ])+")
 # A space or a tab behind backslashes, which are then doubled, `#` and `$`.
 _ESCAPED: Final = re.compile(r"(\\*)\\([ \t])|\\(#)|\$(\$)")
+
+
+class RefusedError(ToolError):
+    """The compiler has refused the question about a source.
+
+    Attributes:
+        said: What it has written, without the command.
+    """
+
+    def __init__(self, line: str, said: str) -> None:
+        """Take the command, as `line`, and what the compiler has written."""
+        super().__init__(f"{line}\n{said}")
+        self.said = said
 
 
 def ask_includes(
@@ -60,9 +77,10 @@ def ask_includes(
 
     Raises:
         Stopped: A signal has asked the tool to stop.
-        ToolError: The compiler cannot say it; the message is the command and then what
-            the compiler has written, as `Output.failure()` shows both. Or the compiler
-            cannot be started, or takes too long, and the message is one line.
+        RefusedError: The compiler cannot say it; the message is the command and then
+            what the compiler has written, as `Output.failure()` shows both.
+        ToolError: Its answer has not all that was asked for, with such a message. Or the
+            compiler cannot be started, or takes too long, and the message is one line.
     """
     arguments = (*for_question(entry.arguments), *_ASK)
     command = Command(arguments, entry.folder, changes=variables, untold=untold)
@@ -72,7 +90,7 @@ def ask_includes(
         status = shell_status(answer.returncode)
         message = os.fsdecode(answer.stderr).rstrip()
         message = message or f"{shown(arguments[0])} ended with status {status}"
-        raise ToolError(f"{line}\n{message}")
+        raise RefusedError(line, message)
     paths = [entry.folder / name for name in _names(os.fsdecode(answer.stdout))]
     # The source stands first.
     if not paths or real_path(paths[0]) != real_path(entry.file):
@@ -96,21 +114,26 @@ def places_in(message: str, folder: Path) -> frozenset[Path]:
     words of the message are not read, because they can be in any language.
 
     Args:
-        message: What the compiler has written.
+        message: What the compiler has written, without its command.
         folder: Where it was started.
 
     Returns:
         The files, their links resolved.
     """
-    found = set[Path]()
+    ends = set[str]()
     for line in _COLOR.sub("", message).split("\n"):
-        place, *number = _LINE_NUMBER.split(line, maxsplit=1)
-        if number:
+        for number in _LINE_NUMBER.finditer(line):
             # Nobody knows which spaces are in the path and which before it.
-            words = place.split(" ")
-            ends = (" ".join(words[first:]) for first in range(len(words)))
-            found.update(real_path(folder / end) for end in ends)
-    return frozenset(filter(Path.is_file, found))
+            words = line[: number.start()].split(" ")
+            ends.update(" ".join(words[first:]) for first in range(len(words)))
+    return frozenset(real_path(folder / end) for end in ends if _is_file(folder / end))
+
+
+def _is_file(path: Path) -> bool:
+    """Whether a file is there; words of a message can be too long for its name."""
+    with suppress(OSError):
+        return path.is_file()
+    return False
 
 
 def _names(rule: str) -> Iterator[str]:

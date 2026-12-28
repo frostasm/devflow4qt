@@ -448,17 +448,25 @@ def test_a_source_with_two_entries(demo: Demo) -> None:
 def with_modules(demo: Demo) -> Generator[Callable[..., None]]:
     """Let the scan of a build with C++20 have found modules in sources."""
     written = []
+    # As CMake writes the commands of a build that scans for modules.
+    demo.made.entries = [
+        entry._replace(
+            arguments=(*entry.arguments, f"-fmodule-mapper={entry.object}.modmap")
+        )
+        for entry in demo.made.entries
+    ]
 
     def make(*names: str) -> None:
         for entry in demo.made.entries:
-            if entry.file.name in names:
-                path = Path(f"{entry.object}.modmap")
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('-fmodule-file="m=m.pcm"\n', encoding="utf-8")
-                written.append(path)
+            path = Path(f"{entry.object}.modmap")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # GCC reads the file of each source that it is asked about.
+            found = "m m.gcm\n" if entry.file.name in names else ""
+            path.write_text(f"$root .\n{found}", encoding="utf-8")
+            written.append(path)
 
     yield make
-    for path in written:
+    for path in set(written):
         path.unlink()
 
 
@@ -559,7 +567,7 @@ def test_what_the_compiler_says_about_a_source_that_it_refuses(
     refusal(demo, "src/a.cpp")
     err = capsys.readouterr().err
     assert f"{source}:1:2: error: #error no_way" in err.replace("'", "")
-    assert " -M -MT devflow4qt -MF - -o /dev/null)\n" in err
+    assert " -M -MT devflow4qt -MF - -o /dev/null -w)\n" in err
     assert told(err) == []
 
 
@@ -751,6 +759,47 @@ def test_a_header_that_nobody_can_read(is_used_again: bool, demo: Demo) -> None:
         "the compiler cannot read src/a.cpp; correct what is shown above"
     )
     assert (CAN_BE_OLD in str(error)) is is_used_again
+
+
+def test_a_name_of_a_header_in_the_command_of_the_compiler(demo: Demo) -> None:
+    """Only what the compiler writes counts, and not the command that is shown with it."""
+    note = f'-DNOTE="see {demo.folder}/include/alone.h:1"'
+    demo.made.entries = [
+        entry._replace(arguments=(*entry.arguments, note))
+        for entry in demo.made.entries
+    ]
+    demo.write("src/a.cpp", includes_of("no_such.h"))
+    looked = demo.look({"include/alone.h": ALL})
+    assert demo.reasons(looked.result) == {
+        "include/alone.h": f"{NOT_INCLUDED}, as far as that is known: the compiler "
+        "cannot read src/a.cpp (--verbose shows why)"
+    }
+
+
+@pytest.mark.parametrize(
+    ("header", "source", "refused"),
+    [
+        ("include/optional.h", "src/d.cpp", "the compiler cannot read src/d.cpp; "),
+        ("include/grouped.h", "grouped/x.cpp", "only a unity build of grouped/x.cpp "),
+    ],
+    ids=["a source", "a unity build"],
+)
+def test_a_header_with_an_error_in_an_old_folder(
+    header: str, source: str, refused: str, demo: Demo
+) -> None:
+    """A source that needs a file which cannot be made can include it without the error."""
+    demo.write(f"optional/{SETTINGS}", CHECKS)
+    demo.write(source, includes_of(Path(header).name))
+    demo.write(header, includes_of("no_such.h"))
+    demo.made = replace(demo.made, is_used_again=True)
+    with pytest.raises(NotMadeError) as error:
+        demo.look({header: ALL})
+    assert error.value.reason == (
+        "a file that optional/o.cpp needs cannot be made in it, and no other source "
+        f"includes {header}"
+    )
+    demo.made = replace(demo.made, is_used_again=False)
+    assert str(refusal(demo, header)).startswith(refused)
 
 
 def test_a_header_beside_one_that_nobody_can_read(demo: Demo) -> None:

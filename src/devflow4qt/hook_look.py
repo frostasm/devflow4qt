@@ -10,9 +10,14 @@ from typing import Final, NamedTuple
 from devflow4qt.at_once import at_once
 from devflow4qt.changed_lines import ALL, Lines, has_lone_return
 from devflow4qt.clang_tidy import Finding
-from devflow4qt.compile_commands import COPY_FOLDER, Entry, hidden_in_unity
-from devflow4qt.hook_build import Made, NotMadeError, uses_module
-from devflow4qt.includers import ask_includes, places_in
+from devflow4qt.compile_commands import (
+    COPY_FOLDER,
+    Entry,
+    hidden_in_unity,
+    uses_module,
+)
+from devflow4qt.hook_build import Made, NotMadeError
+from devflow4qt.includers import RefusedError, ask_includes, places_in
 from devflow4qt.looking import (
     NO_CHECKS,
     Look,
@@ -73,8 +78,9 @@ class Result(NamedTuple):
         no_errors: The number of the other ones.
         unread: The sources that clang could not read, so that nobody knows all findings.
         used: The sources of the build, and all files that those looked at include. The
-            links of their folders are resolved, and are there too. A file that is a link
-            has its own name, and that of the file to which it leads is there too.
+            links of their folders are resolved, and are there too, but for those on the
+            way to the folder of the build. A file that is a link has its own name, and
+            that of the file to which it leads is there too.
     """
 
     files: Mapping[Path, str | None]
@@ -125,7 +131,20 @@ def look_at_changes(
         unread=tuple(look.unread) if look else (),
         used=frozenset(includes.sources).union(
             *(includes.known.get(source, ()) for source in choice.sources)
-        ),
+        )
+        - _links_to(made.build.folder),
+    )
+
+
+def _links_to(folder: Path) -> frozenset[Path]:
+    """Return the links on the way to the build folder, as `ask_includes()` names them.
+
+    No project has to have them in git: a `build` that is a link to another disk is one of
+    this computer, and `/build/` in `.gitignore` does not match it.
+    """
+    way = (folder, *folder.parents)
+    return frozenset(
+        real_path(each.parent) / each.name for each in way if each.is_symlink()
     )
 
 
@@ -208,8 +227,9 @@ class _Includes:
                 self.known[source] = answer
             else:
                 self.unknown[source] = answer
+                said = answer.said if isinstance(answer, RefusedError) else ""
                 for entry in self.sources[source]:
-                    for path in places_in(str(answer or ""), entry.folder):
+                    for path in places_in(said, entry.folder):
                         self.named[path].add(source)
 
     def first_with(self, header: Path, sources: Iterable[Path]) -> Path | None:
@@ -333,6 +353,7 @@ class _Choice:
         """Return the source through which a header is looked at; None without one.
 
         Raises:
+            NotMadeError: As `_check_folder()`, before the run ends for this header.
             ToolError: As `take_headers()`.
         """
         for sources in self._groups(header):
@@ -340,10 +361,12 @@ class _Choice:
             if found := self._includes.first_with(header, sources):
                 return found
         if found := self._includes.first_naming(header, self._with_checks):
+            self._check_folder([header])
             raise self._refused([found])
         self._includes.ask(self._unity, is_needed=False)
         hides = self._includes.first_with(header, self._unity)
         if hides := hides or self._includes.first_naming(header, self._unity):
+            self._check_folder([header])
             raise ToolError(
                 f"only a unity build of {named(sorted(self._unity[hides]))} includes "
                 f"{named([header])}, and {CLANG_TIDY} cannot look at a source in one; "

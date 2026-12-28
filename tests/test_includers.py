@@ -3,9 +3,11 @@
 Real compilers answer: GCC, and clang where there is one.
 """
 
+import functools
 import os
 import shlex
 import subprocess
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Final
@@ -14,15 +16,13 @@ import pytest
 
 from devflow4qt import includers
 from devflow4qt.compile_commands import Entry, read_entries
-from devflow4qt.includers import ask_includes, places_in
+from devflow4qt.includers import RefusedError, ask_includes, places_in
 from devflow4qt.output import Status, ToolError
 from devflow4qt.process import NoAnswerError, Value
 from devflow4qt.programs import Program
 from tests.support import CLANG, configure, snapshot, write_project
 
 GCC: Final = "g++"
-# The one header that GCC reads before every source; clang has none.
-_PREDEFINED: Final = Path("/usr/include/stdc-predef.h")
 
 
 @pytest.fixture(autouse=True)
@@ -62,10 +62,21 @@ def entry(compiler: str, source: Path, *options: str) -> Entry:
     return Entry(source, build, arguments, build / "a.o")
 
 
+@functools.cache
+def read_by_itself(compiler: str) -> frozenset[Path]:
+    """Return what a compiler includes before every source, such as one header of GCC."""
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder, "empty.cpp").resolve()
+        source.touch()
+        arguments = (compiler, "-c", str(source))
+        each = Entry(source, source.parent, arguments, source.with_suffix(".o"))
+        return ask_includes(each, {}, None) - {source}
+
+
 def command_line(each: Entry, *options: str, env: str = "") -> str:
     """Return the line that asks about a source with these options of its command."""
     compiler, source = each.arguments[0], each.arguments[-1]
-    ask = ("-M", "-MT", "devflow4qt", "-MF", "-", "-o", "/dev/null")
+    ask = ("-M", "-MT", "devflow4qt", "-MF", "-", "-o", "/dev/null", "-w")
     line = shlex.join([compiler, *options, source, *ask])
     return f"(cd {shlex.quote(str(each.folder))} && {env}{line})"
 
@@ -80,8 +91,9 @@ def refusal(each: Entry, variables: Mapping[str, Value] = {}) -> tuple[str, list
 
 
 def asked(each: Entry, variables: Mapping[str, Value] = {}) -> frozenset[Path]:
-    """Return the answer without what GCC reads by itself."""
-    return ask_includes(each, variables, None) - {_PREDEFINED}
+    """Return the answer without what the compiler reads by itself."""
+    answer = ask_includes(each, variables, None)
+    return answer - read_by_itself(each.arguments[0])
 
 
 # --- The answer
@@ -370,6 +382,34 @@ def test_the_places_in_a_message(
     each = entry(compiler, source, *options)
     message = "\n".join(refusal(each)[1])
     assert places_in(message, each.folder) == {source, outer, broken}
+
+
+def test_only_errors_name_a_place(compiler: str, project: Path) -> None:
+    """A warning about a header says nothing about why the source cannot be read."""
+    write(project / "warns.h", "#warning seen\n")
+    source = write(project / "a.cpp", includes_of("warns.h", "none.h"))
+    each = entry(compiler, source, "-Wall")
+    with pytest.raises(RefusedError) as error:
+        asked(each)
+    assert str(error.value) == f"{command_line(each, '-Wall')}\n{error.value.said}"
+    assert places_in(error.value.said, each.folder) == {source}
+
+
+@pytest.mark.parametrize("name", ["v:2/error.h", "one:234.h", "v:2/one:234.h"])
+def test_a_name_that_looks_like_it_has_a_line(
+    name: str, compiler: str, project: Path
+) -> None:
+    header = write(project / "include" / name, "#error no_way\n")
+    source = write(project / "a.cpp", includes_of(name))
+    each = entry(compiler, source, "-I../include")
+    message = "\n".join(refusal(each)[1])
+    assert places_in(message, each.folder) == {source, header}
+
+
+def test_a_name_that_is_too_long_for_a_file(project: Path) -> None:
+    header = write(project / "build/a.h")
+    text = f"{'word ' * 100}localhost:8080: a.h:1: error"
+    assert places_in(text, project / "build") == {header}
 
 
 def test_places_in_any_language(project: Path) -> None:

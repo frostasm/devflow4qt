@@ -19,6 +19,7 @@ from devflow4qt.output import COMMAND, Output
 from devflow4qt.programs import CLANG_TIDY, Program
 from tests.processes import LIMIT_S, marked, read_until, unique_mark, wait_until
 from tests.support import (
+    CLANG,
     Result,
     cmake_lines,
     ctest_lines,
@@ -27,6 +28,7 @@ from tests.support import (
     with_other_tidy,
     write_presets,
 )
+from tests.test_hook_build import needs_scan
 
 type Tool = Callable[..., Result]
 type Start = Callable[..., subprocess.Popen[bytes]]
@@ -243,6 +245,46 @@ def test_a_link_that_the_build_has_made(name: str, tool: Tool, tmp_path: Path) -
         assert result.status == 1
         taken = project / "build/check/strict-gcc" / COPY_FOLDER
         assert last(result).startswith(f"{FAILED}{taken} is there already, but only ")
+
+
+# A module, a source that imports it, and one that has nothing to do with it.
+WITH_MODULE: Final = """\
+cmake_minimum_required(VERSION 3.28)
+project(demo LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+add_library(demo STATIC src/imports.cpp)
+target_sources(demo PUBLIC FILE_SET CXX_MODULES FILES src/m.cppm)
+"""
+
+
+@needs_scan
+@pytest.mark.scenario("check", "Source that imports a module")
+def test_a_source_that_imports_a_module(tool: Tool, tmp_path: Path) -> None:
+    """clang-tidy cannot read the module, which another compiler can have made."""
+    files = {
+        "CMakeLists.txt": f"{WITH_MODULE}{LIBRARY.replace('demo', 'plain')}",
+        "src/m.cppm": "export module m;\nexport int one() { return 1; }\n",
+        "src/imports.cpp": "import m;\nint two() { return one() + 1; }\n",
+        "src/a.cpp": ZERO.format(name="a"),
+    }
+    project = demo(tmp_path, files)
+    preset = {"name": "strict-gcc", "generator": "Ninja"}
+    write_presets(project, {**preset, "cacheVariables": {"CMAKE_CXX_COMPILER": CLANG}})
+    left_out = (
+        "left out: src/imports.cpp and src/m.cppm: modules of C++ are not supported"
+    )
+    result = tool("check", "clang-tidy", cwd=project)
+    assert (result.status, heads(result)) == (1, [("a.cpp", NULLPTR)])
+    assert left_out in notices(result.err)
+
+    write(project / "CMakeLists.txt", WITH_MODULE)
+    result = tool("check", "clang-tidy", cwd=project)
+    assert left_out in notices(result.err)
+    assert result.status == 1
+    assert last(result).startswith(
+        f"{FAILED}the step build compiles no source that has a .clang-tidy and neither "
+        "is nor imports a module of C++"
+    )
 
 
 @pytest.mark.scenario("check", "Unity build")

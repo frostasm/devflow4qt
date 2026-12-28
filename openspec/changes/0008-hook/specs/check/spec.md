@@ -1,12 +1,16 @@
 ## MODIFIED Requirements
 
 ### Requirement: Step clang-tidy
-The step `clang-tidy` SHALL look at every C and C++ source that `format` would choose by its place, that has a `.clang-tidy`, and that the step `build` has compiled, with these settings and in the way in which it was compiled. A notice SHALL have the name or the number of the others.
+The step `clang-tidy` SHALL look at every C and C++ source that `format` would choose by its place, that has a `.clang-tidy`, that the step `build` has compiled and that neither is nor imports a module of C++, with these settings and as it was compiled. A notice SHALL have the name or the number of the others.
 When a unity build hides one, or the build has no commands at all, the step SHALL fail. An option `-f…`, `-g…` or `-m…` that clang refuses SHALL lead to a notice, not to a failure.
 
 #### Scenario: Source that is not built
 - **WHEN** `examples/a.cpp` is built only with an option that is off, and `devflow4qt check` runs
 - **THEN** a notice names it, and the step passes when nothing is found in the others
+
+#### Scenario: Source that imports a module
+- **WHEN** `src/a.cpp` has `import m;`, and `devflow4qt check clang-tidy` runs on a build with clang
+- **THEN** a notice names it with the words for a module of C++, and the other sources are looked at
 
 #### Scenario: Options of GCC
 - **WHEN** a project compiles with `-Wduplicated-cond` and `-fno-canonical-system-headers`, which clang does not know, and `devflow4qt check` runs

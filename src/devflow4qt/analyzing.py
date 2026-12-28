@@ -18,6 +18,7 @@ from devflow4qt.compile_commands import (
     Entry,
     hidden_in_unity,
     read_entries,
+    uses_module,
 )
 from devflow4qt.looking import (
     NO_CHECKS,
@@ -159,11 +160,16 @@ class ClangTidyPart:
         # Only now, because the build can have made some of them.
         files = files_that_count(self._project, self._output)
         modules = (path for path in files if path.suffix in MODULES)
-        self._leave_out(filter(self._settings.let_count, modules), IS_MODULE)
+        # clang-tidy cannot read the module that such a source imports.
+        importing = {entry.file for entry in entries if uses_module(entry)}
+        left_out = [*filter(self._settings.let_count, modules), *importing]
+        self._leave_out(left_out, IS_MODULE)
+        entries = [entry for entry in entries if entry.file not in importing]
         self._tell_left_out()
         if not entries:
+            which = " and neither is nor imports a module of C++" if importing else ""
             raise LeftOutError(
-                f"the step build compiles no source that has a {_SETTINGS}"
+                f"the step build compiles no source that has a {_SETTINGS}{which}"
             )
         folder = build.folder / COPY_FOLDER
         write_commands(self._settings.tidy, entries, folder, self._output)
