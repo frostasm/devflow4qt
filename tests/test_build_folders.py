@@ -804,8 +804,12 @@ def test_a_folder_that_is_exchanged_while_cmake_runs(
 @pytest.mark.parametrize("is_replaced", [True, False])
 @pytest.mark.parametrize(
     "error",
-    [QtRefusedError("another Qt", "", "name it"), Stopped(signal.SIGTERM)],
-    ids=["a refused Qt", "a stop"],
+    [
+        QtRefusedError("another Qt", "", "name it"),
+        Stopped(signal.SIGTERM),
+        ToolError("CMake failed"),
+    ],
+    ids=["a refused Qt", "a stop", "a failure of CMake"],
 )
 def test_an_error_in_a_folder_that_is_exchanged(
     error: BaseException, is_replaced: bool, tmp_path: Path
@@ -826,3 +830,46 @@ def test_an_error_in_a_folder_that_is_exchanged(
     assert raised.value is error
     assert chosen.folder.exists() == is_replaced
     assert not (chosen.folder / RECORD).exists()
+
+
+def nothing(folder: Path) -> None:
+    pass
+
+
+def a_file(folder: Path) -> None:
+    folder.write_text("mine", encoding="utf-8")
+
+
+def a_file_above(folder: Path) -> None:
+    folder.parent.rmdir()
+    folder.parent.write_text("mine", encoding="utf-8")
+
+
+def a_link_to_files_of_the_user(folder: Path) -> None:
+    user = folder.parents[1] / "user"
+    user.mkdir()
+    (user / "notes.txt").write_text("mine", encoding="utf-8")
+    folder.symlink_to(user)
+
+
+@pytest.mark.parametrize(
+    "leave", [nothing, a_file, a_file_above, a_link_to_files_of_the_user]
+)
+def test_a_folder_that_is_gone_after_configuring(
+    leave: Callable[[Path], None], tmp_path: Path
+) -> None:
+    """Also without an error of CMake, and nothing gets a record in its place."""
+    chosen = Build(tmp_path, Path("build/dev"))
+    chosen.folder.mkdir(parents=True)
+    after = {}
+
+    def configure() -> None:
+        with kept_folder(chosen, Found(Content.NEW, {}, None), (), None):
+            chosen.folder.rename(tmp_path / "moved")
+            leave(chosen.folder)
+            after.update(snapshot(tmp_path))
+
+    with pytest.raises(ToolError) as raised:
+        configure()
+    assert str(raised.value) == CHANGED.format(chosen.folder)
+    assert snapshot(tmp_path) == after

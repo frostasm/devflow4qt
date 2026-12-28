@@ -30,7 +30,7 @@ from devflow4qt.output import (
     Stopped,
     ToolError,
 )
-from devflow4qt.process import ask_bytes, run
+from devflow4qt.process import Command, ask_bytes, run
 from devflow4qt.programs import Program
 from devflow4qt.suggest import Arguments
 from tests.processes import (
@@ -778,6 +778,47 @@ def test_ninja_is_asked_once_about_a_source(
     hook.run(step)
 
 
+def test_ninja_is_asked_about_each_file_once(
+    hook: Hook, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also about a source that two targets have."""
+    body = "add_library(one STATIC a.cpp)\nadd_library(two STATIC a.cpp)\n"
+    write_project(hook.project, body, languages="CXX", files=SOURCE)
+    asked: list[tuple[str, ...]] = []
+
+    def noting(command: Command, *, lock: int | None) -> object:
+        words = command.args
+        asked.append(words[words.index("query") + 1 :])
+        return ask_bytes(command, lock=lock)
+
+    monkeypatch.setattr(hook_build, "ask_bytes", noting)
+    hook.run(all_is_made)
+    assert [sorted(names) for names in asked] == [
+        ["CMakeFiles/one.dir/a.cpp.o", "CMakeFiles/two.dir/a.cpp.o"],
+        [str(hook.project / "a.cpp")],
+    ]
+
+
+def test_a_module_is_not_made_by_itself(hook: Hook) -> None:
+    """Without a compiler for modules: the files of an object are written by hand."""
+    write_project(hook.project, LIBRARY, languages="CXX", files=SOURCE)
+    # No rule makes a module here, so asking Ninja for one would fail.
+    modules = ("made/one.pcm", "made/two.gcm")
+    others = ("made/a.pcm.h", "made/b.gcm.txt")
+
+    def step(made: Made) -> None:
+        with (hook.folder / "build.ninja").open("a", encoding="utf-8") as file:
+            file.writelines(f"build {name}: phony\n" for name in others)
+            needs = " ".join((*modules, *others))
+            file.write(f"build x.o: phony {hook.project / 'a.cpp'} | {needs}\n")
+        hook.printed()
+        assert made.make_for([made.entries[0]._replace(object=hook.folder / "x.o")])
+
+    hook.run(step)
+    making = cmake_lines(hook.printed()[1])[0]
+    assert shlex.split(making.split(" --target ")[1].split(" -- ")[0]) == list(others)
+
+
 def test_more_files_than_fit_in_a_command(hook: Hook) -> None:
     """All sources of a very large project are asked about for a header."""
     write_project(hook.project, LIBRARY, languages="CXX", files=SOURCE)
@@ -900,6 +941,7 @@ def test_a_ninja_that_answers_in_another_form(
         return subprocess.CompletedProcess((), 0, b"a.o <- a.cpp\n", b"")
 
     monkeypatch.setattr(hook_build, "ask_bytes", answer)
+    monkeypatch.setattr(hook_build, "versions_of_the_tool", lambda: {"ninja": "9.9.9"})
     seen = []
 
     def step(made: Made) -> None:
@@ -911,7 +953,7 @@ def test_a_ninja_that_answers_in_another_form(
         Status.FAILED,
         f"nobody knows what a.cpp needs before it is compiled, because this tool does not "
         f"understand the answer of Ninja {version}, the version of devflow4qt; name "
-        f"another one, such as {version}, in the group dev of pyproject.toml and run uv "
+        f"another one, such as 9.9.9, in the group dev of pyproject.toml and run uv "
         "lock",
     )
     assert seen == [is_used_again]
