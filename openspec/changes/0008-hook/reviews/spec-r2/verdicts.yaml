@@ -1,0 +1,46 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the requirements of the hooks after a second review"
+note: >-
+  Neither reviewer has run a hook. That pre-commit names no commit for a first push was looked up in the logs of the trials: pre-commit names only the branch, prek also the commit.
+findings: 39
+taken_over: all others
+same:
+  - [gpt-6.3-astra C1, claude-sonnet-5-6 F1]
+  - [gpt-6.3-astra C2, claude-sonnet-5-6 F2]
+  - [gpt-6.3-astra C3, claude-sonnet-5-6 m3]
+  - [gpt-6.3-astra C4, claude-sonnet-5-6 F4]
+  - [gpt-6.3-astra C5, claude-sonnet-5-6 F9]
+  - [gpt-6.3-astra I3, claude-sonnet-5-6 F7]
+  - [gpt-6.3-astra I5, claude-sonnet-5-6 F6]
+  - [gpt-6.3-astra I6, claude-sonnet-5-6 F3]
+  - [gpt-6.3-astra I11, claude-sonnet-5-6 F8]
+  - [gpt-6.3-astra M2, claude-sonnet-5-6 m10]
+rejected:
+  - finding: gpt-6.3-astra I1, the output says when the old tip of a rewritten branch is not known
+    reason: >-
+      The hook cannot notice it - the runners name the old tip only when the clone has it. The lines that then count too are lines of this branch.
+  - finding: gpt-6.3-astra I2 and claude-sonnet-5-6 m5, git fetches nothing in a partial clone
+    reason: >-
+      D15. Every "git diff" of the user does it too.
+  - finding: gpt-6.3-astra I5, only the files outside of the project that this run uses are compared
+    reason: >-
+      The other reviewer proposes the whole repository, which needs much less code. D14 names the price.
+  - finding: gpt-6.3-astra I10, a table of all statuses
+    reason: >-
+      The most of it is in "cli", "build" and "check", to which the requirement refers. What git refuses is added.
+  - finding: gpt-6.3-astra M1, a file whose name begins with a dash
+    reason: >-
+      The command ends with 2 then and refuses the commit, so nothing wrong passes. "--" in front would make paths of the options of the project.
+  - finding: gpt-6.3-astra M4, the message for a uv that is not in PATH
+    reason: >-
+      The capability "cli" has the message already.
+  - finding: claude-sonnet-5-6 F6, the number of the changed lines outside of the project
+    reason: >-
+      The output names the folder of the project instead. "check" does not look outside of it either.
+  - finding: claude-sonnet-5-6 m1, no source that is looked at anyway
+    reason: >-
+      It saves the longest part of the run for the usual push, which changes a header and its source. The requirement now says "for the same push always the same".
+  - finding: claude-sonnet-5-6 section 4, no line before clang-tidy starts
+    reason: >-
+      By hand it is the first thing that a user sees, and a first run can take minutes.

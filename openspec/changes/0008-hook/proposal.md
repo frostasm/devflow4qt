@@ -8,7 +8,7 @@ whole project for a change of one line. git can start both, but a hook that look
 ## What Changes
 
 - New: `.pre-commit-hooks.yaml` in this repository, so that a project takes two hooks from the tool with prek or pre-commit: `devflow4qt-format` for a commit and `devflow4qt-pre-push` for a push.
-- New: `devflow4qt hook pre-push` looks with clang-tidy at the C and C++ lines that a push brings, and refuses the push for findings that are errors. Nothing is built but what the changed sources need, in the folder `build/pre-push`.
+- New: `devflow4qt hook pre-push` looks with clang-tidy at the C and C++ lines that a push brings, and refuses the push for findings that are errors. Nothing is built but what the targets of these sources need before they are compiled, in the folder `build/pre-push`.
 - A user can start it by hand, also before a commit.
 - Both change nothing for a project that does not name them.
 
