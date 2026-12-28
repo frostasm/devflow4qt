@@ -56,6 +56,10 @@ jobs:
               uvx --from "$GITHUB_WORKSPACE"/dist/*.whl devflow4qt format
               uvx --from "$GITHUB_WORKSPACE"/dist/*.whl devflow4qt check \
                 format build test asan clang-tidy
+              # A sample project takes both hooks from this checkout with prek, and they
+              # refuse a commit and a push that have to be refused.
+              cd "$GITHUB_WORKSPACE"
+              uv run --locked scripts/try_hooks.py "$RUNNER_TEMP/hooks"
           # The tests with the mark `qt` need two real Qts: Ubuntu's, with the QML modules
           # that Qt Quick Test loads, and one of the official installer, of which the
           # other archives are not used. Only this group pays for the downloads.

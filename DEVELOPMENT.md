@@ -31,6 +31,7 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
 | `scripts/check_scenarios.py` | every scenario of the requirements has a test, a step of the full check | [Tests and coverage](#tests-and-coverage) |
 | `scripts/check_release_tag.py` | validates a release tag against the version | |
 | `scripts/qt_commands.py` | writes the keywords of the CMake commands of Qt for `format` | [Commands of Qt](#commands-of-qt) |
+| `scripts/try_hooks.py` | takes both hooks into a sample project with prek, and tries a commit and a push, for the CI | |
 
 ## Typical workflow
 
@@ -70,7 +71,8 @@ All tools are pinned in the `dev` dependency group of `pyproject.toml` and run t
   `scripts/private_text.py`: the check of the commit hooks for text from private lists;
   `scripts/check_scenarios.py`: the comparison of the scenarios with the tests;
   `scripts/check_release_tag.py`: release-tag validation;
-  `scripts/qt_commands.py`: [the keywords of the commands of Qt](#commands-of-qt).
+  `scripts/qt_commands.py`: [the keywords of the commands of Qt](#commands-of-qt);
+  `scripts/try_hooks.py`: a sample project that takes both hooks from a checkout.
 - `pyproject.toml` and `uv.lock`: metadata, dependency pins and reproducible resolution.
 - `.pre-commit-config.yaml`: the hooks for commits and pushes.
 - `.github/workflows/ci.yml`: the CI on GitHub Actions.
@@ -160,7 +162,7 @@ Ubuntu 24.04 with Python 3.12, so a result comes as soon as the slowest group is
 | secrets in the history | betterleaks reads all commits, with merges and messages |
 | full check | `./scripts/check` |
 | hooks on all files | `prek run --all-files`, because a hook on a computer can be missing or skipped |
-| package | builds the package and starts the command from it, outside of the repository, also to format a small project |
+| package | builds the package and starts the command from it, outside of the repository, also to format and check a small project, and takes both hooks into another one |
 | real Qt | the tests with the mark `qt`, with the Qt 6.4 of Ubuntu 24.04 and Qt 6.8.3 of the official installer |
 
 The rules for commit messages and the private lists are checked only on the computer. A new group is one more entry in

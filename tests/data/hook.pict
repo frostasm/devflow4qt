@@ -1,0 +1,66 @@
+# The combinations for tests/test_hook_rules.py: the arguments of `hook pre-push`, what a
+# runner says of a push, and the states of a clone that can act on each other. No result is
+# written here or in hook.tsv: every row has to keep the general rules of
+# tests/hook_rules.py, and what becomes of a run follows from a small model in the test.
+#
+# hook.tsv is made in this folder with PICT (https://github.com/microsoft/pict) and is
+# never changed by hand. The full check runs it, so it is small, in three parts:
+# 1. each wrong value in a row of its own: of the rows that have each value once, those
+#    with a wrong one;
+# 2. all pairs of what decides which lines count and what becomes of them: who starts the
+#    hook, the lines, the work tree and the folder of the hook; nothing is wrong;
+# 3. each value once with settings that switch nothing on, or none at all, beside one that
+#    does: nothing is wrong, and the folder is of an earlier run.
+#
+#   pairs='s/, ~[^,]*//g
+#       s/^SETTINGS: .*/SETTINGS: one/'
+#   ends='s/, ~[^,]*//g
+#       s/^SETTINGS: .*/SETTINGS: one, off, none/
+#       s/^TREE: .*/TREE: pushed/
+#       s/^FOLDER: .*/FOLDER: earlier/'
+#   sed -e "$pairs" hook.pict > /tmp/hook-pairs.pict
+#   sed -e "$ends" hook.pict > /tmp/hook-ends.pict
+#   { pict hook.pict /o:1 | rg 'RUNNER|~'
+#     pict /tmp/hook-pairs.pict | tail -n +2
+#     pict /tmp/hook-ends.pict /o:1 | tail -n +2; } > hook.tsv
+#
+# All pairs of all values are `pict hook.pict` (run once by hand). No option /r, so that the
+# same model gives the same table. `~` marks a wrong value: a row has at most one, because
+# it hides the other values of its row. PICT takes such a value without the `~` in a
+# constraint, and says nothing about one that is written with it.
+#
+# RUNNER: by hand; prek or pre-commit names a push of `feat`, which is checked out; they
+# name a commit that the clone does not have.
+RUNNER: -, push, ~missing
+# What `feat` brings: only README.md; a clean line; a line with a finding; a clean line in a
+# source with an old finding; only a removed line; a finding in a header; a line that the
+# compiler refuses. By hand it is not committed yet.
+LINES: none, clean, finding, old, removed, header, error
+# .clang-tidy: one check; every check off; none; an unknown key.
+SETTINGS: one, off, none, ~unknown
+# The work tree: as pushed; a staged change of README.md; a source that nobody has added,
+# which the build compiles; `main` is checked out, although `feat` is pushed.
+TREE: pushed, staged, untracked, ~other
+# build/pre-push: not there; of an earlier run; of a run that was killed; holds files that
+# the hook has not made; a link.
+FOLDER: none, earlier, stopped, ~foreign, ~link
+COMPILER: there, ~missing
+# -D: none; a variable; one without a value.
+DEFINE: -, one, ~broken
+# The project at the root of its repository, or in the folder `app`.
+PLACE: repo, below
+CWD: project, inside, away
+# `both`: standard output and standard error go into one pipe.
+OUTPUT: pipes, both
+VERBOSE: off, on
+JOBS: -, two
+
+IF [TREE] = "other" THEN [RUNNER] <> "-";
+# A wrong state is seen only when the run gets to it.
+IF [SETTINGS] = "unknown" THEN [TREE] <> "staged";
+IF [FOLDER] IN {"foreign", "link"} THEN [TREE] <> "staged";
+IF [COMPILER] = "missing" THEN [TREE] <> "staged";
+IF [TREE] = "other" THEN [LINES] NOT IN {"none", "removed"};
+IF [SETTINGS] = "unknown" THEN [LINES] NOT IN {"none", "removed"};
+IF [FOLDER] IN {"foreign", "link"} THEN [LINES] NOT IN {"none", "removed"} AND [SETTINGS] = "one";
+IF [COMPILER] = "missing" THEN [LINES] NOT IN {"none", "removed"} AND [SETTINGS] = "one";

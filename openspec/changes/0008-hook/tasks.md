@@ -26,8 +26,8 @@ In every task the tests come first and fail before their code is there. Each sce
 ## 3. Documents and wider tests
 
 - [x] 3.1 `docs/project-interface.md`, `README.md`, `CHANGELOG.md`, `docs/roadmap.md`, the overview of the tool
-- [ ] 3.2 A table of PICT with the options of the hook and the states of a repository, which keeps the general rules of a command
-- [ ] 3.3 The CI takes both hooks from this repository into a sample project
+- [x] 3.2 A table of PICT with the options of the hook and the states of a repository, which keeps the general rules of a command
+- [x] 3.3 The CI takes both hooks from this repository into a sample project
 - [ ] 3.4 Every scenario has its test, the coverage of lines and branches is above 95 %
 - [ ] 3.5 Agents that know only `--help` try the hooks
 - [ ] 3.6 The hooks in both trial projects
