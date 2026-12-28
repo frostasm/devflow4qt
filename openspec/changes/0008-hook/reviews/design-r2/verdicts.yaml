@@ -1,0 +1,34 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: correct the design of the hooks after a second review"
+note: >-
+  The first wave of the code was being written during this review; its implementers got the corrections of their parts at once.
+findings: 31
+taken_over: all others
+same:
+  - [gpt-6.3-astra 2, claude-sonnet-5-6 6, solved by a mark of its own]
+  - [gpt-6.3-astra 3, claude-sonnet-5-6 1]
+  - [gpt-6.3-astra 5, claude-sonnet-5-6 8 in part]
+  - [gpt-6.3-astra 7, claude-sonnet-5-6 10 in part]
+  - [gpt-6.3-astra 8, claude-sonnet-5-6 9]
+  - [gpt-6.3-astra 12, claude-sonnet-5-6 2]
+  - [gpt-6.3-astra 13, claude-sonnet-5-6 8]
+rejected:
+  - finding: gpt-6.3-astra 1, a folder in the build that is a link to somewhere else, into which a program of the project writes
+    reason: >-
+      The project writes there itself, in every build of its own too. What the tool writes goes through the open folder, and ".cmake" is removed before.
+  - finding: gpt-6.3-astra 5, a line that the pushed branch already has and "main" has corrected
+    reason: >-
+      The user has not written it in this push. The scenario now says that it is about a branch that no remote has.
+  - finding: gpt-6.3-astra 6, a file that another target makes later changes what a source includes that was asked before
+    reason: >-
+      Such a source uses a file of a target on which it does not depend, so its own build depends on the order too. The next push finds the header.
+  - finding: gpt-6.3-astra 7, an answer of clang about the included files
+    reason: >-
+      D18 names the limit, and the help says it. The other reviewer sees no cheap way either.
+  - finding: gpt-6.3-astra 8, a source that cannot be asked refuses the push
+    reason: >-
+      D19. A source that is looked at anyway is refused by clang itself when it cannot be read.
+  - finding: claude-sonnet-5-6 7, "ninja -t cleandead"
+    reason: >-
+      It removes files by an old list, also outside of the build folder. D07 names the price instead.

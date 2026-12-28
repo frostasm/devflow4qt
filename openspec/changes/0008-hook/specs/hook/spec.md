@@ -12,7 +12,7 @@ The repository of the tool SHALL offer the hooks `devflow4qt-format` and `devflo
 - **THEN** the commit starts only `devflow4qt-format`, and the push only `devflow4qt-pre-push`
 
 #### Scenario: Project in a folder of its repository
-- **WHEN** two projects are in the folders `app` and `tool` of a repository, both hooks are there for each of them with `args: [--project, app]` and `args: [--project, tool]`, and a commit and a push change only files in `tool`
+- **WHEN** two projects are in the folders `app` and `tool` of a repository, both hooks are there for each of them, with `args` that name the project as the help shows it, and a commit and a push change only files in `tool`
 - **THEN** the files in `tool` are formatted and looked at, and nothing is configured for `app`
 
 ### Requirement: Hook for a commit
@@ -57,7 +57,7 @@ A line SHALL count when it is in the pushed commit, and git shows it as added ag
 - **THEN** the line counts, although an older commit that the remote has contains it
 
 #### Scenario: Error that a merge brings back
-- **WHEN** a branch began at a pushed commit with an error, `main` has corrected it since, and the branch merges `main` but keeps the error
+- **WHEN** a branch that no remote has began at a pushed commit with an error, `main` has corrected it since, and the branch merges `main` but keeps the error
 - **THEN** the line counts
 
 #### Scenario: Merge of main
@@ -153,7 +153,7 @@ A finding that counts by the rules of `check` SHALL count here when its place or
 - **THEN** the command in the output starts in the shell of the user, where there is no `devflow4qt` in `PATH`
 
 ### Requirement: Sources of a push
-A changed source SHALL be looked at when the build has a command for it, also when it was never compiled there. When a unity build hides a changed source, or the build has no commands at all, the push SHALL be refused with 1, and the output SHALL say what helps.
+A changed source SHALL be looked at when the build has a command for it, also when it was never compiled there. When a unity build hides a changed source, or the only one that includes a changed header, or the build has no commands at all, the push SHALL be refused with 1, and the output SHALL say what helps.
 
 #### Scenario: First push of a clone
 - **WHEN** there is no `build/pre-push` yet, and a push changes `src/a.cpp`, which has a finding in the changed line
@@ -164,7 +164,7 @@ A changed source SHALL be looked at when the build has a command for it, also wh
 - **THEN** the push is refused, and the output names the source and the target property
 
 ### Requirement: Headers of a push
-A changed header SHALL be looked at through one source of the project that includes it and has a `.clang-tidy` that switches a check on, with the options and the settings of this source. It SHALL be one that is looked at anyway if there is one, and for the same push always the same. The output SHALL name it. When the compiler cannot say what a source includes, and no other one includes the header, the push SHALL be refused with 1.
+A changed header SHALL be looked at through one source of the project that includes it and has a `.clang-tidy` that switches a check on, with the options and the settings of this source. It SHALL be one that is looked at anyway if there is one, and for the same push always the same. The output SHALL name it. When no source includes the header, the output SHALL also name the first one of which the compiler cannot say what it includes.
 
 #### Scenario: Finding in a header
 - **WHEN** a push changes only `include/a.h`, there is only `src/.clang-tidy`, clang-tidy finds something in the changed line, and `src/a.cpp` and `src/b.cpp` include it
@@ -197,7 +197,7 @@ The hook SHALL configure the project in `build/pre-push` as `check` does for its
 - **THEN** the exit status is 3, and the output has a command that chooses this Qt also for later pushes
 
 ### Requirement: Build that is used again
-What a push has made in `build/pre-push` SHALL stay for the next one, and be made again when that of which it is made has changed. But every run SHALL be configured as in a new folder: no option, Qt or compiler of an earlier run counts. When the project cannot be configured, or a file cannot be made, in a folder that was used before, the hook SHALL empty it and try once more. When clang cannot read a source there, the output SHALL say that a file in this folder can be out of date.
+What a push has made in `build/pre-push` SHALL stay for the next one, and be made again when that of which it is made has changed. But no option of an earlier run SHALL count. The hook SHALL empty the folder when the last run in it was stopped, the Qt or the compiler is another one, or the project cannot be configured or a file not be made in it, and then try once more. When clang cannot read a source in it afterwards, the output SHALL say that a file in it can be out of date.
 
 #### Scenario: Second push
 - **WHEN** a push was not refused, for which a program of the project had to be built, and a second one changes one other source
@@ -205,7 +205,7 @@ What a push has made in `build/pre-push` SHALL stay for the next one, and be mad
 
 #### Scenario: Another Qt
 - **WHEN** `build/dev` was made anew with another Qt since the last push
-- **THEN** the project is configured with this Qt, its programs make the generated files again, and the output names it
+- **THEN** `build/pre-push` is emptied and configured with this Qt, and the output names it
 
 #### Scenario: Option of a start by hand
 - **WHEN** a user starts `devflow4qt hook pre-push -D WITH_GUI=OFF` by hand, and then pushes a changed source that is built only with this option on
@@ -214,6 +214,10 @@ What a push has made in `build/pre-push` SHALL stay for the next one, and be mad
 #### Scenario: Option that the project changes
 - **WHEN** a push switches an option in `CMakeLists.txt` on by default, and changes a source that is built only with it
 - **THEN** the source is looked at, also when an earlier push has used the folder
+
+#### Scenario: Run that was stopped
+- **WHEN** a push was stopped with SIGKILL while a program of the project wrote a header, and the user pushes again
+- **THEN** the header is made anew
 
 #### Scenario: Build that is broken
 - **WHEN** a file of Ninja in `build/pre-push` is damaged, so that Ninja refuses to work, and the user pushes
@@ -297,7 +301,7 @@ The help SHALL have an example for `.pre-commit-config.yaml` with which a plain 
 - **THEN** the output has the example with both hooks and `default_install_hook_types`
 
 ### Requirement: Limits in the help
-The help SHALL say what the hook does not see: findings outside of the changed lines, another branch of the same push, and lines that a remote has got without the hook. It SHALL name `devflow4qt check clang-tidy`, which looks at all sources of the build. It SHALL also say that a server can close the connection of a push whose hook takes minutes, and which setting of ssh keeps it open.
+The help SHALL say what the hook does not see: findings outside of the changed lines, another branch of the same push, lines that a remote has got without the hook, and headers that only clang includes. It SHALL name `devflow4qt check clang-tidy`, which looks at all sources of the build. It SHALL also say that a server can close the connection of a push whose hook takes minutes, and which setting of ssh keeps it open.
 
 #### Scenario: What the hook does not see
 - **WHEN** a user runs `devflow4qt hook pre-push --help`
