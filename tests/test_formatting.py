@@ -17,7 +17,8 @@ import pytest
 
 from devflow4qt import formatting
 from devflow4qt.formatters import Change, Refusal, Result, read_all, wrong_settings
-from devflow4qt.output import Output
+from devflow4qt.formatting import Formatted, Formatting
+from devflow4qt.output import Output, PassingError
 from devflow4qt.process import stop_if_asked
 from devflow4qt.programs import CLANG_FORMAT, GERSEMI, Program
 from devflow4qt.replacing import Original, replace
@@ -753,3 +754,104 @@ def test_nobody_reads_the_result(start: Start, tmp_path: Path) -> None:
     assert process.returncode == 0
     assert errors.endswith(b"\ndevflow4qt: formatted 2 of 2 files\n")
     assert texts(project, list(files)) == dict.fromkeys(files, FORMATTED)
+
+
+# --- The moments of a run, one at a time, as `check` uses them
+
+
+@pytest.fixture
+def installed(home: Path, programs_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that uses a part of the tool in its own process, with the programs."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(programs_home))
+
+
+def names_and_contents(changes: Sequence[Change]) -> list[tuple[str, bytes]]:
+    return [(change.original.path.name, change.content) for change in changes]
+
+
+@pytest.mark.usefixtures("installed")
+def test_formatting_at_three_moments(
+    stage: Stage,
+    tmp_path: Path,
+    versions: dict[str, str],
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """Each does only its part, and none writes into the project."""
+    files = {"a.cpp": REFUSED, "b.cpp": UNFORMATTED, "c.cmake": UNFORMATTED}
+    project = git_project(tmp_path / "demo", {**SETTINGS, **files})
+    before = snapshot(project)
+    with Formatting(project, None, Output()) as formatting:
+        formatting.find_programs()
+        assert stage.asked == []
+        formatting.check()
+        assert stage.asked == ["check clang-format", "check gersemi"]
+        assert formatting.has_files
+        assert capfd.readouterr() == ("", "")
+        formatted = formatting.format()
+    assert stage.asked[2:] == ["format clang-format", "format gersemi"]
+    assert formatted.looked_at == 4  # also CMakeLists.txt
+    assert names_and_contents(formatted.changes) == [
+        ("b.cpp", b"a b\n"),
+        ("c.cmake", b"a b\n"),
+    ]
+    assert formatted.refusals == (
+        Refusal(project / "a.cpp", "MESSAGE of a.cpp", "LINE"),
+    )
+    assert formatted.versions == (versions[CLANG_FORMAT], versions[GERSEMI])
+    assert isinstance(formatted, Formatted)
+    assert capfd.readouterr() == ("", "LINE\nMESSAGE of a.cpp\n")
+    assert snapshot(project) == before
+    assert stage.work is not None
+    assert not stage.work.exists()
+
+
+@pytest.mark.usefixtures("installed", "stage")
+def test_the_left_out_files_are_told_when_asked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    files = {CPP: OFF, "a.cpp": UNFORMATTED}
+    project = git_project(tmp_path / "demo", files)
+    (project / "CMakeLists.txt").unlink()
+    monkeypatch.chdir(project)
+    with Formatting(project, None, Output()) as formatting:
+        formatting.find_programs()
+        formatting.check()
+        assert not formatting.has_files
+        assert capfd.readouterr() == ("", "")
+        formatting.tell_left_out()
+    assert capfd.readouterr() == ("", told("notice: left out: a.cpp: switched off"))
+
+
+@pytest.mark.usefixtures("installed")
+def test_settings_that_change_before_formatting(stage: Stage, tmp_path: Path) -> None:
+    """The settings of the moment of the choice count."""
+    project = git_project(tmp_path / "demo", {CPP: "", "a.cpp": UNFORMATTED})
+    with Formatting(project, None, Output()) as formatting:
+        formatting.find_programs()
+        formatting.check()
+        (project / CPP).write_text("new\n", encoding="utf-8")
+        with pytest.raises(PassingError) as error:
+            formatting.format()
+    assert str(error.value) == (
+        f"{project / CPP} has changed meanwhile; run the command again"
+    )
+    assert stage.asked[-1] == "format clang-format"
+
+
+@pytest.mark.usefixtures("home", "stage")
+def test_a_dry_run_cannot_know_whether_files_are_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without the formatters nobody can say that the settings leave all out."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    project = git_project(tmp_path / "demo", {CPP: OFF, "a.cpp": UNFORMATTED})
+    (project / "CMakeLists.txt").unlink()
+    with Formatting(project, None, Output(dry_run=True)) as formatting:
+        formatting.find_programs()
+        formatting.check()
+        assert formatting.has_files
+        assert formatting.unknown == (
+            "only a real run can find out which files it would format"
+        )

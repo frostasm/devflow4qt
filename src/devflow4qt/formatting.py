@@ -4,12 +4,13 @@ import argparse
 import os
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from contextlib import ExitStack
 from itertools import chain
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple, Self
 
 from devflow4qt.clang_format import ClangFormat
-from devflow4qt.formatters import Formatter, Result
+from devflow4qt.formatters import Change, Formatter, Refusal, Result
 from devflow4qt.gersemi import Gersemi
 from devflow4qt.names import MOST_LISTED, some
 from devflow4qt.output import COMMAND, Output, PassingError, ToolError, shown
@@ -122,25 +123,175 @@ def format_sources(arguments: argparse.Namespace, project: Path, output: Output)
     """
     if arguments.paths is not None and not arguments.paths:
         return "no file is named, so there is nothing to format"
-    selection = select(project, arguments.paths, output)
-    settings = settings_around(selection.groups)
-    groups = _by_formatter(selection.groups)
-    # Without a file that counts, not even the settings for their versions are read.
-    needed = find_programs(tuple(groups), project, output) if groups else {}
-    programs = [program for program in needed.values() if _is_there(program, output)]
-    checked, results = _ask(programs, groups, output)
-    _check_settings(settings, settings_around(selection.groups))
-    _tell_refusals(results, output)
-    replaced, stayed = _replace_all(results, output)
-    _tell_left_out((selection, *checked, *results), output)
-    _tell_numbers(programs, results, replaced, output)
-    unknown = _unknown_kinds(programs, needed)
-    if last := _outcome(results, replaced, stayed, unknown, output):
+    with Formatting(project, arguments.paths, output) as formatting:
+        formatting.find_programs()
+        formatting.check()
+        formatted = formatting.format()
+    replaced, stayed = _replace_all(formatted.changes, output)
+    formatting.tell_left_out()
+    formatting.tell_numbers(replaced)
+    if last := _outcome(formatted, replaced, stayed, formatting.unknown, output):
         return last
     what = "what was named is left out"
     if arguments.paths is None:
         what = "the settings leave out every file of the project"
     return f"there is nothing to format; {what}"
+
+
+class Formatted(NamedTuple):
+    """What formatting the files of a run would change.
+
+    Attributes:
+        looked_at: The number of files, also those that stay as they are and those that
+            cannot be formatted, but not those that are left out.
+        changes: The files that would change.
+        refusals: The files that cannot be formatted.
+        versions: The formatters that have looked, such as "clang-format 23.1.8".
+    """
+
+    looked_at: int
+    changes: tuple[Change, ...]
+    refusals: tuple[Refusal, ...]
+    versions: tuple[str, ...]
+
+
+class Formatting:
+    """The files of a run, their formatters, and what formatting them would change.
+
+    A run calls `find_programs()`, `check()` and `format()` in this order, and can do other
+    things in between. As a context it removes the temporary folder of the formatters at
+    the end.
+
+    Attributes:
+        unknown: What only a real run can find out, as the end of a sentence about a dry
+            run; empty when nothing is open. Known after `find_programs()`.
+    """
+
+    def __init__(
+        self, project: Path, paths: Sequence[str] | None, output: Output
+    ) -> None:
+        """Choose the files, and read all settings that can count for them.
+
+        Args:
+            project: The folder of the project.
+            paths: The files and folders that the user has named; None for the whole
+                project. An empty list never comes here.
+            output: Where the commands and the notices go.
+
+        Raises:
+            Stopped: A signal has asked the tool to stop.
+            NoRepositoryError: The files of a folder count, and it is in no repository.
+            NoSettingsError: No file of the whole project counts or has settings.
+            ToolError: A path is wrong, or git gives no list.
+        """
+        self._project = project
+        self._output = output
+        self._selection = select(project, paths, output)
+        self._settings = settings_around(self._selection.groups)
+        self._groups = _by_formatter(self._selection.groups)
+        self._temporary = ExitStack()
+        self._programs: list[Program] = []
+        self._formatters: list[Formatter] = []
+        self._checked: list[Selection] = []
+        self._results: list[Result] = []
+        self.unknown = ""
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._temporary.close()
+
+    @property
+    def has_files(self) -> bool:
+        """Whether the settings leave a file to format, as far as `check()` could see.
+
+        Without a formatter, in a dry run, nobody can tell that they leave all out. Only
+        formatting can show that a formatter gives nothing for any of them.
+        """
+        return bool(self.unknown) or any(checked.groups for checked in self._checked)
+
+    def find_programs(self) -> None:
+        """Find the formatters of the files, and install those that are not there.
+
+        A dry run installs none, and says what it cannot know without one.
+
+        Raises:
+            Stopped: A signal has asked the tool to stop.
+            ToolError: A formatter cannot be found or installed.
+        """
+        # Without a file that counts, not even the settings for their versions are read.
+        needed = (
+            find_programs(tuple(self._groups), self._project, self._output)
+            if self._groups
+            else {}
+        )
+        self._programs = [
+            program for program in needed.values() if _is_there(program, self._output)
+        ]
+        self.unknown = _unknown_kinds(self._programs, needed)
+
+    def check(self) -> None:
+        """Let the formatters look at all settings, before any file is formatted.
+
+        Raises:
+            Stopped: A signal has asked the tool to stop.
+            ToolError: With `Status.WRONG` for settings that a formatter does not accept;
+                or there is no place for a temporary folder.
+        """
+        work = self._temporary.enter_context(private_folder())
+        self._formatters = [
+            _formatter(program, work, self._output) for program in self._programs
+        ]
+        self._checked = [
+            formatter.check(self._groups[program.name])
+            for program, formatter in zip(self._programs, self._formatters, strict=True)
+        ]
+
+    def format(self) -> Formatted:
+        """Format the files, change nothing in the project, and say what cannot be done.
+
+        Raises:
+            Stopped: A signal has asked the tool to stop.
+            PassingError: The settings have changed since the files were chosen.
+            ToolError: A formatter cannot be started, or its temporary files cannot be
+                written.
+        """
+        self._results = [
+            formatter.format(selection.groups)
+            for formatter, selection in zip(
+                self._formatters, self._checked, strict=True
+            )
+        ]
+        _check_settings(self._settings, settings_around(self._selection.groups))
+        _tell_refusals(self._results, self._output)
+        return Formatted(
+            sum(result.looked_at for result in self._results),
+            tuple(chain.from_iterable(result.changes for result in self._results)),
+            tuple(chain.from_iterable(result.refusals for result in self._results)),
+            tuple(f"{program.name} {program.version}" for program in self._programs),
+        )
+
+    def tell_left_out(self) -> None:
+        """Say what is left out and why, and pass on the notices of the formatters."""
+        _tell_left_out((self._selection, *self._checked, *self._results), self._output)
+        for result in self._results:
+            for notice in result.notices:
+                self._output.notice(notice)
+
+    def tell_numbers(self, replaced: Collection[Path]) -> None:
+        """Say for each formatter how many files it has looked at and changes.
+
+        Args:
+            replaced: The files that have changed, or that a real run would change.
+        """
+        changed = "would change" if self._output.dry_run else "changed"
+        for program, result in zip(self._programs, self._results, strict=True):
+            count = sum(change.original.path in replaced for change in result.changes)
+            self._output.last(
+                f"{program.name} {program.version}: {_files(result.looked_at)}, "
+                f"{count} {changed}"
+            )
 
 
 def _by_formatter(groups: Iterable[Group]) -> dict[str, list[Group]]:
@@ -174,28 +325,6 @@ def _unknown_kinds(asked: Collection[Program], needed: Mapping[str, Program]) ->
     return f"only a real run can find out which {kind}files it would format"
 
 
-def _ask(
-    programs: Sequence[Program], groups: Mapping[str, Sequence[Group]], output: Output
-) -> tuple[list[Selection], list[Result]]:
-    """Let the formatters look at all settings, and only then at the files.
-
-    Returns:
-        What the settings let through, and what formatting has given, both in the order of
-        the programs.
-    """
-    with private_folder() as work:
-        formatters = [_formatter(program, work, output) for program in programs]
-        checked = [
-            formatter.check(groups[program.name])
-            for program, formatter in zip(programs, formatters, strict=True)
-        ]
-        results = [
-            formatter.format(selection.groups)
-            for formatter, selection in zip(formatters, checked, strict=True)
-        ]
-    return checked, results
-
-
 def _formatter(program: Program, work: Path, output: Output) -> Formatter:
     if program.name == GERSEMI:
         return Gersemi(program, work, output)
@@ -227,14 +356,13 @@ def _tell_refusals(results: Iterable[Result], output: Output) -> None:
 
 
 def _replace_all(
-    results: Iterable[Result], output: Output
+    changes: Iterable[Change], output: Output
 ) -> tuple[set[Path], set[Path]]:
     """Replace the files that change, and print the path of each; a dry run only looks.
 
     Returns:
         The files that a real run replaces, and those that stay as they are.
     """
-    changes = [change for result in results for change in result.changes]
     replaced, stayed = set(), set()
     for original, content in sorted(
         changes, key=lambda change: os.fsencode(change.original.path)
@@ -262,27 +390,8 @@ def _tell_left_out(parts: Iterable[Selection | Result], output: Output) -> None:
         output.notice(f"left out: {what}: {reason}")
 
 
-def _tell_numbers(
-    programs: Sequence[Program],
-    results: Sequence[Result],
-    replaced: Collection[Path],
-    output: Output,
-) -> None:
-    """Pass on the notices of the formatters, and say how many files each has changed."""
-    for result in results:
-        for notice in result.notices:
-            output.notice(notice)
-    changed = "would change" if output.dry_run else "changed"
-    for program, result in zip(programs, results, strict=True):
-        count = sum(change.original.path in replaced for change in result.changes)
-        output.last(
-            f"{program.name} {program.version}: {_files(result.looked_at)}, {count} "
-            f"{changed}"
-        )
-
-
 def _outcome(
-    results: Sequence[Result],
+    formatted: Formatted,
     replaced: Collection[Path],
     stayed: Collection[Path],
     unknown: str,
@@ -291,7 +400,7 @@ def _outcome(
     """Return the last line of a run; empty when there was no file to format.
 
     Args:
-        results: What the formatters have found out.
+        formatted: What the formatters have found out.
         replaced: The files that have changed, or would.
         stayed: Those that could not be replaced.
         unknown: What only a real run can find out; empty when nothing is open.
@@ -300,8 +409,8 @@ def _outcome(
     Raises:
         ToolError: Files cannot be formatted.
     """
-    refused = {refusal.path for result in results for refusal in result.refusals}
-    total = sum(result.looked_at for result in results)
+    refused = {refusal.path for refusal in formatted.refusals}
+    total = formatted.looked_at
     count = f"{len(replaced)} of {_files(total)}"
     changes_nothing = "; ".join(filter(None, (unknown, _NOTHING_CHANGED)))
     if failed := refused.union(stayed):

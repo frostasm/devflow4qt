@@ -7,7 +7,7 @@ from typing import Final
 
 import pytest
 
-from devflow4qt import check_files, sources
+from devflow4qt import check_files
 from devflow4qt.check_files import changed, look
 from devflow4qt.output import LostOutputError, Output, ToolError
 from tests.support import git
@@ -32,7 +32,7 @@ def named(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
                 raise error
             return frozenset(paths)
 
-        monkeypatch.setattr(check_files, "_names_of", answer)
+        monkeypatch.setattr(check_files, "files_of_the_project", answer)
 
     return name
 
@@ -103,10 +103,6 @@ def test_changed(
     assert changed(before, after) == paths
 
 
-@pytest.mark.skipif(
-    not hasattr(sources, "files_of_the_project"),
-    reason="sources.files_of_the_project() is not there yet",
-)
 @pytest.mark.usefixtures("home")  # git gets no settings of the user
 def test_a_change_in_a_repository(project: Path) -> None:
     source = write(project / "a.cpp", "int a;")

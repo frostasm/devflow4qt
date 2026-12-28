@@ -11,7 +11,8 @@ from typing import Final
 
 import pytest
 
-from devflow4qt.formatters import Refusal, at_once, read_all, wrong_settings
+from devflow4qt.at_once import at_once
+from devflow4qt.formatters import Refusal, read_all, wrong_settings
 from devflow4qt.output import Status, ToolError
 from devflow4qt.process import Command, NoAnswerError, ask_bytes
 from devflow4qt.programs import Program
@@ -31,7 +32,7 @@ from pathlib import Path
 from threading import Thread, get_ident
 
 from devflow4qt import cli
-from devflow4qt.formatters import at_once
+from devflow4qt.at_once import at_once
 from devflow4qt.process import Command, ask_bytes
 
 os.sched_getaffinity = lambda process: set(range(20))

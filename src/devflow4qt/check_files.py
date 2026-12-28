@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from devflow4qt.output import LostOutputError, Output, ToolError
+from devflow4qt.sources import files_of_the_project
 
 # Each file that git names with its size and the time of its last change in nanoseconds.
 type Files = Mapping[Path, tuple[int, int]]
@@ -27,7 +28,7 @@ def look(project: Path, output: Output) -> Files | None:
         LostOutputError: The output cannot be written.
     """
     try:
-        paths = _names_of(project, output)
+        paths = files_of_the_project(project, output)
     except LostOutputError:
         raise
     except ToolError:
@@ -57,12 +58,3 @@ def changed(before: Files | None, after: Files | None) -> tuple[Path, ...] | Non
     paths = before.keys() | after.keys()
     differ = (path for path in paths if before.get(path) != after.get(path))
     return tuple(sorted(differ, key=os.fsencode))
-
-
-def _names_of(project: Path, output: Output) -> frozenset[Path]:
-    from devflow4qt.sources import (  # type: ignore[attr-defined]  # noqa: PLC0415
-        files_of_the_project,  # ty: ignore[unresolved-import]
-    )
-
-    files: frozenset[Path] = files_of_the_project(project, output)
-    return files
