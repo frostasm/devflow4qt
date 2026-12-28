@@ -277,7 +277,7 @@ When no push is named, the hook SHALL look at the C and C++ files as they are on
 
 #### Scenario: By hand through the runner
 - **WHEN** a user starts `prek run --hook-stage pre-push devflow4qt-pre-push` without a push
-- **THEN** the hook looks at the work tree, as if it was started by hand
+- **THEN** the hook looks at the work tree as if it was started by hand, but without what is not staged, because the runners put that away
 
 ### Requirement: Output of the hook
 Before clang-tidy starts, a line SHALL say how many files have changed lines and how many sources are looked at, and while it runs, at least every minute how many are done. The last line SHALL say how many files were looked at and how many were not, and that only changed lines count; when something has failed, it SHALL say that first. A runner SHALL show the output also when the push is not refused.

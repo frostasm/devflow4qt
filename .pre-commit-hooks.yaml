@@ -1,0 +1,22 @@
+# The hooks that a project takes from this repository with prek or pre-commit.
+- id: devflow4qt-format
+  name: devflow4qt format
+  entry: devflow4qt format
+  # A file can have the name of an option, such as --project=other.cpp.
+  args: [--]
+  language: python
+  stages: [pre-commit]
+  require_serial: true
+  # The names that sources.py takes for C, C++ and CMake.
+  files: '(^|/)CMakeLists\.txt$|\.(c|cc|cpp|cxx|C|h|hh|hpp|hxx|inl|ipp|tpp|ixx|cppm|cmake)$'
+- id: devflow4qt-pre-push
+  name: devflow4qt hook pre-push
+  entry: devflow4qt hook pre-push
+  language: python
+  stages: [pre-push]
+  # The hook finds the changed lines itself. Without always_run both runners skip it for a
+  # branch that is not checked out, and for two branches at once.
+  pass_filenames: false
+  always_run: true
+  # What was looked at is said also when the push is not refused.
+  verbose: true

@@ -10,7 +10,7 @@ import json
 import sys
 from pathlib import Path
 
-import yaml  # type: ignore[import-untyped, import-not-found, unused-ignore]  # ty: ignore[unresolved-import]
+import yaml  # type: ignore[import-untyped, import-not-found, unused-ignore]
 
 REFUSED = 3  # Python itself ends with 1 or 2, as without the parser
 
