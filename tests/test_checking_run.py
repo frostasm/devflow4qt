@@ -205,7 +205,7 @@ def test_a_named_step_that_would_be_left_out(
 ) -> None:
     stage.put(TEST, {phase: LEFT_OUT})
     result = tool("check", *options, "format", "test", cwd=project)
-    assert result == (2, "", told("the step test cannot run: WHY"))
+    assert result == (2, "", told("the named step test would be left out: WHY"))
     assert not [note for note in notes if note.startswith(RUN)]
 
 
@@ -224,7 +224,10 @@ def test_what_switches_a_step_on_is_for_those_who_have_named_it(
     assert "devflow4qt: asan was left out: WHY\n" in whole.err
     assert "AND HOW" not in whole.err
     before = tool("check", "test", cwd=project)
-    assert end(before) == (2, "devflow4qt: the step test cannot run: WHY AND HOW")
+    assert end(before) == (
+        2,
+        "devflow4qt: the named step test would be left out: WHY AND HOW",
+    )
     late = tool("check", "asan", cwd=project)
     assert "devflow4qt: asan failed after 1 s: WHY AND HOW\n" in late.err
     assert late.last == (

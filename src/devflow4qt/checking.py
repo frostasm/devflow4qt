@@ -88,14 +88,16 @@ shorter ways, which build only what has changed: the commands "build", "test"
 and "format", and those that a failed check prints. They go on with the build,
 run only the failed tests, or look at one source again.
 
-The builds stay in build/check/strict-gcc and build/check/asan. The next run
-removes everything in them, also your changes in the sources of a library that
-CMake has fetched there. The tool changes nothing else in the project.
+The builds stay in build/check/strict-gcc and build/check/asan. No other
+command uses them, also not "test" with --preset. The next run removes
+everything in them, also your changes in the sources of a library that CMake
+has fetched there. The tool changes nothing else in the project.
 
 The builds use GCC, unless CC and CXX name another compiler. CXXFLAGS,
 GTEST_FILTER and other variables of the caller that could hide an error do not
 count. A preset of the project with the name strict-gcc or asan counts for this
-build, but not its folder; a preset asan has to name its sanitizers itself.
+build, but the folder stays the one above; a preset asan has to name its
+sanitizers itself.
 
 The warnings of a library of others are errors too when the project builds it.
 To leave out one in third_party/json, write this into the CMakeLists.txt that
@@ -319,7 +321,8 @@ class _Run:
         except LeftOutError as left:
             if step in self._named:
                 raise ToolError(
-                    f"the step {step.value} cannot run: {left}", Status.WRONG
+                    f"the named step {step.value} would be left out: {left}",
+                    Status.WRONG,
                 ) from left
             self._known[step] = Outcome(step, State.LEFT_OUT, left.line)
         except LostOutputError:

@@ -144,7 +144,7 @@ def test_a_named_step_without_settings(tool: Tool, tmp_path: Path) -> None:
         2,
         "",
         told(
-            f"the step clang-tidy cannot run: no C or C++ source in {project} has "
+            f"the named step clang-tidy would be left out: no C or C++ source in {project} has "
             "settings for clang-tidy; put a .clang-tidy, such as one with the line "
             "Checks: 'bugprone-*', into this folder"
         ),
@@ -283,7 +283,7 @@ def test_a_project_without_settings(tool: Tool, tmp_path: Path) -> None:
     helps = tool("format", cwd=project).last.removeprefix("devflow4qt: ")
     assert "put a .clang-format for C and C++, " in helps
     named = tool("check", "format", cwd=project)
-    assert named == (2, "", told(f"the step format cannot run: {helps}"))
+    assert named == (2, "", told(f"the named step format would be left out: {helps}"))
 
 
 def test_wrong_settings(
@@ -305,7 +305,10 @@ def test_settings_that_leave_out_everything(tool: Tool, tmp_path: Path) -> None:
     assert f"devflow4qt: format was left out: {ALL_LEFT_OUT}" in result.err
     assert left_out in notices(result.err)
     named = tool("check", "format", cwd=project)
-    assert end(named) == (2, f"devflow4qt: the step format cannot run: {ALL_LEFT_OUT}")
+    assert end(named) == (
+        2,
+        f"devflow4qt: the named step format would be left out: {ALL_LEFT_OUT}",
+    )
     assert left_out in notices(named.err)
 
 
@@ -349,7 +352,7 @@ def test_without_git_and_without_settings(tool: Tool, tmp_path: Path) -> None:
     for step, reason in reasons.items():
         assert line_of(result, step) == f"{step} was left out: {reason}"
         assert tool("check", step, cwd=project, env={"PATH": path}).last == (
-            f"devflow4qt: the step {step} cannot run: {reason}; put one into this "
+            f"devflow4qt: the named step {step} would be left out: {reason}; put one into this "
             "folder, and install git"
         )
 
