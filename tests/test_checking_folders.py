@@ -674,7 +674,7 @@ def test_an_outer_repository_that_gives_no_answer(
         f"git does not say whether it knows a file in {folder}; see its message above",
     )
     line, _, message = capfd.readouterr().err.partition("\n")
-    assert "/none/of/these" in message
+    assert message.startswith("fatal: ")  # the rest depends on the version of git
     pasted = subprocess.run(
         ["sh", "-c", line], cwd=project, capture_output=True, text=True, check=False
     )
