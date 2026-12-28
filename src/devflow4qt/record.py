@@ -1,8 +1,10 @@
 """What the tool writes into a build folder: its record, and a cache put back."""
 
 import contextlib
+import os
 import re
 import secrets
+import stat
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -82,6 +84,39 @@ def read_record(folder: Path) -> Record | None:
         return None
     except OSError as error:
         raise unreadable(error) from error
+    return _record_of(data)
+
+
+def read_record_in(folder: int, path: Path) -> Record | None:
+    """Return the record of an open folder, whatever its path leads to by now.
+
+    Args:
+        folder: The number of the open folder.
+        path: Its path, for a message.
+
+    Returns:
+        As `read_record()`; None too when a link or something else that is no file has the
+        name of the record.
+
+    Raises:
+        ToolError: The record cannot be read.
+    """
+    try:
+        status = os.stat(RECORD, dir_fd=folder, follow_symlinks=False)
+        if not stat.S_ISREG(status.st_mode):
+            return None
+        number = os.open(RECORD, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder)
+        with os.fdopen(number, "rb") as file:
+            return _record_of(file.read())
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        error.filename = path / RECORD
+        raise unreadable(error) from error
+
+
+def _record_of(data: bytes) -> Record | None:
+    """Return what the content of a record says; None as in `read_record()`."""
     values: dict[str, str] = {}
     defines: list[str] = []
     for line in data.decode(errors="surrogateescape").split("\n"):
@@ -168,7 +203,7 @@ def kept_cache(
         raise
 
 
-def is_leftover(entry: Path) -> bool:
+def is_leftover(entry: Path | os.DirEntry[str]) -> bool:
     """Whether this is a new record that a killed write has left; a link is not."""
     return (
         _LEFTOVER.fullmatch(entry.name) is not None

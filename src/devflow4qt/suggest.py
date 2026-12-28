@@ -6,7 +6,7 @@ import re
 import shlex
 import shutil
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Final, Self
@@ -14,7 +14,7 @@ from typing import Final, Self
 from devflow4qt.build_choice import DEFAULT_BUILD, Build
 from devflow4qt.cmake import read_cache
 from devflow4qt.defines import define_options, values_of
-from devflow4qt.folder import PLACE_VARIABLE, is_disposable
+from devflow4qt.folder import PLACE_VARIABLE, is_disposable, leads_into
 from devflow4qt.output import COMMAND, shown
 from devflow4qt.qt import real_path
 
@@ -209,25 +209,27 @@ def _absolute(path: Path) -> Path:
 def _needs(chosen: Build, arguments: Arguments) -> bool:
     """Whether a run needs what is in the build folder, or gets there through it."""
     place = real_path(chosen.folder)
-    return any(
-        real_path(folder).is_relative_to(place)
-        for path in _paths(chosen, arguments)
-        # Unlike `Path.exists()`, this does not raise for a value that is no path.
-        if os.path.exists(path)  # noqa: PTH110
-        for folder in (path, *path.parents)
-    )
+    paths = needed_paths(chosen, arguments, read_cache(chosen.folder))
+    return any(leads_into(path, place) for path in paths)
 
 
-def _paths(chosen: Build, arguments: Arguments) -> Iterator[Path]:
+def needed_paths(
+    chosen: Build, arguments: Arguments, cache: Mapping[str, str] = {}
+) -> Iterator[Path]:
     """Yield what can be a path of a run: its Python, its options and its variables.
 
     Also what an option replaces in the preset: the run after this one needs it again.
+
+    Args:
+        chosen: What is built, and in which folder.
+        arguments: Those of the run.
+        cache: The values of the cache of the folder when the run needs what they name;
+            not when every run begins with an empty folder.
     """
     yield Path(sys.executable)
     for path in (arguments.project, arguments.qt_path):
         if path is not None:
             yield Path.cwd() / path
-    cache = read_cache(chosen.folder)
     values = list(values_of(arguments.defines).items())
     values.append((_TOOLCHAIN, cache.get(_TOOLCHAIN, "")))
     if chosen.preset:

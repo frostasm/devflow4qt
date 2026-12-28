@@ -140,7 +140,7 @@ def locked(folder: Path, output: Output) -> Generator[int | None]:
     """
     try:
         if output.dry_run:
-            _check_usable(folder)
+            check_usable(folder)
         descriptor = None if output.dry_run else _open(folder)
     except OSError as error:
         raise ToolError(
@@ -151,8 +151,12 @@ def locked(folder: Path, output: Output) -> Generator[int | None]:
     if descriptor is None:
         yield None
         return
+    in_use = (
+        f"the folder {shown(folder)} is in use by another run; wait for that run "
+        "to end, which can need up to half a minute after a build was stopped"
+    )
     try:
-        yield descriptor if _lock(descriptor, folder, output) else None
+        yield descriptor if lock_folder(descriptor, folder, output, in_use) else None
     finally:
         # No LOCK_UN: it would release the lock for the keeper too.
         os.close(descriptor)
@@ -193,8 +197,8 @@ def _open(folder: Path) -> int:
     return os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
 
 
-def _check_usable(folder: Path) -> None:
-    """Raise the `OSError` of `_open()`, but make no folder."""
+def check_usable(folder: Path) -> None:
+    """Raise the `OSError` of making and opening a folder, but make none."""
     if folder.exists(follow_symlinks=False):
         os.close(_open(folder))  # makes nothing, whatever is there
         return
@@ -205,20 +209,36 @@ def _check_usable(folder: Path) -> None:
         raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
 
 
-def _lock(descriptor: int, folder: Path, output: Output) -> bool:
-    """Try once to lock an open folder; False when its file system has no locks."""
+def lock_folder(
+    descriptor: int,
+    folder: Path,
+    output: Output,
+    in_use: str,
+    another: str = "choose another build folder",
+) -> bool:
+    """Try once to lock an open folder.
+
+    Args:
+        descriptor: The number of the open folder.
+        folder: Its path, for a message.
+        output: Where a notice is printed.
+        in_use: The message when another run has the lock.
+        another: What helps when no lock can be had there.
+
+    Returns:
+        Whether it is locked; False when its file system has no locks.
+
+    Raises:
+        ToolError: Another run has the lock, or locking fails.
+    """
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError as error:
-        raise ToolError(
-            f"the folder {shown(folder)} is in use by another run; wait for that run "
-            "to end, which can need up to half a minute after a build was stopped"
-        ) from error
+        raise ToolError(in_use) from error
     except OSError as error:
         if error.errno not in _NO_LOCKS:
             raise ToolError(
-                f"cannot lock {shown(folder)}: {error.strerror}; "
-                "try again, or choose another build folder"
+                f"cannot lock {shown(folder)}: {error.strerror}; try again, or {another}"
             ) from error
         output.notice(
             f"no lock on {shown(folder)}: {error.strerror}; "
@@ -312,19 +332,42 @@ def _holds_more_than_a_build(folder: Path) -> bool:
 
 
 def _may_hold_files_of_git(folder: Path) -> bool:
-    """Whether git knows a file in a folder, or gives no answer.
-
-    Without a repository around the folder, there is nothing to ask.
-    """
-    around = ((above / REPOSITORY).exists() for above in (folder, *folder.parents))
-    if not any(around):
+    """Whether git knows a file in a folder, or gives no answer."""
+    question = question_for_git(folder)
+    if question is None:
         return False
-    question = Command(("git", "ls-files"), folder, dict.fromkeys(HOOK_VARIABLES))
     try:
         answer = ask(question)
     except ToolError:
         return True
     return answer.returncode != 0 or bool(answer.stdout)
+
+
+def question_for_git(folder: Path) -> Command | None:
+    """Return the command that names the files in a folder that git knows.
+
+    None without a repository around the folder: then there is nothing to ask.
+
+    Args:
+        folder: The folder, with links resolved.
+    """
+    around = ((above / REPOSITORY).exists() for above in (folder, *folder.parents))
+    if not any(around):
+        return None
+    return Command(("git", "ls-files"), folder, dict.fromkeys(HOOK_VARIABLES))
+
+
+def leads_into(path: Path, folder: Path) -> bool:
+    """Whether something is there, and is in a folder or reached through it.
+
+    Args:
+        path: The path; a value that can be none is not there.
+        folder: The folder, with links resolved.
+    """
+    # Unlike `Path.exists()`, this does not raise for a value that is no path.
+    return os.path.exists(path) and any(  # noqa: PTH110
+        real_path(way).is_relative_to(folder) for way in (path, *path.parents)
+    )
 
 
 def _raise(error: OSError) -> NoReturn:
