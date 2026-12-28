@@ -26,10 +26,11 @@ from tests.processes import LIMIT_S, requests_restored
 from tests.support import Result
 
 PROGRAMS: Final = ("cmake", "ninja", CLANG_FORMAT, GERSEMI, CLANG_TIDY)
-# Variables that change what CMake, Qt, a compiler, uv or git do; a test sets its own.
+# Variables that change what CMake, Qt, a compiler, uv or git do, or how wide a help is; a
+# test sets its own.
 # Git gives those of the repository to its hooks, and one of them runs the tests.
 _OF_THE_TEST: Final = re.compile(
-    r"CMAKE_.*|CTEST_.*|Qt.*|QT.*|CC|CXX|.*FLAGS|XDG_\w+_HOME|GIT_.*"
+    r"CMAKE_.*|CTEST_.*|Qt.*|QT.*|CC|CXX|.*FLAGS|XDG_\w+_HOME|GIT_.*|COLUMNS|LINES"
 )
 
 

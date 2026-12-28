@@ -50,8 +50,8 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - It accepts the options of `build` except `--preset`. A preset `strict-gcc` or `asan` of the project counts for the build of this name.
   - It builds in `build/check`, each time from nothing, and with the Qt of `build/dev` when nobody names another one. Before a run it empties the
     folders that an earlier `check` of this project has made there, and no other ones.
-  - After the first error the build goes on, and a step that has failed does not keep the others from running. Each step has a line
-    about its result, and after a failure the output has a command that looks only at this error again.
+  - After the first error the build goes on, and a step that has failed does not keep the others from running, but for `build`. Each
+    step has a line about its result, and after a failure the output has a command that looks only at this error again.
   - `CXXFLAGS`, `ASAN_OPTIONS`, `GTEST_FILTER` and other variables of the caller that could hide an error do not count, and ccache answers nothing.
   - A finding of clang-tidy counts when it is in a file of the project, also in a header, and not in one that `moc` or `uic` has made.
 - The tool installs CMake 4.4.5, Ninja 1.13.0, clang-format 23.1.8, clang-tidy 23.1.8 and gersemi 0.30.0 for itself with uv, when a run needs

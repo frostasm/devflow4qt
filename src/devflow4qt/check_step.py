@@ -30,19 +30,32 @@ class LeftOutError(Exception):
     Its text is for a user who has named the step, and so expects it.
 
     Attributes:
-        reason: Why, in a few words, for the line of a step that nobody has named: whoever
-            does not want the step reads it in every run.
+        reason: Why, in a few words.
+        line: The same for the line of a step that nobody has named. Whoever does not want
+            the step reads it in every run, so it says more only when no other line does.
+        needs_other_arguments: As that of a `ToolError`, for a step that was named.
     """
 
-    def __init__(self, reason: str, text: str = "") -> None:
+    def __init__(
+        self,
+        reason: str,
+        text: str = "",
+        *,
+        line: str = "",
+        needs_other_arguments: bool = False,
+    ) -> None:
         """Say why the step is left out.
 
         Args:
             reason: As the attribute.
             text: The same with what switches the step on, when `reason` does not say it.
+            line: As the attribute; `reason` when it is empty.
+            needs_other_arguments: As the attribute.
         """
         super().__init__(text or reason)
         self.reason = reason
+        self.line = line or reason
+        self.needs_other_arguments = needs_other_arguments
 
 
 class Part(Protocol):

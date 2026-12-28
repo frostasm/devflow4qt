@@ -71,10 +71,12 @@ _ASAN: Final = OwnBuild(
 )
 
 # The variables of the caller that could hide an error: those that a test reads, and
-# with them all that do not count.
+# with them all that do not count. GoogleTest takes TESTBRIDGE_TEST_ONLY for a filter when
+# GTEST_FILTER is not set.
 _READ_BY_TESTS: Final = (
     *("ASAN_OPTIONS", "LSAN_OPTIONS", UBSAN_OPTIONS, "GTEST_FILTER"),
     *("GTEST_REPEAT", "GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX"),
+    "TESTBRIDGE_TEST_ONLY",
 )
 HIDING: Final = ("CFLAGS", "CXXFLAGS", "LDFLAGS", *_READ_BY_TESTS)
 # ccache could answer from its store for code that the compiler refuses.
@@ -404,7 +406,13 @@ class TestPart:
         try:
             tests = self._steps.tests_after_building(ready)
         except NoTestError as error:
-            raise LeftOutError(str(error)) from error
+            # No other line says what a project without tests needs.
+            raise LeftOutError(
+                error.reason,
+                str(error),
+                line=str(error),
+                needs_other_arguments=error.needs_other_arguments,
+            ) from error
         run = self._steps.run_tests(ready, tests)
         return f"{_passed(run, ready, self._output)} in {shown(ready.chosen.place)}"
 
@@ -451,7 +459,11 @@ class AsanPart:
             return self._builds.carry_out(_ASAN, held, self._steps)
         except NoTestError as error:
             # When this project has none at all, the line of the step `test` says more.
-            raise LeftOutError(error.reason, str(error)) from error
+            raise LeftOutError(
+                error.reason,
+                str(error),
+                needs_other_arguments=error.needs_other_arguments,
+            ) from error
 
 
 class _AsanSteps(TestSteps):
@@ -578,7 +590,7 @@ def _offer_after_correction(
         output: Where both go.
     """
     where = "" if Path.cwd().samefile(project) else f", in the folder {shown(project)}"
-    output.last(f"after a correction, this {does}{where}:")
+    output.last(f"after you have corrected that, this {does}{where}:")
     output.command(line)
 
 

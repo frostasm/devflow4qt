@@ -35,9 +35,10 @@ ASAN: Final = "build/check/asan"
 DRY: Final = "--dry-run"
 ADDRESS: Final = "-fsanitize=address"
 # What stands above the commands after an error of the compiler, and after failed tests.
-GO_ON: Final = "devflow4qt: after a correction, this goes on building:"
+GO_ON: Final = "devflow4qt: after you have corrected that, this goes on building:"
 AGAIN: Final = (
-    "devflow4qt: after a correction, this builds and runs the failed tests again:"
+    "devflow4qt: after you have corrected that, this builds and runs the failed tests "
+    "again:"
 )
 
 FAILS: Final = "int main() { return 1; }\n"
@@ -133,6 +134,46 @@ def test_a_named_step_without_tests(tool: Tool, tmp_path: Path) -> None:
         "test failed: there is no test for the build type Release in "
     )
     assert "enable_testing()" in line
+
+
+OPTIONAL: Final = """\
+include(CTest)
+add_executable(app main.cpp)
+if(BUILD_TESTING)
+    add_test(NAME runs COMMAND app)
+endif()
+"""
+
+
+@pytest.mark.parametrize("names", [("test",), ("test", "asan")])
+def test_a_named_step_with_testing_off(
+    names: tuple[str, ...], tool: Tool, tmp_path: Path
+) -> None:
+    """The line of the step has the command that helps; the same run would fail again."""
+    project = cxx(tmp_path / "demo", OPTIONAL)
+    result = tool("check", "-DBUILD_TESTING=OFF", *names, cwd=project)
+    builds = {
+        "test": f"for the build type Release in {STRICT}",
+        "asan": f"for the build type Debug in {ASAN}",
+    }
+    command = f"devflow4qt check -DBUILD_TESTING=ON {' '.join(names)}"
+    for name in names:
+        line = line_of(result, name)
+        assert line.startswith(f"{name} failed: there is no test {builds[name]}; ")
+        assert line.endswith(
+            f"BUILD_TESTING, which is off there, switch it on: {command}"
+        )
+    if names == ("test",):
+        last = (
+            "test failed; 1 step passed; only build and test were checked; test: there is "
+            f"no test {builds['test']}; what helps stands above, in what test says"
+        )
+    else:
+        last = (
+            "test and asan failed; 1 step passed; only build, test and asan were checked; "
+            "what helps stands above, in what test and asan say"
+        )
+    assert end(result) == (1, f"devflow4qt: {last}")
 
 
 @pytest.mark.scenario("check", "Tests that CTest cannot list")
@@ -447,6 +488,7 @@ endforeach()
 READ_BY_TESTS: Final = (
     *("ASAN_OPTIONS", "LSAN_OPTIONS", "UBSAN_OPTIONS", "GTEST_FILTER"),
     *("GTEST_REPEAT", "GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX"),
+    "TESTBRIDGE_TEST_ONLY",
 )
 # It passes only when one of them has a value.
 SEES: Final = (
@@ -484,7 +526,8 @@ def test_a_variable_of_a_preset_stays_in_the_command_for_failed_tests(
     ctest = programs["cmake"].path.with_name("ctest")
     assert command_below(result, AGAIN).partition(" && ")[2] == (
         "env -u ASAN_OPTIONS -u LSAN_OPTIONS -u UBSAN_OPTIONS -u GTEST_REPEAT "
-        "-u GTEST_TOTAL_SHARDS -u GTEST_SHARD_INDEX CCACHE_DISABLE=1 GTEST_FILTER=x "
+        "-u GTEST_TOTAL_SHARDS -u GTEST_SHARD_INDEX -u TESTBRIDGE_TEST_ONLY "
+        "CCACHE_DISABLE=1 GTEST_FILTER=x "
         f"QT_QPA_PLATFORM=offscreen {ctest} --test-dir {STRICT} -C Release "
         "--output-on-failure --output-junit Testing/Temporary/devflow4qt.xml "
         "-R '^(a)$' --no-tests=error"

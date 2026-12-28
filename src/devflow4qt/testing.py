@@ -164,15 +164,7 @@ def test(arguments: argparse.Namespace, project: Path, output: Output) -> str:
 
 
 class NoTestError(ToolError):
-    """A build folder has no test at all.
-
-    Attributes:
-        reason: That it has none, without what helps.
-    """
-
-    def __init__(self, reason: str, helps: str, status: Status) -> None:
-        super().__init__(f"{reason}; {helps}", status)
-        self.reason = reason
+    """A build folder has no test at all."""
 
 
 class TestSteps(Steps):
@@ -477,7 +469,8 @@ def _no_test(ready: Ready, status: Status) -> NoTestError:
         "option of the project can switch its tests off"
     )
     value = read_cache(chosen.folder).get(_BUILD_TESTING)
-    if value is not None and _is_off(value):
+    is_off = value is not None and _is_off(value)
+    if is_off:
         others = [
             define
             for define in given.defines
@@ -489,7 +482,9 @@ def _no_test(ready: Ready, status: Status) -> NoTestError:
             f"{offered(suggest(again))}"
         )
     reason = f"there is no test{of_type} in {shown(chosen.place)}"
-    return NoTestError(reason, helps, status)
+    return NoTestError(
+        f"{reason}; {helps}", status, reason=reason, needs_other_arguments=is_off
+    )
 
 
 def _for_the(build_type: str) -> str:

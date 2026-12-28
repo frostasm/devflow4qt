@@ -35,17 +35,36 @@ class Status(IntEnum):
 
 
 class ToolError(Exception):
-    """An expected failure that ends the command."""
+    """An expected failure that ends the command.
 
-    def __init__(self, message: str, status: Status = Status.FAILED) -> None:
+    Attributes:
+        status: The exit status of the tool.
+        reason: The message without what helps, for a line that says this in its own way;
+            empty when there is no difference.
+        needs_other_arguments: Whether the same run can only fail again, because what
+            helps is an argument.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        status: Status = Status.FAILED,
+        *,
+        reason: str = "",
+        needs_other_arguments: bool = False,
+    ) -> None:
         """Say what is wrong and what helps.
 
         Args:
             message: The last line of the run, without its mark.
-            status: The exit status of the tool.
+            status: As the attribute.
+            reason: As the attribute.
+            needs_other_arguments: As the attribute.
         """
         super().__init__(message)
         self.status = status
+        self.reason = reason
+        self.needs_other_arguments = needs_other_arguments
 
 
 class PassingError(ToolError):

@@ -25,6 +25,7 @@ from devflow4qt import check_folders
 from devflow4qt.build_choice import Build
 from devflow4qt.check_folders import held
 from devflow4qt.output import Output, Status, Stopped, ToolError
+from devflow4qt.presets import Preset
 from devflow4qt.process import stop_by_signals
 from devflow4qt.programs import programs_folder
 from devflow4qt.record import (
@@ -124,8 +125,12 @@ def nothing_changes(root: Path) -> Generator[None]:
     assert snapshot(root) == before
 
 
-def find_line(name: str = ASAN) -> str:
-    folder = f"build/check/{name}"
+# What stands above the first line that empties a folder.
+EMPTIES: Final = "devflow4qt: empties what the last check has left:\n"
+WOULD_EMPTY: Final = "devflow4qt: would empty what the last check has left:\n"
+
+
+def find_line(folder: Path) -> str:
     return f"find {folder} -xdev -mindepth 1 '!' -path {folder}/{RECORD} -delete\n"
 
 
@@ -208,14 +213,14 @@ def test_a_folder_of_an_earlier_check(
         full.stat().st_ino == number
     )  # the lock and the builds would lose another one
     assert [snapshot(other) for other in others] == before
-    assert capfd.readouterr() == ("", find_line())
+    assert capfd.readouterr() == ("", EMPTIES + find_line(full))
 
 
 def test_all_folders_of_a_run(project: Path, capfd: pytest.CaptureFixture[str]) -> None:
     folders = [a_build(project, name) for name in BOTH]
     empty(project, BOTH)
     assert [names(folder) for folder in folders] == [[], []]
-    assert capfd.readouterr() == ("", find_line(STRICT) + find_line())
+    assert capfd.readouterr() == ("", EMPTIES + "".join(map(find_line, folders)))
 
 
 def test_a_folder_with_nothing_but_its_record(project: Path) -> None:
@@ -353,6 +358,13 @@ def linked_leftover(project: Path, tmp_path: Path) -> str:
     return NO_PROOF
 
 
+def leftover_that_leads_to_itself(project: Path, tmp_path: Path) -> str:
+    link = project / f"build/check/asan/{LEFTOVER}"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(link)
+    return NO_PROOF
+
+
 def folder_as_leftover(project: Path, tmp_path: Path) -> str:
     (project / f"build/check/asan/{LEFTOVER}").mkdir(parents=True)
     return NO_PROOF
@@ -464,6 +476,7 @@ def file_as_builds(project: Path, tmp_path: Path) -> str:
         broken_record,
         record_without_its_folder,
         linked_leftover,
+        leftover_that_leads_to_itself,
         folder_as_leftover,
         copy_of_dev,
         copy_of_the_other_build,
@@ -612,9 +625,25 @@ def test_a_file_that_only_an_outer_repository_knows(
     )
 
 
+def test_a_repository_whose_work_tree_is_not_beside_it(tmp_path: Path) -> None:
+    """Its names begin in the work tree, and not in the folder that has `.git`."""
+    outer = tmp_path / "outer"
+    project = outer / "work/demo"
+    known = a_file(a_build(project) / "notes")
+    git(outer, "init", "--quiet")
+    git(outer, "config", "core.worktree", str(outer / "work"))
+    git(outer / "work", f"--git-dir={outer}/.git", "add", "--force", str(known))
+    git(project, "init", "--quiet")
+    with nothing_changes(tmp_path):
+        status, message = refusal(lambda: empty(project))
+    assert status is Status.WRONG
+    assert "git knows demo/build/check/asan/notes in it" in message
+
+
 def test_an_outer_repository_that_gives_no_answer(
     project: Path, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
+    """The printed line has the same end in the folder of the project."""
     folder = a_build(project)
     in_a_repository(project)
     a_file(tmp_path / ".git", "gitdir: /none/of/these\n")
@@ -622,10 +651,31 @@ def test_an_outer_repository_that_gives_no_answer(
         end = refusal(lambda: empty(project))
     assert end == (
         Status.FAILED,
-        f"git does not say whether it knows a file in {folder}; see its message above, "
-        "or move that folder away",
+        f"git does not say whether it knows a file in {folder}; see its message above",
     )
-    assert "/none/of/these" in capfd.readouterr().err
+    line, _, message = capfd.readouterr().err.partition("\n")
+    assert "/none/of/these" in message
+    pasted = subprocess.run(
+        ["sh", "-c", line], cwd=project, capture_output=True, text=True, check=False
+    )
+    assert (pasted.returncode, pasted.stderr) == (128, message)
+
+
+def test_a_dry_run_starts_no_program_that_the_settings_of_git_name(
+    project: Path, tmp_path: Path
+) -> None:
+    """Git starts the one of `core.fsmonitor` to look for changes."""
+    a_build(project)
+    in_a_repository(project)
+    log = tmp_path / "log"
+    program = a_file(tmp_path / "monitor", f"#!/bin/sh\necho started >>'{log}'\n")
+    program.chmod(0o755)
+    git(project, "config", "core.fsmonitor", str(program))
+    git(project, "ls-files")
+    assert log.exists()  # so git would start it
+    log.unlink()
+    empty(project, output=Output(dry_run=True))
+    assert not log.exists()
 
 
 def test_a_project_that_is_a_submodule(project: Path, tmp_path: Path) -> None:
@@ -748,8 +798,7 @@ def test_git_that_refuses_the_repository(
         end = refusal(lambda: empty(project))
     assert end == (
         Status.FAILED,
-        f"git does not say whether it knows a file in {folder}; see its message above, "
-        "or move that folder away",
+        f"git does not say whether it knows a file in {folder}; see its message above",
     )
     out, err = capfd.readouterr()
     assert out == ""
@@ -995,6 +1044,27 @@ def test_a_toolchain_file_of_the_folder(named: bool, project: Path) -> None:
         ("CXX", "ccache {folder}/tools/file", "tools/file"),
         ("CXX", "{folder}/my tools/file", "my tools/file"),
         ("CC", "gcc-of-the-folder -m64", "tools/gcc-of-the-folder"),
+        ("CXX", '"{folder}/my tools/file" -m64', "my tools/file"),
+        ("CXX", "{folder}/my\\ tools/file -m64", "my tools/file"),
+        ("CXX", "{folder}/tools/file -DX=it's", "tools/file"),  # no words of a shell
+        ("CMAKE_CXX_COMPILER_LAUNCHER", "{folder}/tools/file", "tools/file"),
+        ("CMAKE_C_COMPILER_LAUNCHER", "env;{folder}/my tools/file", "my tools/file"),
+        (
+            "CMAKE_CXX_COMPILER_LAUNCHER",
+            "env '{folder}/my tools/file'",
+            "my tools/file",
+        ),
+        (
+            "CMAKE_C_COMPILER_LAUNCHER",
+            "A=1;gcc-of-the-folder",
+            "tools/gcc-of-the-folder",
+        ),
+        ("CMAKE_INCLUDE_PATH", "/none:{folder}/tools", "tools"),
+        ("CMAKE_LIBRARY_PATH", "{folder}/tools", "tools"),
+        ("CMAKE_PROGRAM_PATH", "{folder}/tools", "tools"),
+        ("Boost_ROOT", "{folder}/tools", "tools"),
+        ("BOOST_ROOT", "{folder}/tools", "tools"),
+        ("fmt_DIR", "{folder}/tools", "tools"),
     ],
 )
 def test_what_a_variable_of_the_caller_names(
@@ -1017,6 +1087,47 @@ def test_what_a_variable_of_the_caller_names(
     chosen = Build(project, Path("build/check/asan"))
     with nothing_changes(tmp_path):
         paths = list(needed_paths(chosen, Arguments("check")))
+        end = refusal(lambda: empty(project, needed=paths))
+    assert end == needed_refusal(folder, folder / needed)
+
+
+@pytest.mark.parametrize(
+    ("value", "needed"),
+    [
+        ("env;{folder}/my tools/file", "my tools/file"),
+        ("env;'{folder}/my tools/file'", "my tools/file"),
+        ("gcc-of-the-folder", "tools/gcc-of-the-folder"),
+    ],
+)
+@pytest.mark.parametrize("by", ["preset", "environment of a preset", "option"])
+def test_a_launcher_of_the_compiler(
+    *,
+    by: str,
+    value: str,
+    needed: str,
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its program can stand behind quotes, or be found by `PATH`."""
+    folder = a_build(project)
+    a_file(folder / "my tools/file")
+    a_file(folder / "tools/gcc-of-the-folder").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{os.environ['PATH']}{os.pathsep}{folder}/tools")
+    name = "CMAKE_CXX_COMPILER_LAUNCHER"
+    launcher = {name: value.format(folder=folder)}
+    preset = Preset(
+        name=ASAN,
+        folder=folder,
+        values=launcher if by == "preset" else {},
+        environment=launcher if by == "environment of a preset" else {},
+        changes={},
+        untold=(),
+    )
+    defines = [f"{name}={launcher[name]}"] if by == "option" else []
+    chosen = Build(project, Path("build/check/asan"), preset=preset)
+    paths = list(needed_paths(chosen, Arguments("check", defines=defines)))
+    with nothing_changes(tmp_path):
         end = refusal(lambda: empty(project, needed=paths))
     assert end == needed_refusal(folder, folder / needed)
 
@@ -1509,13 +1620,13 @@ def test_folders_that_are_nested_too_deep(
         assert read_record(folder) is not None
     finally:
         # What the message says; pytest could not remove these folders either.
-        paste([find_line()], project)
+        paste([find_line(folder)], project)
     assert end == (
         Status.FAILED,
         f"cannot empty {folder}: its folders are nested too deep for this tool; run the "
         "line above instead, in the folder of the project, and then the command again",
     )
-    assert capfd.readouterr().err == find_line()
+    assert capfd.readouterr().err == EMPTIES + find_line(folder)
     empty(project)
     assert names(folder) == []
 
@@ -1698,8 +1809,7 @@ def test_a_disk_without_locks(
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
-    if not is_new:
-        a_build(project)
+    lines = "" if is_new else EMPTIES + find_line(a_build(project))
     flock_fails(monkeypatch, errno.ENOLCK)
     with held(project, Output()) as found:
         found.look([ASAN], ())
@@ -1711,7 +1821,7 @@ def test_a_disk_without_locks(
         f"devflow4qt: notice: no lock on {project / 'build/check'}: No locks available; "
         "a second run in this folder would not be noticed, so do not start one\n"
     )
-    assert capfd.readouterr().err == notice + ("" if is_new else find_line())
+    assert capfd.readouterr().err == notice + lines
 
 
 def test_a_lock_that_fails(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1742,7 +1852,7 @@ def test_a_dry_run_prints_how_a_folder_is_emptied(
         for name in (*BOTH, "other"):
             found.begin(name)
         assert found.lock is None
-    assert capfd.readouterr() == (find_line(), "")
+    assert capfd.readouterr() == (find_line(full), WOULD_EMPTY)
 
 
 def test_a_dry_run_in_a_new_project(
@@ -1765,3 +1875,15 @@ def test_the_printed_line_leaves_the_proof(
     assert snapshot(tmp_path / "outside") == outside
     empty(project)
     assert names(full) == []
+
+
+def test_the_printed_line_in_the_folder_of_another_project(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """It empties the folder that was looked at, whatever signs are in its path."""
+    project, other = tmp_path / "a [b]*?\\c", tmp_path / "other"
+    folder, foreign = a_build(project), a_build(other)
+    empty(project, output=Output(dry_run=True))
+    with nothing_changes(foreign):
+        paste([capfd.readouterr().out], other)
+    assert names(folder) == [RECORD]

@@ -273,7 +273,7 @@ def zero(place: str, kind: str = "error") -> str:
 def offered(err: str) -> dict[str, str]:
     """Return the commands for single sources, by the names of these."""
     lines = err.splitlines()
-    pattern = r"devflow4qt: after a correction, this looks at (\S+) again.*:"
+    pattern = r"devflow4qt: after you have corrected that, this looks at (\S+) again.*:"
     return {
         found[1]: command
         for line, command in itertools.pairwise(lines)
@@ -445,7 +445,7 @@ def test_a_finding_in_a_source_and_one_in_a_header(
         "devflow4qt: notice: left out: third_party/t.cpp: below a .clang-tidy that "
         "switches off every check",
         "devflow4qt: notice: left out: examples/e.cpp: not compiled by the step build",
-        "devflow4qt: after a correction, this looks at src/a.cpp again (--verbose has "
+        "devflow4qt: after you have corrected that, this looks at src/a.cpp again (--verbose has "
         "this for 1 more source):",
         f"{program} -p {shlex.quote(f'{folder}/{STRICT}/{COPY_FOLDER}')} --quiet "
         "--use-color=false '--warnings-as-errors=*' '--header-filter=.*' "

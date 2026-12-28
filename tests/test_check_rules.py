@@ -66,6 +66,7 @@ CALLER: Final = {
         "GTEST_REPEAT": "7",
         "GTEST_TOTAL_SHARDS": "3",
         "GTEST_SHARD_INDEX": "2",
+        "TESTBRIDGE_TEST_ONLY": "None.*",
     },
 }
 # Every function stands over several lines, whatever its body is.

@@ -26,7 +26,14 @@ from devflow4qt.folder import (
 from devflow4qt.found import Content, find_content
 from devflow4qt.output import Output, Status, Stopped, ToolError
 from devflow4qt.qt import Qt
-from devflow4qt.record import RECORD, Record, kept_cache, read_record, write_record
+from devflow4qt.record import (
+    RECORD,
+    Record,
+    is_leftover,
+    kept_cache,
+    read_record,
+    write_record,
+)
 from tests.support import git, not_as_root
 
 CACHE = "CMakeCache.txt"
@@ -924,6 +931,18 @@ def test_owner(folder: str, steps: list[Step], owner: Owner, tmp_path: Path) -> 
     path = tmp_path / folder
     found = find_owner(path, project, read_cache(path), read_record(path))
     assert found is owner
+
+
+@not_as_root
+def test_nobody_asks_where_a_link_named_like_a_leftover_leads(tmp_path: Path) -> None:
+    """Not in a list of a folder, and not for a path; the place can be closed."""
+    project = made(
+        tmp_path, a_file("closed/file"), a_link(f"project/{LEFTOVER}", "closed/file")
+    )
+    with without_permission(tmp_path / "closed", 0), os.scandir(project) as entries:
+        (entry,) = entries
+        assert not is_leftover(entry)
+        assert not is_leftover(project / LEFTOVER)
 
 
 @not_as_root

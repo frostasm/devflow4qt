@@ -331,7 +331,7 @@ Without `--qt-path`, and when neither `-D` nor the preset of a build names a Qt,
 - **THEN** no step runs, and the exit status is 2
 
 ### Requirement: Variables that would hide an error
-The variables `CFLAGS`, `CXXFLAGS`, `LDFLAGS`, `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS`, `GTEST_FILTER`, `GTEST_REPEAT`, `GTEST_TOTAL_SHARDS` and `GTEST_SHARD_INDEX` of the caller SHALL reach neither a preset nor a program of a step, and ccache SHALL answer nothing from its store. The project MAY set these variables itself, such as in a preset. A notice SHALL name those that the caller has set.
+The variables `CFLAGS`, `CXXFLAGS`, `LDFLAGS`, `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS`, `GTEST_FILTER`, `GTEST_REPEAT`, `GTEST_TOTAL_SHARDS`, `GTEST_SHARD_INDEX` and `TESTBRIDGE_TEST_ONLY` of the caller SHALL reach neither a preset nor a program of a step, and ccache SHALL answer nothing from its store. The project MAY set these variables itself, such as in a preset. A notice SHALL name those that the caller has set.
 
 #### Scenario: Warnings that are switched off
 - **WHEN** `CXXFLAGS=-w` is set, a source has a warning, and `devflow4qt check build` runs
@@ -361,6 +361,7 @@ The findings SHALL go to standard output, each with the lines of clang-tidy abou
 
 ### Requirement: Last line
 The last line SHALL name the steps that have failed, could not run, did not run or were left out, the number of those that have passed, and when steps were named, that only these were checked. After a failure it SHALL have one command of the tool: that of this run when `build` has failed or could not run, otherwise one that runs the steps again that have failed or could not run, with the options of this run.
+When a step needs other arguments, it SHALL name this step instead, and no command.
 
 #### Scenario: Last line of a success
 - **WHEN** `clang-tidy` is left out, and the other steps pass
@@ -369,6 +370,10 @@ The last line SHALL name the steps that have failed, could not run, did not run 
 #### Scenario: After a failed build
 - **WHEN** a project has no tests, `build` has failed in `devflow4qt check --qt-path` with a Qt, the error is corrected, and a user pastes the command of the last line
 - **THEN** `build` runs with this Qt, `test` and `asan` are left out, and the exit status is 0
+
+#### Scenario: Without a Qt that fits
+- **WHEN** CMake finds only a Qt that is older than the project needs, `~/Qt` has one that fits, and `devflow4qt check --jobs 2` runs
+- **THEN** the output has the command with `--qt-path` for this Qt, and the last line has no command and names `build` as the step that says what helps
 
 #### Scenario: After failed tests
 - **WHEN** `test` has failed, all other steps have passed, and a user pastes the command of the last line
@@ -402,7 +407,7 @@ When a file that git names has changed between the begin and the end of a run, a
 - **THEN** the exit status is 0, and a notice names `src/a.cpp`
 
 ### Requirement: Help of the check
-The help SHALL say what each step does and what switches it on; that a run builds the project twice from nothing, also after one that was stopped; that the next run removes everything in its folders below `build/check`, also changed sources of libraries that CMake has fetched there; which commands are for a single change;
+The help SHALL say what each step does and what switches it on; that a run of all steps builds the project twice from nothing, also after one that was stopped; that the next run removes everything in its folders below `build/check`, also changed sources of libraries that CMake has fetched there; which commands are for a single change;
 that a CI has to name the steps that it expects; and how a project leaves out code of others.
 
 #### Scenario: Warnings of a library

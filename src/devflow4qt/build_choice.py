@@ -229,8 +229,8 @@ def _find_preset(
         return None, list_presets(cmake, project, variables, output)
     if preset.untold:
         output.notice(
-            "the printed commands of CMake and CTest that follow the one for "
-            "configuring leave out "
+            "the printed commands of CMake, CTest and clang-tidy that follow the one "
+            "for configuring leave out "
             f"{', '.join(preset.untold)} of the preset {name!r}, because it is not "
             "certain which variables of the caller are in the values; set them "
             "yourself when you paste one"

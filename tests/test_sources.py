@@ -1310,7 +1310,10 @@ def test_no_settings_in_the_programs_of_the_tool(
 
 
 def test_all_files_that_git_names(tmp_path: Path) -> None:
-    """Of the project, tracked or not ignored, and none below its folder `build`."""
+    """Of the project, tracked or not ignored, and none below its folder `build`.
+
+    Also those of a build in another folder, which a run can have changed.
+    """
     root = git_project(tmp_path / "repository", {"beside.txt": ""})
     project = write_project(root / "app", files={"gone.txt": "", "tracked.log": ""})
     write(project, "build/tracked.txt")
@@ -1318,9 +1321,10 @@ def test_all_files_that_git_names(tmp_path: Path) -> None:
     (project / ".gitignore").write_text("*.log\n", encoding="utf-8")
     (project / "gone.txt").unlink()
     write(project, "new.txt", "new.log", "build/new.txt", "src/build/a.txt", "a\nb")
+    write(project, "out/CMakeCache.txt", "out/made.h")
     names = (
         *(".gitignore", "CMakeLists.txt", "a\nb", "gone.txt", "new.txt"),
-        *("src/build/a.txt", "tracked.log"),
+        *("out/CMakeCache.txt", "out/made.h", "src/build/a.txt", "tracked.log"),
     )
     assert files_of_the_project(project, Output()) == frozenset(
         project / name for name in names
@@ -1328,16 +1332,19 @@ def test_all_files_that_git_names(tmp_path: Path) -> None:
 
 
 def test_the_files_whose_findings_count(tmp_path: Path) -> None:
-    """A project can have files of its own below `build`, and then git tracks them."""
+    """All but what a build has made, whatever the folders are called."""
     root = git_project(tmp_path / "repository", {"build/beside.txt": ""})
     project = write_project(root / "app")
-    write(project, "build/tracked.cpp", "build/dev/tracked.h")
+    tracked = ("build/a.h", "build/check/a.h", "build/dev/a.h", "out/a.h")
+    write(project, *tracked)
     git(root, "add", "--all")
-    write(project, "new.cpp", "build/new.cpp", "build/dev/new.h", "src/build/a.cpp")
-    names = (
-        *("CMakeLists.txt", "build/tracked.cpp", "build/dev/tracked.h", "new.cpp"),
-        "src/build/a.cpp",
-    )
+    new = ("b.cpp", "build/b.h", "build/deep/check/b.h", "src/build/check/b.h")
+    write(project, *new)
+    write(project, "build/dev/CMakeCache.txt", "build/dev/b.h", "build/dev/deep/b.h")
+    write(project, "out/CMakeCache.txt", "out/b.h")
+    # Those of the tool have no such file yet, or not any more.
+    write(project, *(f"build/{name}/b.h" for name in ("check", "install", "pre-push")))
+    names = ("CMakeLists.txt", *tracked, *new)
     assert files_that_count(project, Output()) == frozenset(
         project / name for name in names
     )

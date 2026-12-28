@@ -68,7 +68,7 @@ runs no code of CMake to find this out.
 | `coverage` | GCC, Debug, counts the lines that ran | a step of `check` that is not there yet, see [to do](todo.md#more-steps-of-check) |
 
 A new build folder gets the Qt of `--qt-path`, otherwise the one that a preset or `-D` names with a variable of CMake, otherwise the one that `setup qt` has chosen, otherwise the one
-that CMake finds, as it always does. The tool hands it over beside `CMAKE_PREFIX_PATH`, which still counts for other libraries. CMake does not look into
+that CMake finds, as it always does. When neither an option nor a preset names one, `check` first takes that of the build `dev`, if there is one. The tool hands it over beside `CMAKE_PREFIX_PATH`, which still counts for other libraries. CMake does not look into
 `~/Qt`, the usual place of the official installer. The tool looks there only to name the versions that a user could choose. A build
 folder keeps its Qt.
 

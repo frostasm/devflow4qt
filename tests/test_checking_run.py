@@ -212,7 +212,10 @@ def test_a_named_step_that_would_be_left_out(
 def test_what_switches_a_step_on_is_for_those_who_have_named_it(
     stage: Stage, tool: Tool, project: Path
 ) -> None:
-    """The line of a step that nobody has named only says why it was left out."""
+    """The line of a step that nobody has named only says why it was left out.
+
+    The last line of a run that has named it has a command of its own, so it says no more.
+    """
     left_out = LeftOutError("WHY", "WHY AND HOW")
     stage.put(TEST, {CHOOSE: left_out})
     stage.put(ASAN, {RUN: left_out})
@@ -224,6 +227,29 @@ def test_what_switches_a_step_on_is_for_those_who_have_named_it(
     assert end(before) == (2, "devflow4qt: the step test cannot run: WHY AND HOW")
     late = tool("check", "asan", cwd=project)
     assert "devflow4qt: asan failed after 1 s: WHY AND HOW\n" in late.err
+    assert late.last == (
+        "devflow4qt: asan failed; no step passed; only asan was checked; asan: WHY; "
+        "to check again: devflow4qt check asan"
+    )
+
+
+def test_what_switches_a_step_on_when_no_other_line_says_it(
+    stage: Stage, tool: Tool, project: Path
+) -> None:
+    left_out = LeftOutError(
+        "WHY", "WHY AND HOW", line="WHY AND HOW", needs_other_arguments=True
+    )
+    stage.put(TEST, {RUN: left_out})
+    whole = tool("check", cwd=project)
+    assert "devflow4qt: test was left out: WHY AND HOW\n" in whole.err
+    assert end(whole) == (0, "devflow4qt: 4 steps passed; test was left out")
+    alone = tool("check", "test", cwd=project)
+    assert "devflow4qt: test failed after 1 s: WHY AND HOW\n" in alone.err
+    assert end(alone) == (
+        1,
+        "devflow4qt: test failed; 1 step passed; only build and test were checked; "
+        "test: WHY; what helps stands above, in what test says",
+    )
 
 
 def test_a_named_step_that_finds_nothing_only_when_it_runs(
@@ -407,7 +433,7 @@ def test_two_steps(
     result = tool("check", "format", "build", cwd=project)
     lines = ("format failed: WHY", "build passed after 300 s: text of build")
     last = (
-        "format failed; 1 step passed; only format and build were checked; "
+        "format failed; 1 step passed; only build was checked; "
         "format: WHY; to check again: devflow4qt check format"
     )
     assert result.err == told(lines[0], "build begins", *lines, last)

@@ -170,7 +170,7 @@ class ClangTidyPart:
                 f"the step build compiles no source that has a {_SETTINGS}"
             )
         self._write_commands(entries, build.folder / COPY_FOLDER)
-        files |= self._sources.keys()  # also a new one below the folder `build`
+        files |= self._sources.keys()  # what is looked at counts, wherever it is
         look = _Look(self._settings, self._sources, files, build, self._output)
         variable = os.environ.get(_JOBS, "")
         jobs = how_many_at_once(self._jobs, variable, processors())
@@ -391,7 +391,8 @@ class _Look:
             more = f" (--verbose has this for {counted(others, 'more source')})"
         for source in printed:
             self._output.last(
-                f"after a correction, this looks at {_names([source])} again{more}:"
+                "after you have corrected that, this looks at "
+                f"{_names([source])} again{more}:"
             )
             self._output.command(self._command(source, names[source]).text())
 

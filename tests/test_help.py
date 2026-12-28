@@ -173,8 +173,14 @@ def test_what_the_help_of_check_says(tool: Tool, tmp_path: Path) -> None:
     text = tool("check", "--help", cwd=tmp_path).out
     said = " ".join(text.partition("\npositional arguments:")[0].split())
     for sentence in (
-        "Each run builds the project twice from nothing, also after one that failed or "
-        "was stopped",
+        "A run of all steps builds the project twice from nothing, also after one that "
+        "failed or was stopped",
+        "Only after a build that has failed or could not run, test, asan and clang-tidy do "
+        "not run.",
+        "CXXFLAGS, GTEST_FILTER and other variables of the caller that could hide an error "
+        "do not count.",
+        "Every finding counts, unless its WarningsAsErrors names those that do.",
+        "a preset asan has to name its sanitizers itself.",
         "The next run removes everything in them, also your changes in the sources of a "
         "library that CMake has fetched there.",
         'the commands "build", "test" and "format", and those that a failed check prints',

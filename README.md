@@ -141,14 +141,14 @@ failed and what nobody has looked at:
 |---|---|
 | `devflow4qt check` | runs all steps |
 | `devflow4qt check format` | runs only this step, without a build |
-| `devflow4qt check format build test asan` | runs these steps, and ends with 2 when the project does not switch one on. So a CI names what it expects |
+| `devflow4qt check format build test asan` | runs these steps, and ends with an error when the project does not switch one on. So a CI names what it expects |
 | `devflow4qt check --dry-run` | names the steps and prints the commands, and changes nothing |
 
-- Each run builds the project twice from nothing, in `build/check`. For the daily work there are `build`, `test` and `format`, which build only what has changed.
+- A run of all steps builds the project twice from nothing, in `build/check`. For the daily work there are `build`, `test` and `format`, which build only what has changed.
 - **The next run removes everything in its folders below `build/check`.** Keep nothing there.
 - A step that fails does not keep the others from running, except `build`: the steps behind it do not run then.
 - After a failure the output has a command that looks only at this error again: it goes on building, runs the failed tests, or looks at one source.
-- The exit status is 0 only when a step has passed and none has failed. A step that the project does not switch on changes nothing, and the last line names it.
+- The exit status is 0 only when a step has passed, and none has failed or could not run. A step that the project does not switch on changes nothing, and the last line names it.
 - Code of others can be left out: `set(CMAKE_COMPILE_WARNING_AS_ERROR OFF)` before its `add_subdirectory()` and `unset()` of it behind, a `.clang-tidy` with `Checks: '-*'` in its folder, and the
   settings that `format` knows for it.
 

@@ -2,6 +2,7 @@
 the command that runs again what has not passed."""
 
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -11,7 +12,6 @@ from devflow4qt.check_result import (
     Outcome,
     State,
     Step,
-    StepError,
     finish,
     line_of,
     outcome_of,
@@ -36,6 +36,8 @@ BUILD_FAILED: Final = "the build with CMake failed; correct what is reported abo
 NO_COMPILER: Final = "there is no C++ compiler; install one with: sudo apt install g++"
 TEST_FAILED: Final = "1 of 3 tests failed: net"
 NO_GIT: Final = "git is not there; install git"
+NO_ANSWER: Final = "git cannot read the repository; see its message above"
+NO_QT: Final = "CMake has found no Qt6 6.9 for build/check/strict-gcc"
 FINDINGS: Final = "2 findings of bugprone-use-after-move"
 CHANGED_STATE: Final = (
     "the result is not for one state of the project, because src/a.cpp changed during "
@@ -268,9 +270,9 @@ CASES: Final = {
 @pytest.mark.usefixtures("home")  # the tool is in PATH, so the command names it
 def test_the_last_line_has_one_command() -> None:
     """The command that helps stands only in the line of the step."""
-    error = StepError(NOT_FORMATTED, "src/a.cpp is not formatted")
-    outcome = outcome_of(FORMAT, error)
-    assert line_of(outcome) == f"format failed: {NOT_FORMATTED}"
+    error = ToolError(NOT_FORMATTED, reason="src/a.cpp is not formatted")
+    outcome = replace(outcome_of(FORMAT, error), seconds=1.0)
+    assert line_of(outcome) == f"format failed after 1 s: {NOT_FORMATTED}"
     with pytest.raises(ToolError) as ended:
         finish([outcome], named(FORMAT), named=(FORMAT,), changed="")
     assert str(ended.value) == (
@@ -280,9 +282,80 @@ def test_the_last_line_has_one_command() -> None:
 
 
 @pytest.mark.usefixtures("home")
+def test_a_step_that_has_not_begun_has_checked_nothing() -> None:
+    """Such as when git has refused the repository before the first step."""
+    outcomes = [Outcome(FORMAT, FAILED, NO_ANSWER), Outcome(BUILD, PASSED, "", 1.0)]
+    given = named(FORMAT, BUILD)
+    with pytest.raises(ToolError) as ended:
+        finish(outcomes, given, named=(FORMAT, BUILD), changed="")
+    assert str(ended.value) == (
+        "format failed; 1 step passed; only build was checked; "
+        f"format: {NO_ANSWER}; to check again: devflow4qt check format"
+    )
+    with pytest.raises(ToolError) as ended:
+        finish(outcomes[:1], given, named=(FORMAT,), changed="")
+    assert str(ended.value) == (
+        f"format failed; no step passed; format: {NO_ANSWER}; "
+        "to check again: devflow4qt check format"
+    )
+
+
+# The end of a build that needs another Qt.
+OFFERS_QTS: Final = Outcome(
+    BUILD,
+    MISSING,
+    f"{NO_QT}; build with a Qt of ~/Qt by one of the commands above",
+    reason=NO_QT,
+    needs_other_arguments=True,
+)
+
+
+@pytest.mark.usefixtures("home")
+@pytest.mark.parametrize(
+    ("outcomes", "status", "last"),
+    [
+        pytest.param(
+            [OFFERS_QTS],
+            Status.MISSING,
+            f"build could not run; no step passed; build: {NO_QT}; "
+            "what helps stands above, in what build says",
+            id="alone",
+        ),
+        pytest.param(
+            [Outcome(FORMAT, FAILED, NOT_FORMATTED, reason="3 files"), OFFERS_QTS],
+            Status.FAILED,
+            "format failed; build could not run; no step passed; format: 3 files; "
+            "what helps stands above, in what build says",
+            id="beside another failure",
+        ),
+        pytest.param(
+            [
+                Outcome(step, FAILED, "WHY AND HOW", needs_other_arguments=True)
+                for step in (TEST, ASAN)
+            ],
+            Status.FAILED,
+            "test and asan failed; no step passed; "
+            "what helps stands above, in what test and asan say",
+            id="two steps",
+        ),
+    ],
+)
+def test_a_run_that_can_only_fail_again(
+    outcomes: Sequence[Outcome], status: Status, last: str
+) -> None:
+    """Its last line does not offer it, but says where the reader finds what helps."""
+    with pytest.raises(ToolError) as ended:
+        finish(outcomes, Arguments("check", jobs=2), named=(), changed="")
+    assert (ended.value.status, str(ended.value)) == (status, last)
+
+
+@pytest.mark.usefixtures("home")
 @pytest.mark.parametrize("case", CASES.values(), ids=CASES)
 def test_finish(case: Case) -> None:
-    outcomes = [Outcome(step, state, text) for step, state, text in case.states]
+    outcomes = [
+        Outcome(step, state, text, 1.0 if state in (PASSED, FAILED) else None)
+        for step, state, text in case.states
+    ]
     if case.status is None:
         last = finish(outcomes, case.given, named=case.named, changed=case.changed)
         assert last == case.last
@@ -331,3 +404,7 @@ def test_line_of(outcome: Outcome, line: str) -> None:
 def test_outcome_of(status: Status, state: State) -> None:
     error = ToolError(BUILD_FAILED, status)
     assert outcome_of(BUILD, error) == Outcome(BUILD, state, BUILD_FAILED)
+    error = ToolError(NO_QT, status, reason="WHY", needs_other_arguments=True)
+    assert outcome_of(BUILD, error) == Outcome(
+        BUILD, state, NO_QT, reason="WHY", needs_other_arguments=True
+    )

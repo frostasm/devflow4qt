@@ -39,6 +39,7 @@ from tests.samples_check import (
 from tests.samples_format import CPP, CPP_DONE, NOTHING_CHANGED, ONLY_CLANG, Tool
 from tests.support import (
     ISOLATED,
+    KIT,
     PREFIXES,
     STEP,
     cmake_lines,
@@ -62,7 +63,7 @@ DRY: Final = "--dry-run"
 ONLY: Final = "only a real run can find out "
 AS_ERRORS: Final = "CMAKE_COMPILE_WARNING_AS_ERROR"
 # What stands above the command that goes on after a compiler error.
-GO_ON: Final = "devflow4qt: after a correction, this goes on building:"
+GO_ON: Final = "devflow4qt: after you have corrected that, this goes on building:"
 # What the line of the step ends with for a project without a language.
 NOTHING_COMPILED: Final = "; no target in C or C++"
 
@@ -433,6 +434,7 @@ def test_the_variables_that_do_not_count(tool: Tool, plain: Path) -> None:
     options = (
         *("ASAN_OPTIONS", "LSAN_OPTIONS", "UBSAN_OPTIONS"),
         *("GTEST_REPEAT", "GTEST_TOTAL_SHARDS", "GTEST_SHARD_INDEX"),
+        "TESTBRIDGE_TEST_ONLY",
     )
     write_project(
         plain,
@@ -448,8 +450,8 @@ def test_the_variables_that_do_not_count(tool: Tool, plain: Path) -> None:
     (said,) = notices(result.err)
     assert said == (
         "CFLAGS, CXXFLAGS, ASAN_OPTIONS, LSAN_OPTIONS, UBSAN_OPTIONS, GTEST_FILTER, "
-        "GTEST_REPEAT, GTEST_TOTAL_SHARDS and GTEST_SHARD_INDEX of the caller do not "
-        "count here; a preset of the project can set them"
+        "GTEST_REPEAT, GTEST_TOTAL_SHARDS, GTEST_SHARD_INDEX and TESTBRIDGE_TEST_ONLY of "
+        "the caller do not count here; a preset of the project can set them"
     )
     for name in ("configured", "built"):
         seen = (plain / STRICT / name).read_text(encoding="utf-8").split()
@@ -461,21 +463,24 @@ def test_the_variables_that_do_not_count(tool: Tool, plain: Path) -> None:
 
 @pytest.fixture
 def of_the_caller(monkeypatch: pytest.MonkeyPatch) -> tuple[str, ...]:
-    """Variables that `check` ignores, as a developer can have them set."""
+    """Variables that a developer can have set: `check` ignores them, or a help shows it."""
     names = (
         *("CFLAGS", "CXXFLAGS", "LDFLAGS", "ASAN_OPTIONS", "LSAN_OPTIONS"),
         *("UBSAN_OPTIONS", "GTEST_FILTER", "GTEST_REPEAT", "GTEST_TOTAL_SHARDS"),
-        "GTEST_SHARD_INDEX",
+        *("GTEST_SHARD_INDEX", "TESTBRIDGE_TEST_ONLY", "COLUMNS", "LINES"),
     )
     for name in names:
         monkeypatch.setenv(name, "x")
     return names
 
 
-def test_the_tests_get_no_variable_that_check_ignores(
+def test_the_tests_get_no_variable_that_changes_a_result(
     of_the_caller: tuple[str, ...], home: Path
 ) -> None:
-    """Otherwise the shell of a developer changes the lines that a test expects."""
+    """Otherwise the shell of a developer changes the lines that a test expects.
+
+    A narrow terminal breaks the lines of a help in the middle of a name.
+    """
     assert [name for name in of_the_caller if name in os.environ] == []
 
 
@@ -767,6 +772,53 @@ def test_a_fresh_clone(tool: Tool, app: Path, system: Path) -> None:
     for step in ("build", "asan"):
         assert f" with Qt 6.4.2 in {system}" in line_of(result, step)
     assert "build/dev" not in result.err
+
+
+@pytest.mark.usefixtures("system")
+@pytest.mark.scenario("check", "Without a Qt that fits")
+def test_without_a_qt_that_fits(tool: Tool, app: Path, home: Path) -> None:
+    """The last line does not offer the run that has just failed."""
+    newest = fake_qt(home / "Qt/6.10.1" / KIT, "6.10.1")
+    search = f"{ISOLATED}find_package(Qt6 6.9 REQUIRED)\n"
+    write_project(app, search + APP, languages="CXX")
+    result = tool("check", "--jobs", "2", cwd=app)
+    reason = f"CMake has found no Qt 6.9 or newer for {STRICT}"
+    offer = f"devflow4qt check --qt-path {newest} --jobs 2"
+    assert offer in result.err.splitlines()
+    assert line_of(result, "build") == (
+        f"build could not run: {reason}; build with a Qt of ~/Qt by one of the commands "
+        "above, the newest first"
+    )
+    assert end(result) == (
+        3,
+        "devflow4qt: build could not run; test and asan did not run; no step passed; "
+        f"format and clang-tidy were left out; build: {reason}; "
+        "what helps stands above, in what build says",
+    )
+    assert tool(*offer.split()[1:], cwd=app).status == 0
+
+
+def test_a_qt_that_the_project_refuses(
+    tool: Tool, app: Path, new: Path, system: Path
+) -> None:
+    """The line of the step has the command for an old project, the last line has none."""
+    search = f"find_package(Qt6 REQUIRED PATHS {system} NO_DEFAULT_PATH)\n"
+    write_project(app, search + APP, languages="CXX")
+    result = tool("check", "build", "--qt-path", str(new), cwd=app)
+    reason = (
+        f"the project did not accept Qt 6.8.3 in {new} (named by --qt-path): CMake has "
+        f"taken Qt 6.4.2 in {system} for {STRICT}"
+    )
+    assert line_of(result, "build") == (
+        f"build failed: {reason}; name one that it accepts, or none; if "
+        "cmake_minimum_required of the project is below 3.12, run: devflow4qt check "
+        f"--qt-path {new} -DCMAKE_POLICY_DEFAULT_CMP0074=NEW build"
+    )
+    assert end(result) == (
+        1,
+        "devflow4qt: build failed; no step passed; only build was checked; "
+        f"build: {reason}; what helps stands above, in what build says",
+    )
 
 
 @pytest.mark.usefixtures("system")

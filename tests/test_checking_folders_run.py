@@ -342,7 +342,7 @@ def test_a_project_with_two_paths(tool: Tool, copy: Path, built: Path) -> None:
     assert result.last == ALL_PASSED
     # Both folders held something, which has been removed.
     for folder in (STRICT, ASAN):
-        assert f"find {folder} -xdev " in result.err
+        assert f"find {copy / folder} -xdev " in result.err
 
 
 # --- Folders that are not emptied
@@ -462,7 +462,7 @@ ExternalProject_Add(other GIT_REPOSITORY "{other}" GIT_TAG main INSTALL_COMMAND 
         first.last,
         line_of(first, BUILD),
     )
-    assert f"find {STRICT} -xdev " in second.err
+    assert f"find {project / STRICT} -xdev " in second.err
 
 
 @pytest.mark.scenario("check", "Git that has gone")

@@ -15,7 +15,7 @@ import pytest
 
 from devflow4qt import analyzing
 from devflow4qt.compile_commands import COPY_FOLDER
-from devflow4qt.output import COMMAND
+from devflow4qt.output import COMMAND, Output
 from devflow4qt.programs import CLANG_TIDY, Program
 from tests.processes import LIMIT_S, marked, read_until, unique_mark, wait_until
 from tests.support import (
@@ -88,7 +88,8 @@ def heads(result: Result) -> list[tuple[str, str]]:
 
 def offered(result: Result) -> str:
     """Return the command for a source that a failure offers."""
-    _, found, rest = result.err.partition("devflow4qt: after a correction, this looks")
+    title = "devflow4qt: after you have corrected that, this looks"
+    _, found, rest = result.err.partition(title)
     assert found
     return rest.splitlines()[1]
 
@@ -322,6 +323,7 @@ add_library(demo STATIC src/a.cpp third_party/t.cpp made.h)
 target_include_directories(demo PRIVATE third_party ${CMAKE_BINARY_DIR})
 """
     files = {
+        ".gitignore": "",  # so git names what the build has made
         "made.in": ZERO.format(name="made"),
         f"third_party/{SETTINGS}": NO_CHECKS,
         "third_party/t.h": ZERO.format(name="head"),
@@ -331,6 +333,21 @@ target_include_directories(demo PRIVATE third_party ${CMAKE_BINARY_DIR})
     result = tool("check", "clang-tidy", cwd=demo(tmp_path, files, body))
     assert (result.status, last(result), heads(result)) == (0, BOTH_PASSED, [])
     assert f"no finding in 1 source {VERSION}" in result.err
+
+
+@pytest.mark.scenario("check", "Generated code")
+def test_new_headers_that_git_does_not_ignore(tool: Tool, tmp_path: Path) -> None:
+    """One of the project counts, one of a build does not, whatever its folder is called."""
+    body = (
+        f"{LIBRARY}target_include_directories(demo PRIVATE build cmake-build-debug)\n"
+    )
+    files = {".gitignore": "", "src/a.cpp": '#include "mine.h"\n#include "made.h"\n'}
+    project = demo(tmp_path, files, body)
+    write(project / "build/mine.h", ZERO.format(name="mine"))
+    write(project / "cmake-build-debug/CMakeCache.txt", "")
+    write(project / "cmake-build-debug/made.h", ZERO.format(name="made"))
+    result = tool("check", "clang-tidy", cwd=project)
+    assert (result.status, heads(result)) == (1, [("mine.h", NULLPTR)])
 
 
 def test_sources_below_the_folder_for_builds(tool: Tool, tmp_path: Path) -> None:
@@ -427,15 +444,28 @@ def test_a_long_analysis(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The source is not done before the tool has said how many are."""
     monkeypatch.setattr(analyzing, "PROGRESS_S", 0.2)
+    monkeypatch.setattr(analyzing, "LIMIT_S", LIMIT_S)  # and then the step fails
+    line = "clang-tidy: 0 of 1 sources are done"
+    is_said = tmp_path / "said"
+    real = Output.last
+
+    def tell(output: Output, text: str) -> None:
+        real(output, text)
+        if text == line:
+            is_said.touch()
+
+    monkeypatch.setattr(Output, "last", tell)
+    script = f'until [ -e "{is_said}" ]; do sleep 0.05; done'
     data = with_other_tidy(
-        programs_home, tmp_path / "data", programs[CLANG_TIDY], "sleep 1.5"
+        programs_home, tmp_path / "data", programs[CLANG_TIDY], script
     )
     project = demo(tmp_path, {})
     env = {"XDG_DATA_HOME": str(data)}
     result = tool("check", "clang-tidy", cwd=project, env=env)
     assert (result.status, last(result)) == (0, BOTH_PASSED)
-    assert "devflow4qt: clang-tidy: 0 of 1 sources are done\n" in result.err
+    assert f"devflow4qt: {line}\n" in result.err
 
 
 def test_a_reader_that_has_seen_enough(

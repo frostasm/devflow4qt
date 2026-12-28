@@ -41,6 +41,8 @@ _NO_LINK: Final = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _MOUNTS: Final = Path("/proc/self/mountinfo")
 _MOUNT_WORD: Final = 4
 _OCTAL: Final = re.compile(rb"\\([0-3][0-7]{2})")
+# What `find -path` takes for a part of a pattern.
+_PATTERN: Final = re.compile(r"[\\*?\[]")
 _LOOK: Final = "look into it, and move it away or remove it"
 
 
@@ -95,6 +97,7 @@ class Held:
         self._path = project / PLACE
         self._folders: Mapping[str, _Folder] = {}
         self._check: int | None = None
+        self._has_title = False  # above the lines that empty the folders
         with _using(self._path):
             if self._path.exists(follow_symlinks=False):
                 self._check = self._open_check()
@@ -280,11 +283,19 @@ class Held:
         return _Folder(path, number)
 
     def _print_line(self, folder: _Folder) -> None:
-        """Print the command that empties a folder, but for the proof whose it is."""
+        """Print the command that empties a folder, but for the proof whose it is.
+
+        It has the whole path: pasted elsewhere, it may not empty the folder of another
+        project.
+        """
         if folder.is_ours:
-            place = str(folder.path.relative_to(self._project))
-            line = ["find", place, "-xdev", "-mindepth", "1"]
-            line += ["!", "-path", f"{place}/{RECORD}", "-delete"]
+            if not self._has_title:
+                self._has_title = True
+                does = "would empty" if self._output.dry_run else "empties"
+                self._output.last(f"{does} what the last check has left:")
+            proof = _PATTERN.sub(r"\\\g<0>", str(folder.path / RECORD))
+            line = ["find", str(folder.path), "-xdev", "-mindepth", "1"]
+            line += ["!", "-path", proof, "-delete"]
             self._output.command(shlex.join(line))
 
 
@@ -357,13 +368,16 @@ def _check_git(path: Path, output: Output) -> None:
             output.failure(question.text(), answer.stderr)
             raise ToolError(
                 f"git does not say whether it knows a file in {shown(path)}; see its "
-                "message above, or move that folder away"
+                "message above"
             )
         if answer.stdout:
-            first = question.folder / answer.stdout.partition("\0")[0]
+            name = answer.stdout.partition("\0")[0]
+            first = question.folder / name
+            if first.is_relative_to(place):  # not when its work tree is elsewhere
+                name = os.path.relpath(first, place)
             raise _kept(
                 path,
-                f"git knows {shown(os.path.relpath(first, place))} in it",
+                f"git knows {shown(name)} in it",
                 "move that to another place with git mv",
             )
 

@@ -173,9 +173,10 @@ def test_a_preview_without_the_programs(
         re.sub(r"^.*? (pip install|-B \S+|--build \S+|--test-dir \S+) .*", r"\1", line)
         for line in lines
     ]
+    strict = project / STRICT
     assert kinds == [
         *["pip install"] * len(wanted),
-        f"find {STRICT} -xdev -mindepth 1 '!' -path {STRICT}/devflow4qt-info.txt "
+        f"find {strict} -xdev -mindepth 1 '!' -path {strict}/devflow4qt-info.txt "
         "-delete",
         *(
             f"{option} {folder}"

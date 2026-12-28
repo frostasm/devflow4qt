@@ -41,6 +41,22 @@ _NAME_ONE: Final = "name one that it accepts"
 class QtRefusedError(ToolError):
     """CMake has taken another Qt than the right one, or two, or none."""
 
+    def __init__(
+        self, problem: str, lost: str, helps: str, status: Status = Status.FAILED
+    ) -> None:
+        """Say what is wrong with the Qt.
+
+        Args:
+            problem: What CMake has taken, or not.
+            lost: What of this run gets lost; empty for nothing.
+            helps: How the right Qt can be named, such as a command.
+            status: The exit status of the tool.
+        """
+        reason = "; ".join(filter(None, (problem, lost)))
+        super().__init__(
+            f"{reason}; {helps}", status, reason=reason, needs_other_arguments=True
+        )
+
 
 @dataclass(frozen=True)
 class Choice:
@@ -318,7 +334,7 @@ class KeptQt:
                 problem += f"which has {self.qt}"
                 way = f"let the project take Qt {self.qt.version} again"
             way += f", or {self.build_with(others[0])}"
-        raise QtRefusedError("; ".join(filter(None, (problem, lost, way))))
+        raise QtRefusedError(problem, lost, way)
 
 
 def check_taken(
@@ -371,7 +387,7 @@ def check_taken(
         line = offered(with_path(hidden.qt))
         way = f"run{line}" if line else "name it with --qt-path"
         helps = f"to build with Qt {hidden.qt.version}, {way}"
-        raise QtRefusedError("; ".join(filter(None, (problem, lost, helps))))
+        raise QtRefusedError(problem, lost, helps)
     # Another way to name a Qt does not help with one that is too old.
     too_old = choice.is_direct and searches.rules_out(choice.expected[0].qt)
     if len(taken) > 1 and choice.is_direct:
@@ -386,7 +402,7 @@ def check_taken(
     command = again() if choice.is_direct and not too_old else None
     if command and (line := offered(command)):
         helps += f"; if cmake_minimum_required of the project is below 3.12, run{line}"
-    raise QtRefusedError("; ".join(filter(None, (problem, lost, helps))))
+    raise QtRefusedError(problem, lost, helps)
 
 
 def _hidden_name(choice: Choice, searches: QtSearches) -> Named | None:
@@ -450,7 +466,7 @@ def no_qt_found(
         helps = offer(request) or (
             f"install {request} and name its folder with --qt-path"
         )
-    return QtRefusedError("; ".join(filter(None, (wanted, lost, helps))), status)
+    return QtRefusedError(wanted, lost, helps, status)
 
 
 def _taken(model: Model | None, cache: Mapping[str, str]) -> list[Qt]:

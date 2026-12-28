@@ -10,7 +10,8 @@ a case, which a test derives from a model of its own. The rules of a run:
 2. A dry run ends with 2 where the real run does and otherwise with 0, changes nothing,
    starts no compiler, and prints every command that the real run starts.
 3. Below `build/`, only the folders of the builds of this run have changed.
-4. The same command a second time ends in the same way with the same lines, but for times.
+4. The same command a second time ends in the same way with the same lines, but for times
+   and for the one that says that folders are emptied.
 5. The command of the last line ends in the same way, and runs only what it names and
    what that needs.
 6. A wrong value ends with 2, starts nothing and leaves the folders as they are.
@@ -50,7 +51,9 @@ NEED_BUILD: Final = (Step.TEST, Step.CLANG_TIDY)
 FINDING: Final = "[modernize-use-nullptr"
 
 _AGAIN: Final = "to check again: "
-_SUGGESTED: Final = f"{MARK}after a correction"
+_SUGGESTED: Final = f"{MARK}after you have corrected that"
+# Only a run after another one has something to empty.
+_EMPTIES: Final = f"{MARK}empties "
 _NAMES: Final = "|".join(step.value for step in Step)
 # A part of the last line that names the steps with one of these words.
 _NAMED_AS: Final = re.compile(
@@ -336,11 +339,11 @@ def check_same(first: Result, again: Result) -> None:
 
 
 def _lines(result: Result) -> list[str]:
-    """Return the lines of the tool, without the times."""
+    """Return the lines of the tool that every run has, without the times."""
     return [
         _TIME.sub("after N", line)
         for line in result.err.splitlines()
-        if line.startswith(MARK)
+        if line.startswith(MARK) and not line.startswith(_EMPTIES)
     ]
 
 

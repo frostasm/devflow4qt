@@ -7,6 +7,7 @@ import shlex
 import shutil
 import sys
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Final, Self
@@ -16,24 +17,14 @@ from devflow4qt.cmake import read_cache
 from devflow4qt.defines import define_options, values_of
 from devflow4qt.folder import PLACE_VARIABLE, is_disposable, leads_into
 from devflow4qt.output import COMMAND, shown
-from devflow4qt.qt import (
-    FOLDER_VARIABLES,
-    PREFIX_VARIABLE,
-    ROOT_VARIABLES,
-    path_as_cmake,
-    real_path,
-)
+from devflow4qt.qt import path_as_cmake, real_path
 
 _TOOLCHAIN: Final = "CMAKE_TOOLCHAIN_FILE"
 _COMPILERS: Final = ("CC", "CXX")
-# The variables of the caller that lead CMake to a file or a folder for a new build.
-_READ_BY_CMAKE: Final = (
-    _TOOLCHAIN,
-    PREFIX_VARIABLE,
-    *FOLDER_VARIABLES,
-    *ROOT_VARIABLES,
-    *_COMPILERS,
-)
+_OF_CMAKE: Final = "CMAKE_"  # how the names of its own variables begin
+_LAUNCHER: Final = "_COMPILER_LAUNCHER"  # behind the name of a language
+# How the variables end that name a folder of a package, as in `Qt6_ROOT` and `fmt_DIR`.
+_OF_PACKAGES: Final = ("_ROOT", "_DIR")
 # An environment that uv removes after the run, as with `uv run --with` or `--isolated`.
 _TEMPORARY: Final = re.compile(r"/builds-v\d+/\.tmp")
 
@@ -246,15 +237,18 @@ def needed_paths(
     for path in (arguments.project, arguments.qt_path):
         if path is not None:
             yield Path.cwd() / path
-    environment = {name: os.environ.get(name, "") for name in _READ_BY_CMAKE}
+    environment = {
+        name: value for name, value in os.environ.items() if _is_read_by_cmake(name)
+    }
     values = list(values_of(arguments.defines).items())
     if chosen.preset:
         environment |= chosen.preset.environment
         values += chosen.preset.values.items()
-    yield from _paths_of_environment(chosen.project, environment)
+    for name, value in environment.items():
+        yield from _paths_of(name, value, os.pathsep, chosen.project)
     values += [(_TOOLCHAIN, each.get(_TOOLCHAIN, "")) for each in (cache, environment)]
     for name, value in values:
-        yield from (path_as_cmake(chosen.project, item) for item in value.split(";"))
+        yield from _paths_of(name, value, ";", chosen.project)
         if name == _TOOLCHAIN and value:
             # CMake looks for it in the build folder first, and Conan writes it there. The
             # cache names the place of before when the folder was moved.
@@ -262,15 +256,39 @@ def needed_paths(
             yield chosen.folder / below
 
 
-def _paths_of_environment(
-    project: Path, environment: Mapping[str, str]
-) -> Iterator[Path]:
-    """Yield what can be a path in the variables with which a build is configured."""
-    for value in environment.values():
-        yield from (path_as_cmake(project, item) for item in value.split(os.pathsep))
-    for name in _COMPILERS:
-        # The arguments follow the program, as in `ccache g++` or `clang++ -m64`.
-        for word in environment[name].split():
+def _is_read_by_cmake(name: str) -> bool:
+    """Whether a variable of the caller can lead CMake to something for a new build."""
+    return (
+        name in _COMPILERS or name.startswith(_OF_CMAKE) or name.endswith(_OF_PACKAGES)
+    )
+
+
+def _paths_of(name: str, value: str, separator: str, project: Path) -> Iterator[Path]:
+    """Yield what can be a path in a variable with which a build is configured.
+
+    Args:
+        name: The name of the variable.
+        value: Its value.
+        separator: What stands between the paths of a list.
+        project: The folder of the project, where CMake runs.
+    """
+    yield from (path_as_cmake(project, item) for item in value.split(separator))
+    is_launcher = name.startswith(_OF_CMAKE) and name.endswith(_LAUNCHER)
+    if name in _COMPILERS or is_launcher:
+        for word in _words(value):
             yield path_as_cmake(project, word)
             if found := shutil.which(word):
                 yield Path(found)
+
+
+def _words(command: str) -> Iterator[str]:
+    """Yield what can be a program in the command of a compiler or of a launcher.
+
+    The arguments follow the program, as in `ccache g++` or `"/opt/my gcc/g++" -m64`. In a
+    launcher `;` stands between the words.
+    """
+    for part in (command, *command.split(";")):
+        yield part
+        yield from part.split()
+        with suppress(ValueError):  # a quote without its end
+            yield from shlex.split(part)

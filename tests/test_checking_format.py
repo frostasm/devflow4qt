@@ -389,8 +389,9 @@ def test_git_refuses_the_repository(
     text = f"git cannot read the repository of {project}; see its message above"
     result = tool("check", "format", cwd=project, env=REFUSES)
     assert (result.status, result.out) == (1, "")
+    last = f"format failed; no step passed; format: {text}{AGAIN}"
     assert below_the_question(result) == (
-        f"{message}{told(f'format failed: {text}')}{failed(text)[1]}\n"
+        f"{message}{told(f'format failed: {text}', last)}"
     )
     result = tool("check", "format", "clang-tidy", cwd=project, env=REFUSES)
     build, *_ = [line for line in result.err.splitlines() if " build passed " in line]
@@ -401,16 +402,15 @@ def test_git_refuses_the_repository(
         told(
             *lines,
             f"clang-tidy failed: {text}",
-            "format and clang-tidy failed; 1 step passed; only format, build and "
-            "clang-tidy were checked; to check again: devflow4qt check format clang-tidy",
+            "format and clang-tidy failed; 1 step passed; only build was checked; "
+            "to check again: devflow4qt check format clang-tidy",
         )
     )
     # Now there is a folder to empty, about which git has to answer too.
     result = tool("check", cwd=project, env=REFUSES)
     folder = project / "build/check/strict-gcc"
     last = (
-        f"git does not say whether it knows a file in {folder}; see its message above, "
-        "or move that folder away"
+        f"git does not say whether it knows a file in {folder}; see its message above"
     )
     assert (result.status, below_the_question(result)) == (1, f"{message}{told(last)}")
 

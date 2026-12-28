@@ -204,12 +204,15 @@ def kept_cache(
 
 
 def is_leftover(entry: Path | os.DirEntry[str]) -> bool:
-    """Whether this is a new record that a killed write has left; a link is not."""
-    return (
-        _LEFTOVER.fullmatch(entry.name) is not None
-        and entry.is_file()
-        and not entry.is_symlink()
-    )
+    """Whether this is a new record that a killed write has left.
+
+    A link is not, and nobody asks where it leads.
+    """
+    if _LEFTOVER.fullmatch(entry.name) is None:
+        return False
+    if isinstance(entry, Path):  # its `is_file()` follows a link before Python 3.13
+        return not entry.is_symlink() and entry.is_file()
+    return entry.is_file(follow_symlinks=False)
 
 
 def _content(path: Path) -> bytes | None:

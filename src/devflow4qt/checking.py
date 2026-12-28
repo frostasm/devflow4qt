@@ -24,7 +24,6 @@ from devflow4qt.check_result import (
     Outcome,
     State,
     Step,
-    StepError,
     finish,
     line_of,
     outcome_of,
@@ -66,8 +65,8 @@ passed. These are the steps, in the order in which they run:
               step on.
   clang-tidy  clang-tidy finds nothing in the C and C++ sources that build has
               compiled, and in the headers of the project. A .clang-tidy
-              switches this step on; its WarningsAsErrors can name the checks
-              whose findings count.
+              switches this step on. Every finding counts, unless its
+              WarningsAsErrors names those that do.
 
 A file with settings counts for its folder and those below it. format and
 clang-tidy look only at files that git tracks or would add, so they need a git
@@ -79,22 +78,24 @@ clang-tidy also build; a named step that would be left out is an error. So let
 a CI name all steps that it expects, or nobody notices when one is lost.
 
 A step that fails does not keep the others from running. Only after a build
-that has failed, test, asan and clang-tidy do not run. The exit status is 0
-only when a step has passed, and none has failed or could not run.
+that has failed or could not run, test, asan and clang-tidy do not run. The
+exit status is 0 only when a step has passed, and none has failed or could not
+run.
 
-Each run builds the project twice from nothing, also after one that failed or
-was stopped, and that takes time. For a single change there are shorter ways,
-which build only what has changed: the commands "build", "test" and "format",
-and those that a failed check prints. They go on with the build, run only the
-failed tests, or look at one source again.
+A run of all steps builds the project twice from nothing, also after one that
+failed or was stopped, and that takes time. For a single change there are
+shorter ways, which build only what has changed: the commands "build", "test"
+and "format", and those that a failed check prints. They go on with the build,
+run only the failed tests, or look at one source again.
 
 The builds stay in build/check/strict-gcc and build/check/asan. The next run
 removes everything in them, also your changes in the sources of a library that
 CMake has fetched there. The tool changes nothing else in the project.
 
-The builds use GCC, unless CC and CXX name another compiler. A preset of the
-project with the name strict-gcc or asan counts for this build, but not its
-folder.
+The builds use GCC, unless CC and CXX name another compiler. CXXFLAGS,
+GTEST_FILTER and other variables of the caller that could hide an error do not
+count. A preset of the project with the name strict-gcc or asan counts for this
+build, but not its folder; a preset asan has to name its sanitizers itself.
 
 The warnings of a library of others are errors too when the project builds it.
 To leave out one in third_party/json, write this into the CMakeLists.txt that
@@ -320,7 +321,7 @@ class _Run:
                 raise ToolError(
                     f"the step {step.value} cannot run: {left}", Status.WRONG
                 ) from left
-            self._known[step] = Outcome(step, State.LEFT_OUT, left.reason)
+            self._known[step] = Outcome(step, State.LEFT_OUT, left.line)
         except LostOutputError:
             raise
         except ToolError as error:
@@ -426,9 +427,15 @@ class _Run:
             outcome = Outcome(part.step, State.PASSED, part.run(cast("Held", held)))
         except LeftOutError as left:
             if part.step in self._named:
-                outcome = Outcome(part.step, State.FAILED, str(left))
+                outcome = Outcome(
+                    part.step,
+                    State.FAILED,
+                    str(left),
+                    reason=left.reason,
+                    needs_other_arguments=left.needs_other_arguments,
+                )
             else:
-                outcome = Outcome(part.step, State.LEFT_OUT, left.reason)
+                outcome = Outcome(part.step, State.LEFT_OUT, left.line)
         except LostOutputError:
             raise
         except ToolError as error:
@@ -537,7 +544,7 @@ class _Format:
 
     def _what_is_wrong(
         self, refused: Collection[Path], unformatted: Collection[Path]
-    ) -> StepError:
+    ) -> ToolError:
         """Return the error that says which files are not formatted, and what helps.
 
         Args:
@@ -558,20 +565,20 @@ class _Format:
         with_line = f" with{line}" if line else ""
         if not unformatted:
             cannot = "cannot be formatted"
-            return StepError(
+            return ToolError(
                 f"{names} {cannot}; correct what is reported above, and format "
                 f"{them}{with_line}",
-                f"{short} {cannot}",
+                reason=f"{short} {cannot}",
             )
         if refused:
-            return StepError(
+            return ToolError(
                 f"{names} are not formatted; {len(refused)} of them cannot be, correct "
                 f"what is reported above; format the others{with_line}",
-                f"{short} are not formatted, and {len(refused)} of them cannot be",
+                reason=f"{short} are not formatted, and {len(refused)} of them cannot be",
             )
         are_not = f"{'is' if len(paths) == 1 else 'are'} not formatted"
-        return StepError(
-            f"{names} {are_not}; format {them}{with_line}", f"{short} {are_not}"
+        return ToolError(
+            f"{names} {are_not}; format {them}{with_line}", reason=f"{short} {are_not}"
         )
 
 

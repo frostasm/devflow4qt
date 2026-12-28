@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Final, NamedTuple
 
 from devflow4qt.cmake import CACHE
-from devflow4qt.folder import HOOK_VARIABLES, REPOSITORY
+from devflow4qt.folder import GIT_OPTIONS, HOOK_VARIABLES, REPOSITORY, RESERVED
 from devflow4qt.output import Output, Status, ToolError, shown
 from devflow4qt.process import Command, ask_bytes, stop_if_asked
 from devflow4qt.programs import programs_folder
@@ -43,8 +43,7 @@ class NoSettingsError(ToolError):
     """
 
     def __init__(self, message: str, reason: str) -> None:
-        super().__init__(message, Status.WRONG)
-        self.reason = reason
+        super().__init__(message, Status.WRONG, reason=reason)
 
 
 class NoRepositoryError(ToolError):
@@ -288,16 +287,18 @@ def files_of_the_project(project: Path, output: Output) -> frozenset[Path]:
         NoRepositoryError: The project is in no repository.
         ToolError: Git is not there, or gives no list.
     """
-    builds = real_path(project) / _BUILDS
-    found = files_that_count(project, output)
+    project = real_path(project)
+    builds, git = project / _BUILDS, _git_of(project, output)
+    found = git.tracked((project,)) | git.untracked((project,))
     return frozenset(path for path in found if builds not in path.parents)
 
 
 def files_that_count(project: Path, output: Output) -> frozenset[Path]:
     """Return the files of a project in which a finding counts, as absolute paths.
 
-    These are all that git tracks, and those that it would add. But below the folder
-    `build` of the project only the tracked ones count: a build can have made any other.
+    These are all that git tracks, and those that it would add, but for what a build has
+    made: that is below a folder with a `CMakeCache.txt`, whatever its name is, or in one
+    of the folders below `build` that the tool keeps for itself.
 
     Raises:
         Stopped: A signal has asked the tool to stop.
@@ -305,14 +306,14 @@ def files_that_count(project: Path, output: Output) -> frozenset[Path]:
         ToolError: Git is not there, or gives no list.
     """
     project = real_path(project)
-    if _repository_of(project) is None:
-        raise _no_repository(project, "")
-    program = _find_git()
-    if program is None:
-        raise _no_git("")
-    git = _Git(project, output, program)
-    builds = project / _BUILDS
-    added = (path for path in git.untracked((project,)) if builds not in path.parents)
+    git = _git_of(project, output)
+    folders = _Folders(_repository_of(project) or project, project)
+    of_the_tool = {project / _BUILDS / name for name in RESERVED}
+    added = (
+        path
+        for path in git.untracked((project,))
+        if not folders[path.parent].is_build and of_the_tool.isdisjoint(path.parents)
+    )
     return frozenset(git.tracked((project,)).union(added))
 
 
@@ -698,6 +699,25 @@ def _no_git(helps: str) -> ToolError:
     )
 
 
+def _git_of(project: Path, output: Output) -> "_Git":
+    """Return git for the questions about all files of a project.
+
+    Args:
+        project: The folder of the project, its links resolved.
+        output: Where messages of git go.
+
+    Raises:
+        NoRepositoryError: The project is in no repository.
+        ToolError: Git is not there.
+    """
+    if _repository_of(project) is None:
+        raise _no_repository(project, "")
+    program = _find_git()
+    if program is None:
+        raise _no_git("")
+    return _Git(project, output, program)
+
+
 def _find_git() -> str | None:
     """Return the path of git; it starts in another folder than the tool."""
     found = shutil.which("git")
@@ -752,9 +772,8 @@ class _Git:
 
     def _command(self, *question: str, paths: Iterable[Path] = ()) -> Command:
         names = [os.path.relpath(path, self.project) for path in paths]
-        # Otherwise git starts the program that this setting can name.
         assert self.program is not None  # noqa: S101 - see `program`
-        start = (self.program, "-c", "core.fsmonitor=false", "--literal-pathspecs")
+        start = (self.program, *GIT_OPTIONS)
         return Command(
             (*start, *question, *(("--", *names) if names else ())),
             self.project,

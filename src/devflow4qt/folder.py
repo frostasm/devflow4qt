@@ -19,7 +19,7 @@ PLACE_VARIABLE: Final = "CMAKE_CACHEFILE_DIR"  # where the cache was configured
 BUILDS: Final = "build"  # the folder of a project for its build folders
 PRESETS: Final = "CMakePresets.json"
 # The folders below build/ that the tool keeps for itself (docs/project-interface.md).
-_RESERVED: Final = ("check", "install", "pre-push")
+RESERVED: Final = ("check", "install", "pre-push")
 _CMAKE_FILES: Final = "CMakeFiles"
 # The folders of a build in which CMake makes builds of its own: those of FetchContent
 # and of try_compile.
@@ -33,6 +33,10 @@ HOOK_VARIABLES: Final = (
     "GIT_COMMON_DIR",
     "GIT_PREFIX",
 )
+# What every question to git about files begins with. Git starts no program that the
+# setting `core.fsmonitor` can name, and takes no name for a pattern: unlike `:(literal)`,
+# this option also wins over a variable of the caller.
+GIT_OPTIONS: Final = ("-c", "core.fsmonitor=false", "--literal-pathspecs")
 # The errors of flock() that say that a file system has no locks.
 _NO_LOCKS: Final = (
     errno.ENOLCK,
@@ -86,7 +90,7 @@ def check_place(folder: Path, project: Path, *, is_own: bool = False) -> None:
             "choose another build folder, such as one below build/",
             Status.WRONG,
         )
-    for name in () if is_own else _RESERVED:
+    for name in () if is_own else RESERVED:
         if place.is_relative_to(real_path(project / BUILDS / name)):
             raise ToolError(
                 f"the build folder {shown(folder)} is in {BUILDS}/{name} of the "
@@ -299,7 +303,7 @@ def _is_unused(folder: Path, project: Path) -> bool:
     if not entries:
         return True
     return real_path(folder) == real_path(project / BUILDS) and all(
-        entry.is_dir() and (entry.name in _RESERVED or _holds_only_ours(entry, project))
+        entry.is_dir() and (entry.name in RESERVED or _holds_only_ours(entry, project))
         for entry in entries
     )
 
@@ -326,7 +330,7 @@ def _holds_a_reserved_folder(folder: Path, project: Path) -> bool:
     return any(
         place.exists(follow_symlinks=False)
         and (builds.is_relative_to(folder) or real_path(place).is_relative_to(folder))
-        for place in (builds / name for name in _RESERVED)
+        for place in (builds / name for name in RESERVED)
     )
 
 
@@ -360,17 +364,18 @@ def questions_for_git(folder: Path) -> list[Command]:
 
     One for each repository around the folder, the nearest first: a repository says nothing
     about the files that only one around it knows. Of a submodule, that one knows only the
-    folder. Each starts in the root of its repository, and has the names from there with a
-    zero byte behind each.
+    folder. Each has the names from the root of its work tree, with a zero byte behind each.
+    That is `folder` of the command, unless `core.worktree` leads elsewhere. When the folder
+    is outside of this work tree, git refuses to answer.
 
     Args:
         folder: The folder, with links resolved.
     """
-    # Unlike `:(literal)`, this option also wins over a variable of the caller.
-    start = ("git", "--literal-pathspecs", "ls-files", "-z", "--")
+    question = (*GIT_OPTIONS, "ls-files", "-z", "--", str(folder))
     return [
+        # With -C the line can be pasted in any folder.
         Command(
-            (*start, str(folder.relative_to(root))), root, dict.fromkeys(HOOK_VARIABLES)
+            ("git", "-C", str(root), *question), root, dict.fromkeys(HOOK_VARIABLES)
         )
         for root in (folder, *folder.parents)
         if (root / REPOSITORY).exists()
