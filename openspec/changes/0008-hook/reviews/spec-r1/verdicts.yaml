@@ -1,0 +1,47 @@
+checked_by: claude-code:claude-opus-5-6
+corrected_in:
+  - "docs: rewrite the requirements of the hooks after a review"
+note: >-
+  Neither reviewer has run a hook. The facts about git, prek and pre-commit are from trials before the requirements. `facts.md` in the reports is the report of these trials, which is not in the repository.
+findings: 51
+taken_over: all others
+same:
+  - [gpt-6.3-astra C1, claude-sonnet-5-6 I16]
+  - [gpt-6.3-astra C3, claude-sonnet-5-6 I1]
+  - [gpt-6.3-astra C4, claude-sonnet-5-6 I4]
+  - [gpt-6.3-astra I4, claude-sonnet-5-6 I10]
+  - [gpt-6.3-astra I6, claude-sonnet-5-6 I8 and I9, in part]
+  - [gpt-6.3-astra I7, claude-sonnet-5-6 C4]
+  - [gpt-6.3-astra I11, claude-sonnet-5-6 D08]
+  - [gpt-6.3-astra I14, claude-sonnet-5-6 C1 and I15]
+rejected:
+  - finding: gpt-6.3-astra C1, a hook without prek and pre-commit that gets several branches
+    reason: >-
+      It is not offered any more (D11).
+  - finding: gpt-6.3-astra I1 and I13, only the remote of the push counts
+    reason: >-
+      The other reviewer wants the opposite, with better examples: a new fork, and a merge from the original of a fork. D03 names the price.
+  - finding: gpt-6.3-astra I3, a note in a changed line does not count
+    reason: >-
+      clang-tidy shows such a finding with the filter for lines, and it is often the changed line that causes it.
+  - finding: gpt-6.3-astra I10 and claude-sonnet-5-6 m6, old generated files in the folder that is used again
+    reason: >-
+      The hook would have to begin from nothing each time, 79 seconds instead of some in a large project. D07 names the price, and `check` begins from nothing.
+  - finding: claude-sonnet-5-6 C3, edits that the runner can lose
+    reason: >-
+      Taken over for the help. It is so for every hook of prek and pre-commit, and the tool can do nothing about it.
+  - finding: claude-sonnet-5-6 I7, a program of the build that writes into a tracked file
+    reason: >-
+      Then the work tree differs before the next push too, so this project cannot use the hook. It has to correct that first.
+  - finding: claude-sonnet-5-6 I14, the help says that the runner shows the output only at the end
+    reason: >-
+      The user sees it at the first push. The first line says how much there is to do.
+  - finding: claude-sonnet-5-6 I17, the runner takes the new form back
+    reason: >-
+      prek and pre-commit say it themselves when it happens. The promise is taken out of the requirement.
+  - finding: claude-sonnet-5-6 m7, the output of the hook for a commit is always shown
+    reason: >-
+      Then each commit would tell which files have no settings.
+  - finding: gpt-6.3-astra M3, other hooks and the server can refuse too
+    reason: >-
+      The purpose says what "refused" means.

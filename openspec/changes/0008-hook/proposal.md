@@ -8,8 +8,8 @@ whole project for a change of one line. git can start both, but a hook that look
 ## What Changes
 
 - New: `.pre-commit-hooks.yaml` in this repository, so that a project takes two hooks from the tool with prek or pre-commit: `devflow4qt-format` for a commit and `devflow4qt-pre-push` for a push.
-- New: `devflow4qt hook pre-push` looks with clang-tidy at the C and C++ lines that a push brings, and refuses the push when it finds something. Nothing is built but what the changed sources need, in the folder `build/pre-push`.
-- A user can start it by hand, before the push.
+- New: `devflow4qt hook pre-push` looks with clang-tidy at the C and C++ lines that a push brings, and refuses the push for findings that are errors. Nothing is built but what the changed sources need, in the folder `build/pre-push`.
+- A user can start it by hand, also before a commit.
 - Both change nothing for a project that does not name them.
 
 ## Capabilities
@@ -28,6 +28,6 @@ whole project for a change of one line. git can start both, but a hook that look
 ## Not part of this change
 
 - Installing the hooks into a clone: `setup hooks`, version 0.2.0. Until then `prek install` does it.
-- A check of a commit that is not the one of the work tree, such as another branch: the hook refuses it. A copy of the pushed commit would find it, and also a file that nobody has added, but it needs much code around git, and in a trial git changed
-  the HEAD of the user from there. Such a copy can come later: it only turns a refusal into a check.
+- A check of a commit that is not the one of the work tree, such as another branch: the hook refuses the push. A copy of the pushed commit could be looked at, but it needs much code around git.
 - A hook for the message of a commit: the owner has put it off.
+- A start from `.git/hooks` without prek or pre-commit.
