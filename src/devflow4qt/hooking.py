@@ -16,7 +16,7 @@ from devflow4qt.clang_tidy import ClangTidy
 from devflow4qt.folder import LOCAL_TO_GIT
 from devflow4qt.hook_build import HookBuild, Made
 from devflow4qt.hook_look import Changed, Result, about, look_at_changes, whose
-from devflow4qt.looking import SettingsFiles, named
+from devflow4qt.looking import SettingsFiles, all_named, named
 from devflow4qt.names import counted
 from devflow4qt.output import (
     COMMAND,
@@ -227,8 +227,9 @@ def hook(arguments: argparse.Namespace, project: Path, output: Output) -> str:
     except NoRepositoryError as error:
         raise ToolError(f"{error}; git init makes it one", error.status) from error
     push = find_push(git)
-    if push.commit is not None and given.project is not None:
-        # git starts a hook in the root, not where the user has to paste a command.
+    if push.commit is not None:
+        # git starts a hook in the root, and the user can be in a folder from which
+        # the project is not found again.
         given = replace(given, project=git.project)
     try:
         return _run(git, push, given, output)
@@ -248,22 +249,37 @@ def _run(git: Git, push: Push, given: Arguments, output: Output) -> str:
         for path in lines:
             output.last(f"{named([path])} has new or changed lines")
     is_push = push.commit is not None
+    unknown: frozenset[Path] = frozenset()
     if is_push:
         check_work_tree(git, push, lines)
-        check_settings_known(unknown_paths(git, git.project), git.project)
+        paths = unknown_paths(git, git.project)
+        check_settings_known(paths, git.project)
+        unknown = unknown_files(paths)
     changed = _with_settings(lines, git.project, output)
     looked = _look(changed, push, git.project, given, output)
     if is_push and not output.dry_run:
-        _check_after_the_look(git, push, lines, looked)
+        _check_after_the_look(git, push, lines, looked, unknown)
     if isinstance(looked.end, ToolError):
         raise looked.end
     return looked.end
 
 
 def _check_after_the_look(
-    git: Git, push: Push, lines: Iterable[Path], looked: _Looked
+    git: Git,
+    push: Push,
+    lines: Iterable[Path],
+    looked: _Looked,
+    unknown_before: frozenset[Path],
 ) -> None:
     """Refuse a push when its result is not for the pushed commit any more.
+
+    Args:
+        git: The questions to git.
+        push: A push.
+        lines: The files with changed lines.
+        looked: What has come out of the look.
+        unknown_before: The files that git did not know before the look. One that was
+            used can be gone by now, and the commit does not have it either.
 
     Raises:
         Stopped: A signal has asked the tool to stop.
@@ -277,7 +293,8 @@ def _check_after_the_look(
         check_settings_known(unknown, git.project)
     except ToolError as error:
         raise ToolError(f"{error}; {whose(push)}", error.status) from error
-    _check_used_known(unknown_files(unknown).intersection(looked.used), looked.end)
+    either = unknown_before | unknown_files(unknown)
+    _check_used_known(either.intersection(looked.used), looked.end)
 
 
 def _new_lines(git: Git, push: Push, output: Output) -> Mapping[Path, Lines]:
@@ -322,8 +339,9 @@ def _with_settings(
     }
     modules = [path for path in lines if path.suffix in MODULES]
     others = [path for path in lines if path.suffix not in MODULES]
+    # All of them, because no other line names those that this one would leave out.
     if not others:
-        raise _NothingError(f" in {named(modules)}: {IS_MODULE}")
+        raise _NothingError(f" in {all_named(modules)}: {IS_MODULE}")
     # Any source can be the one through which a header is looked at.
     has_header = any(path.suffix in HEADERS for path in others)
     asked = {
@@ -333,9 +351,9 @@ def _with_settings(
     }
     who = "source of the project" if has_header else "changed source"
     nothing = _NothingError(
-        f" in {named(others)}: no {who} has a .clang-tidy in its folder or above it that "
-        "switches a check on; the line Checks: 'bugprone-*' does that"
-        + (f"; {IS_MODULE}: {named(modules)}" if modules else "")
+        f" in {all_named(others)}: no {who} has a .clang-tidy in its folder or above it "
+        "that switches a check on; the line Checks: 'bugprone-*' does that"
+        + (f"; {IS_MODULE}: {all_named(modules)}" if modules else "")
     )
     if not asked:
         raise nothing

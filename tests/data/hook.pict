@@ -4,13 +4,15 @@
 # tests/hook_rules.py, and what becomes of a run follows from a small model in the test.
 #
 # hook.tsv is made in this folder with PICT (https://github.com/microsoft/pict) and is
-# never changed by hand. The full check runs it, so it is small, in three parts:
+# never changed by hand. The full check runs it, so it is small, in four parts:
 # 1. each wrong value in a row of its own: of the rows that have each value once, those
 #    with a wrong one;
 # 2. all pairs of what decides which lines count and what becomes of them: who starts the
 #    hook, the lines, the work tree and the folder of the hook; nothing is wrong;
 # 3. each value once with settings that switch nothing on, or none at all, beside one that
-#    does: nothing is wrong, and the folder is of an earlier run.
+#    does: nothing is wrong, and the folder is of an earlier run;
+# 4. a finding in a source and one in a header, by hand and in a push, with the two outputs
+#    apart.
 #
 #   pairs='s/, ~[^,]*//g
 #       s/^SETTINGS: .*/SETTINGS: one/'
@@ -18,11 +20,24 @@
 #       s/^SETTINGS: .*/SETTINGS: one, off, none/
 #       s/^TREE: .*/TREE: pushed/
 #       s/^FOLDER: .*/FOLDER: earlier/'
+#   apart='s/, ~[^,]*//g
+#       s/^LINES: .*/LINES: finding, header/
+#       s/^SETTINGS: .*/SETTINGS: one/
+#       s/^TREE: .*/TREE: pushed/
+#       s/^FOLDER: .*/FOLDER: earlier/
+#       s/^DEFINE: .*/DEFINE: -/
+#       s/^PLACE: .*/PLACE: repo/
+#       s/^CWD: .*/CWD: project/
+#       s/^OUTPUT: .*/OUTPUT: pipes/
+#       s/^VERBOSE: .*/VERBOSE: off/
+#       s/^JOBS: .*/JOBS: -/'
 #   sed -e "$pairs" hook.pict > /tmp/hook-pairs.pict
 #   sed -e "$ends" hook.pict > /tmp/hook-ends.pict
+#   sed -e "$apart" hook.pict > /tmp/hook-apart.pict
 #   { pict hook.pict /o:1 | rg 'RUNNER|~'
 #     pict /tmp/hook-pairs.pict | tail -n +2
-#     pict /tmp/hook-ends.pict /o:1 | tail -n +2; } > hook.tsv
+#     pict /tmp/hook-ends.pict /o:1 | tail -n +2
+#     pict /tmp/hook-apart.pict | tail -n +2; } > hook.tsv
 #
 # All pairs of all values are `pict hook.pict` (run once by hand). No option /r, so that the
 # same model gives the same table. `~` marks a wrong value: a row has at most one, because
@@ -39,8 +54,9 @@ LINES: none, clean, finding, old, removed, header, error
 # .clang-tidy: one check; every check off; none; an unknown key.
 SETTINGS: one, off, none, ~unknown
 # The work tree: as pushed; a staged change of README.md; a source that nobody has added,
-# which the build compiles; `main` is checked out, although `feat` is pushed.
-TREE: pushed, staged, untracked, ~other
+# which the build compiles; a new file that nothing uses; `main` is checked out, although
+# `feat` is pushed.
+TREE: pushed, staged, untracked, unused, ~other
 # build/pre-push: not there; of an earlier run; of a run that was killed; holds files that
 # the hook has not made; a link.
 FOLDER: none, earlier, stopped, ~foreign, ~link

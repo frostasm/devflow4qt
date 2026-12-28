@@ -53,6 +53,7 @@ from tests.support import (
     notices,
     paste,
     plain_cmake,
+    run_as_user,
     snapshot,
     write_presets,
     write_project,
@@ -364,8 +365,22 @@ def test_a_qt_that_is_missing(hook: Hook, home: Path) -> None:
     assert len(cmake_lines(err)) == 1
 
 
+def gone_qt(place: str) -> str:
+    """Return the message about a Qt of `build/dev` that is gone, up to what helps."""
+    return f"build/dev has Qt in {place}, which is not there any more; put it back, "
+
+
+def anew(options: str) -> str:
+    """Return the words that make `build/dev` anew with another Qt, with their line."""
+    return (
+        "or build anew with another one in the place of FOLDER, which removes "
+        "everything in build/dev, also the variables set there: rm -rf build/dev && "
+        f"devflow4qt build{options} --qt-path FOLDER"
+    )
+
+
 def test_a_qt_of_dev_that_was_removed(
-    hook: Hook, tmp_path: Path, programs: Mapping[str, Program]
+    hook: Hook, tmp_path: Path, programs: Mapping[str, Program], programs_home: Path
 ) -> None:
     """A push has no option for another one, so the line is one that helps for good."""
     write_project(hook.project, WITH_QT + LIBRARY, languages="CXX", files=SOURCE)
@@ -374,11 +389,36 @@ def test_a_qt_of_dev_that_was_removed(
     answer = plain_cmake(programs, hook.project, env=env, folder="build/dev")
     assert answer.returncode == 0, answer.stderr
     shutil.rmtree(qt)
-    assert refusal(hook.build(project=Path("../the project"), jobs=2).plan) == (
+    status, text = refusal(hook.build(project=hook.project, jobs=2).plan)
+    assert (status, text) == (
         Status.WRONG,
-        f"build/dev has Qt in {qt}, which is not there any more; put it back, or "
-        "choose another one for this build: devflow4qt build --project '../the project' "
-        "--qt-path FOLDER",
+        gone_qt(str(qt)) + anew(f" --project {shlex.quote(str(hook.project))}"),
+    )
+    # `--qt-path` alone would be refused, because the folder keeps its Qt.
+    other = fake_qt(tmp_path / "qt/6.10.1", "6.10.1")
+    line = text.partition("set there: ")[2].replace("FOLDER", shlex.quote(str(other)))
+    run_as_user(line, hook.project, programs_home)
+    made = hook.run(lambda made: made)
+    assert f"with Qt 6.10.1 in {other}, " in made.described
+
+
+def test_a_qt_of_dev_that_was_removed_from_a_folder_that_has_to_stay(
+    hook: Hook, tmp_path: Path, programs: Mapping[str, Program]
+) -> None:
+    """No line removes a folder with a file that git knows."""
+    write_project(hook.project, WITH_QT + LIBRARY, languages="CXX", files=SOURCE)
+    qt = fake_qt(tmp_path / "qt/6.8.3", "6.8.3")
+    env = {PREFIXES: str(qt)}
+    answer = plain_cmake(programs, hook.project, env=env, folder="build/dev")
+    assert answer.returncode == 0, answer.stderr
+    shutil.rmtree(qt)
+    git(hook.project, "init", "--quiet")
+    hook.write("build/dev/mine", "text")
+    git(hook.project, "add", "--force", "build/dev/mine")
+    assert refusal(hook.build().plan) == (
+        Status.WRONG,
+        gone_qt(str(qt)) + "or move that folder away and choose another one for this "
+        "build: devflow4qt build --qt-path FOLDER",
     )
 
 
@@ -1577,6 +1617,38 @@ def test_a_folder_that_is_exchanged_while_cmake_runs(hook: Hook) -> None:
     assert text.startswith(f"{hook.folder} is not empty, and no devflow4qt-info.txt ")
     notes = hook.folder / "notes.txt"
     assert notes.read_text(encoding="utf-8") == "mine"
+
+
+def test_a_folder_that_is_exchanged_while_it_is_cleaned(
+    hook: Hook, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Removing what the last run has written down can take long.
+
+    A folder of somebody else that comes meanwhile gets no record of the hook, so no later
+    run empties it.
+    """
+    write_project(hook.project, LIBRARY, languages="CXX", files=SOURCE)
+    hook.run(all_is_made)
+    remove = check_folders._remove
+
+    def exchanging(entry: os.DirEntry[str], folder: int, path: Path) -> None:
+        if path == hook.folder / ".cmake":
+            monkeypatch.setattr(check_folders, "_remove", remove)
+            hook.folder.rename(tmp_path / "kept")
+            write(hook.folder, {"notes.txt": "mine"})
+        remove(entry, folder, path)
+
+    monkeypatch.setattr(check_folders, "_remove", exchanging)
+    status, text = refusal(lambda: hook.run(all_is_made))
+    assert status == Status.FAILED
+    assert text.startswith(
+        f"{hook.folder} was changed by something else during this run"
+    )
+    assert contents(hook.folder) == {"notes.txt": b"mine"}
+    status, text = refusal(lambda: hook.run(all_is_made))
+    assert status == Status.WRONG
+    assert text.startswith(f"{hook.folder} is not empty, and no devflow4qt-info.txt ")
+    assert contents(hook.folder) == {"notes.txt": b"mine"}
 
 
 def test_a_folder_that_goes_during_a_look(hook: Hook) -> None:

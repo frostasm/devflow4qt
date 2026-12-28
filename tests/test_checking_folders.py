@@ -2158,6 +2158,28 @@ def test_a_build_does_not_go_on_in_another_folder(
     assert ends == [(Status.FAILED, CHANGED.format(path=changed))] * 4
 
 
+def test_a_folder_that_is_exchanged_while_entries_of_it_are_removed(
+    project: Path, pushed: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """That can take long, and what comes next writes into the folder by its path."""
+    a_file(pushed / ".cmake/reply/old.json")
+    there: list[dict[str, tuple[int, bytes]]] = []
+    real = os.unlink
+
+    def exchanging(path: str, *, dir_fd: int | None = None) -> None:
+        monkeypatch.setattr(os, "unlink", real)
+        there.append(exchange(pushed, tmp_path / "moved"))
+        real(path, dir_fd=dir_fd)
+
+    with keeping(project) as found:
+        monkeypatch.setattr(os, "unlink", exchanging)
+        end = refusal(lambda: found.remove_in(STRICT, ".cmake", "src"))
+    assert end == (Status.FAILED, CHANGED.format(path=pushed))
+    assert [snapshot(pushed)] == there
+    # What was to be removed is gone from the folder of the hook all the same.
+    assert names(tmp_path / "moved") == ["CMakeCache.txt", FINISHED, RECORD]
+
+
 # The mark that a run has finished.
 
 CANNOT_WRITE: Final = (

@@ -52,6 +52,7 @@ A: Final = "src/a.cpp"
 B: Final = "src/b.cpp"
 HEADER: Final = "include/a.h"
 NEW: Final = "src/new.cpp"  # git does not know it
+UNUSED: Final = "todo.txt"  # git does not know it, and nothing uses it
 README: Final = "README.md"
 # A program of the project writes a header that `A` includes.
 PROJECT: Final = {
@@ -87,7 +88,8 @@ CHANGES: Final = {
     "none": (README, "Demo.\nMore.\n"),
     "clean": (A, PROJECT[A] + CLEAN),
     "finding": (A, PROJECT[A] + FINDING),
-    "old": (B, PROJECT[B] + CLEAN),
+    # Above the old finding, so it stays in a line that was there before.
+    "old": (B, PROJECT[B].replace("int *old()", f"{CLEAN}int *old()")),
     "removed": (A, PROJECT[A].replace("int more();\n", "")),
     "header": (HEADER, PROJECT[HEADER] + "inline " + FINDING),
     "error": (A, PROJECT[A] + "#error no_way\n"),
@@ -345,6 +347,8 @@ def _after_configuring(situation: Situation) -> Expected:
         )
         return ends(End.NO_COMPILER, Status.MISSING, last, is_complete=False)
     options = options_of(situation.root, row)
+    if situation.is_push and row["CWD"] != "away":  # then a push names the folder too
+        options = ["--project", str(situation.project), *options]
     again = shlex.join([COMMAND, "hook", *options, "pre-push"])
     again = f"; to look again before the next commit: {again}"
     if row["LINES"] == "error":
@@ -369,11 +373,14 @@ def _after_configuring(situation: Situation) -> Expected:
     if findings:
         end, status = End.FINDING, Status.FAILED
         found = (
-            f"1 finding in the changed lines of {looked}; correct what is shown above, "
-            "or switch a check off in .clang-tidy"
+            "1 finding in the changed lines of {}; correct what is shown above, or "
+            "switch a check off in .clang-tidy"
         )
-        last = f"{found}{whose(row)}{again}"
-        pasted = f"{found}; this is about the work tree{again}"
+        last = f"{found.format(looked)}{whose(row)}{again}"
+        # By hand, as the command is pasted, a new source counts too.
+        by_hand = len(changed_files({**row, "RUNNER": NOT_GIVEN}))
+        on_disk = f"{by_hand} file{'' if by_hand == 1 else 's'}"
+        pasted = f"{found.format(on_disk)}; this is about the work tree{again}"
     else:
         end, status = End.CLEAN, Status.DONE
         last = f"no finding in the changed lines of {looked}{whose(row)}"
@@ -420,6 +427,8 @@ def clone_of(root: Path, row: Row) -> tuple[Repository, str]:
             repo.git("add", README)
         case "untracked":
             write(repo.folder, {f"{inside}{NEW}": "int fresh() { return 4; }\n"})
+        case "unused":
+            write(repo.folder, {f"{inside}{UNUSED}": "later\n"})
         case "~other":
             repo.git("switch", "--quiet", MAIN)
     return repo, commit
@@ -570,6 +579,20 @@ def test_what_the_rows_reach(tmp_path: Path) -> None:
         row["FOLDER"] for row in rows() if expect(tmp_path, row).end is End.FINDING
     }
     assert folders == {"none", "earlier", "stopped"}
+    # Each finding with the two outputs apart, by hand and in a push.
+    apart = {
+        (row["LINES"], row["RUNNER"] != "-")
+        for row in rows()
+        if row["OUTPUT"] == "pipes" and expect(tmp_path, row).end is End.FINDING
+    }
+    assert apart == {(lines, pushed) for lines in FOUND for pushed in (False, True)}
+    # A new file that nothing uses refuses no push.
+    loose = {
+        expect(tmp_path, row).end
+        for row in rows()
+        if row["TREE"] == "unused" and row["RUNNER"] == "push"
+    }
+    assert loose & {End.CLEAN, End.FINDING}
 
 
 @pytest.mark.parametrize(

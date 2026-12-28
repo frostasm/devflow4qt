@@ -40,8 +40,8 @@ STASH = (
 )
 # What the end of a run says about a tracked file that differs.
 WRITTEN = (
-    "push again without changing it; when the project writes it while it is configured, "
-    "let it write into the build folder instead"
+    "commit it or take it back, and push again; when the project writes it while it is "
+    "configured, let it write into the build folder instead"
 )
 
 
@@ -310,6 +310,57 @@ def test_a_submodule_of_an_unfinished_merge(
     repo.git("merge", "--quiet", "--no-commit", "--no-ff", "other")
     assert refusal(repo) == unfinished(f"the submodule {LIB}", "merge")
     assert refusal(repo, at_end=True) == changed(f"the submodule {LIB}")
+
+
+@pytest.mark.parametrize("name", ["merge", "cherry-pick", "revert"])
+def test_what_is_not_finished_in_a_submodule(
+    name: str, repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """git stash there would end it for good, so the line does not name it."""
+    lib = library(repo)
+    lib.git("switch", "--quiet", "--create", "other")
+    lib.commit({"lib.h": "other\n"})
+    lib.git("switch", "--quiet", MAIN)
+    lib.commit({"lib.h": "first\n"})
+    lib.commit({"lib.h": "second\n"})
+    tell(monkeypatch, told(repo.commit()))
+    target = "HEAD~1" if name == "revert" else "other"
+    complaint(lib.folder, *IDENTITY, name, target)
+    write(lib.folder, {"lib.h": "solved\n"})
+    lib.git("add", "lib.h")
+    assert refusal(repo) == (
+        f"the submodule {LIB} is not as in the pushed commit while a {name} is not "
+        f"finished in it{START}finish the {name} with a commit there, or give it up "
+        f"with git -C {LIB} {name} --abort, and push again"
+    )
+    assert refusal(repo, at_end=True) == changed(f"the submodule {LIB}")
+    paste([f"git -C {LIB} {name} --abort"], repo.folder)
+    check(repo)
+
+
+def test_settings_above_sources_for_a_header(
+    repo: Repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A header is looked at with the settings of a source, which can be elsewhere."""
+    files = {"include/a.h": "1\n", "tests/c.cpp": "1\n", "docs/d.txt": "1\n"}
+    others = ("docs/.clang-tidy", "tests/.clang-tidy")
+    repo.commit(
+        {**files, **dict.fromkeys(("src/.clang-tidy", *others), "Checks: '-*'\n")}
+    )
+    tell(monkeypatch, told(repo.git("rev-parse", FEAT)))
+    repo.git(
+        "sparse-checkout", "set", "--no-cone", "/.clang-tidy", "/include/", f"/{A}"
+    )
+    # Without a changed header only the settings above the changed files count.
+    check(repo, ".clang-tidy")
+    assert same_refusal(repo, "include/a.h") == (
+        f"src/.clang-tidy is not on the disk{START}add its folder with git "
+        "sparse-checkout add, and push again"
+    )
+    # Not those of a folder whose sources are not on the disk either, or has none.
+    paste(["git sparse-checkout add /src/.clang-tidy"], repo.folder)
+    check(repo, "include/a.h")
+    assert not any((repo.folder / name).exists() for name in others)
 
 
 def test_a_file_that_is_not_on_the_disk(repo: Repository) -> None:

@@ -184,8 +184,9 @@ With prek alone there is no command `devflow4qt`: start the hook by hand with `p
 is not staged.
 
 - The settings are those of `format` and `check`. A file without them is left out and refuses nothing.
-- Old lines do not count, so a project with many old findings can begin at once. In the first push of a project all lines are new.
-  `devflow4qt check clang-tidy`, such as in the CI, looks at all sources.
+- Old lines do not count, so a project with many old findings can begin at once. A finding on an old line counts when one of its notes is on a
+  new one, such as a use of a value that a new line moves away. All lines count in the first push of a project, and in a file with a carriage
+  return that has no line feed behind it. `devflow4qt check clang-tidy`, such as in the CI, looks at all sources.
 - A push does not build the project. It configures it in `build/pre-push`, and makes only what a source needs before it is compiled, such as
   generated headers, which can compile a part of the project. The first push takes the longest. **The hook can empty this folder in any run**, so
   keep nothing there.

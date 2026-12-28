@@ -123,7 +123,7 @@ The hook reads the work tree, so this has to be that of the pushed commit. When 
 - **THEN** the push is refused, and the output names the submodule and `git submodule update`
 
 ### Requirement: Files that are not in the commit
-The push SHALL also be refused with 1 when a `.clang-tidy` in the project or above it, a source of the build, or a header that a source looked at includes, or a link to a folder on the way to it, is in the repository, but neither in git nor ignored by it, and when a changed file or its `.clang-tidy` in git is not on the disk. What the build has made SHALL NOT count here. At the end the hook SHALL look for all this once more, and refuse the push when it is not that of the pushed commit any more.
+The push SHALL be refused with 1 too when a `.clang-tidy` in the project or above it, a source of the build, or a header that a source looked at includes, or a link to a folder on the way to it, is in the repository, but git neither knows nor ignores it, and when a changed file or its `.clang-tidy` in git is not on the disk, for a header that of any source. What the build has made SHALL NOT count. At the end the hook SHALL look once more, and refuse a result that is not for the pushed commit.
 
 #### Scenario: Forgotten header
 - **WHEN** a pushed source includes the new file `src/b.h`, which nobody has added to git

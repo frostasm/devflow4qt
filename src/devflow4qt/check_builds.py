@@ -21,6 +21,7 @@ from devflow4qt.check_step import LeftOutError
 from devflow4qt.cmake import Model, read_cache
 from devflow4qt.defines import DEFINE_FORM, define_argument
 from devflow4qt.folder import Owner, find_owner
+from devflow4qt.foretell import UNKNOWN_FOLDER
 from devflow4qt.found import look_into
 from devflow4qt.names import some
 from devflow4qt.output import Output, Status, ToolError, listed, shown
@@ -38,7 +39,15 @@ from devflow4qt.sanitizers import (
     targets_without_undefined_sanitizer,
     targets_without_werror,
 )
-from devflow4qt.suggest import Arguments, needed_paths, offered, suggest
+from devflow4qt.suggest import (
+    Arguments,
+    needed_paths,
+    offered,
+    remove_and,
+    suggest,
+    way_to_another_folder,
+    what_goes,
+)
 from devflow4qt.testing import NoTestError, TestSteps
 from devflow4qt.testing_result import TestRun, about_lost_programs, told
 from devflow4qt.testing_variables import UBSAN_OPTIONS
@@ -290,16 +299,32 @@ class Builds:
             return None
         place = shown(dev.place)
         if not _is_there(qt):
-            # An option of this command would help only once, and a push has none.
-            another = Arguments(
-                "build", project=self._given.project, qt_path=Path("FOLDER")
-            )
             raise ToolError(
-                f"{place} has {qt}, which is not there any more; put it back, or choose "
-                f"another one for this build{offered(suggest(another))}",
+                f"{place} has {qt}, which is not there any more; put it back, "
+                f"{self._way_to_another_qt(dev)}",
                 Status.WRONG,
             )
         return Choice([Named(qt, place, direct=True)], None)
+
+    def _way_to_another_qt(self, dev: Build) -> str:
+        """Return what helps beside putting back the gone Qt of the build `dev`."""
+        # An option of this command would help only once, and a push has none. The folder
+        # keeps its Qt, so `build --qt-path` helps only when it is made anew.
+        another = Arguments(
+            "build", project=self._given.project, qt_path=Path(UNKNOWN_FOLDER)
+        )
+        for_this_run = ""
+        if self._given.command != "build":  # the hook makes its builds as `build`
+            for_this_run = "name another one for this run with --qt-path, "
+        if line := remove_and(dev, another):
+            return (
+                f"{for_this_run}or build anew with another one in the place of {UNKNOWN_FOLDER}, "
+                f"{what_goes(dev)}: {line}"
+            )
+        return (
+            f"{for_this_run}or {way_to_another_folder(dev)} and choose another one for this "
+            f"build{offered(suggest(another))}"
+        )
 
 
 class _Silent(Output):

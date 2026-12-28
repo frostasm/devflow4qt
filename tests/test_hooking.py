@@ -66,8 +66,8 @@ STASH: Final = (
 )
 # What helps when a tracked file differs after the look.
 WRITTEN: Final = (
-    "push again without changing it; when the project writes it while it is configured, "
-    "let it write into the build folder instead"
+    "commit it or take it back, and push again; when the project writes it while it is "
+    "configured, let it write into the build folder instead"
 )
 
 
@@ -434,6 +434,48 @@ def test_modules_of_cpp(
     assert stand_in.lines is not None
 
 
+def test_an_early_end_names_all_files(
+    tool: Tool, repo: Repository, bare: dict[str, str]
+) -> None:
+    """Nothing else names those that the line leaves out."""
+    modules = [f"src/m{number:02}.cppm" for number in range(12)]
+    repo.git("switch", "--quiet", "--create", FEAT)
+    repo.commit(dict.fromkeys(modules, "1\n"))
+    all_of_them = f"{', '.join(modules[:-1])} and {modules[-1]}"
+    assert end(push_of(tool, repo, env=bare)) == nothing(
+        f" in {all_of_them}: {NO_MODULES}"
+    )
+    sources = [f"lib/c{number:02}.cpp" for number in range(12)]
+    write(repo.folder, {f"lib/{TIDY_SETTINGS}": NO_CHECKS})
+    repo.commit(dict.fromkeys(sources, "1\n"))
+    all_sources = f"{', '.join(sources[:-1])} and {sources[-1]}"
+    assert end(push_of(tool, repo)) == nothing(
+        f" in {all_sources}: no changed source {NO_CHECK}; {NO_MODULES}: {all_of_them}"
+    )
+
+
+def test_settings_of_a_source_that_a_header_needs(
+    tool: Tool, tmp_path: Path, stand_in: StandIn
+) -> None:
+    """A sparse checkout leaves them out, and then no source would have settings."""
+    files = {
+        LISTS: HEAD,
+        A: "1\n",
+        "include/a.h": "1\n",
+        f"src/{TIDY_SETTINGS}": CHECKS,
+    }
+    repo = clone(tmp_path / "demo", files)
+    repo.git("switch", "--quiet", "--create", FEAT)
+    repo.commit({"include/a.h": "1\n2\n"})
+    repo.git("sparse-checkout", "set", "--no-cone", f"/{LISTS}", f"/{A}", "/include/")
+    assert end(push_of(tool, repo)) == said(
+        1,
+        f"src/{TIDY_SETTINGS} is not on the disk{START}add its folder with git "
+        "sparse-checkout add, and push again",
+    )
+    assert stand_in.lines is None
+
+
 # --- The work tree of the pushed commit
 
 
@@ -688,6 +730,22 @@ def test_a_used_file_that_git_does_not_know(
     assert end(push_of(tool, feat)) == said(1, "a finding")
 
 
+def test_a_used_file_that_goes_during_the_look(
+    tool: Tool, feat: Repository, stand_in: StandIn
+) -> None:
+    """The commit does not have it, although git names it no more at the end."""
+    write(feat.folder, {"src/local.h": ""})
+    header = feat.folder / "src/local.h"
+    stand_in.used = frozenset({header})
+    stand_in.act = header.unlink
+    assert end(push_of(tool, feat)) == said(
+        1,
+        "src/local.h is new, and git neither knows nor ignores it, so the push would "
+        "come without this file, which was used here; add it to git and commit it, or "
+        f"let git ignore it; {LOOKED}",
+    )
+
+
 # --- What cannot be done
 
 
@@ -849,8 +907,11 @@ def test_the_project_in_the_command_of_a_push(
     line = f"devflow4qt hook --project {feat.folder} pre-push"
     assert suggest(stand_in.given) == line
     assert tool(*line.split()[1:], cwd=feat.folder / "src", env=env).status == 0
-    # Without the option the command has none.
+    # Without the option too: from another folder the project may not be found.
     assert tool(*HOOK, cwd=feat.folder, env=env).status == 0
+    assert suggest(stand_in.given) == line
+    # By hand the user is where the command is pasted.
+    assert tool(*HOOK, cwd=feat.folder).status == 0
     assert suggest(stand_in.given) == "devflow4qt hook pre-push"
 
 

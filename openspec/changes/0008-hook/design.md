@@ -67,7 +67,7 @@ Started by hand the steps 3 and 7 are left out, and 2 reads the files on the dis
 ### 4. The work tree
 
 - The commit that is checked out has to be the pushed one, not only one with the same files: then one question, `git --no-optional-locks status --porcelain=v2 -z --untracked-files=no --ignore-submodules=untracked`, has staged and other changes and the submodules, whatever the settings of the user are (tried). It is asked for the whole repository.
-- A changed file that is not on the disk refuses the push, and so does a `.clang-tidy` in its folder or above it that git knows: a sparse checkout does not show either as a difference. What a user has hidden from git with `--assume-unchanged` stays hidden from the hook too.
+- A changed file that is not on the disk refuses the push, and so does a `.clang-tidy` in its folder or above it that git knows: a sparse checkout does not show either as a difference. For a changed header this holds for the settings above every source of the project that is on the disk: it is looked at through one that includes it, and nobody knows yet which one that is. What a user has hidden from git with `--assume-unchanged` stays hidden from the hook too.
 - Files that git does not know: one question for all untracked files of the repository that are not ignored, once in step 3 and once more in step 7, because a file can come meanwhile. A `.clang-tidy` among them, in the project or above it, refuses the push both times, but not one in another repository below the project, whose settings count for nothing here; the sources in the commands of the build, and the files that the sources that were looked at include, refuse it in step 7. What `files_that_count()` takes for the work of a build is taken out. Of these paths only the folder is resolved: a link that nobody has added has its own name and not that of its target. The links to folders on the way to an included file count too.
 
 ### 5. The build
@@ -120,4 +120,5 @@ Started by hand the steps 3 and 7 are left out, and 2 reads the files on the dis
 - The text of `ninja -t query` is no promise of Ninja. The project can fix another version in `uv.lock`; a text that the tool does not understand refuses the push with 1 and names the version. A test builds a project with every kind of generated file.
 - A header-only push asks many sources, and makes what they need, in a project where no source has the name of the header. That is slow once, because the files stay.
 - A first push of a whole project takes minutes: 138 s for 23 sources on two processors under load (tried). The help says that a server can end the waiting connection.
+- A link in git that leads over another link, which nobody has added, is not noticed: the build has the resolved name, and only the first link is known to git.
 - The refactoring takes `looking.py` out of a step that has just been reviewed, and cuts `carry_out()`, which four commands use. Their tests stay as they are and have to pass.

@@ -9,6 +9,7 @@ has changed but this folder.
 import fcntl
 import os
 import re
+import shlex
 import shutil
 import signal
 from collections.abc import Callable, Mapping
@@ -170,6 +171,10 @@ NONE_OF_TWO: Final = "no finding in the changed lines of 2 files"
 ONE: Final = f"1 finding in the changed lines of 1 file; {SWITCH_OFF}"
 OF_DISK: Final = "; this is about the work tree"
 AGAIN: Final = "; to look again before the next commit: devflow4qt hook pre-push"
+# After a push the command names the folder of the project too.
+AGAIN_OF_PUSH: Final = (
+    "; to look again before the next commit: devflow4qt hook --project {} pre-push"
+)
 IN_USE: Final = (
     "the hook is running in {}; wait until it has ended, and after a run that was killed "
     "until its last program has"
@@ -178,6 +183,11 @@ NOT_IN_GIT: Final = (
     "{} is new, and git neither knows nor ignores it, so the push would come without this "
     "file, which was used here; add it to git and commit it, or let git ignore it"
 )
+
+
+def again_of(demo: "Demo") -> str:
+    """Return the end of a refusal of a push."""
+    return AGAIN_OF_PUSH.format(shlex.quote(str(demo.folder)))
 
 
 class Demo:
@@ -321,7 +331,7 @@ def compiled(folder: Path) -> list[str]:
 def test_the_first_push_of_a_clone(new: Demo) -> None:
     """The old line 2 has a finding too, which does not count."""
     result = new.push(new.more(A, FINDING))
-    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
+    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{again_of(new)}")
     assert heads(result.out) == [zero(f"{new.folder}/{A}:4:23")]
     assert "1 file has changed lines, and clang-tidy looks at 1 source" in lines_of(
         result
@@ -359,7 +369,7 @@ def test_a_note_in_a_changed_line(demo: Demo) -> None:
     moves = "  Value taken(std::move(value));\n  return"
     source = PROJECT[MOVES].replace("  return", moves)
     result = demo.push({TIDY_SETTINGS: f"Checks: '-*,{MOVED}'\n", MOVES: source})
-    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
+    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{again_of(demo)}")
     place = f"{demo.folder}/{MOVES}"
     assert heads(result.out) == [
         f"{place}:5:10: error: 'value' used after it was moved "
@@ -392,7 +402,7 @@ def test_a_finding_in_a_header(demo: Demo) -> None:
     """The settings are only those of the sources, and two of these include it."""
     demo.repo.git("mv", TIDY_SETTINGS, f"src/{TIDY_SETTINGS}")
     result = demo.push(demo.more(HEADER, f"inline {FINDING}"))
-    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
+    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{again_of(demo)}")
     assert heads(result.out) == [zero(f"{demo.folder}/{HEADER}:2:30")]
     assert f"{HEADER} is looked at through {A}" in lines_of(result)
 
@@ -401,7 +411,7 @@ def test_a_finding_in_a_header(demo: Demo) -> None:
 def test_a_header_that_nobody_can_read(demo: Demo) -> None:
     result = demo.push(demo.more(HEADER, '#include "no_such.h"\n'))
     assert end(result) == said(
-        1, f"the compiler cannot read {A}; {CORRECT}{CAN_BE_OLD}{AGAIN}"
+        1, f"the compiler cannot read {A}; {CORRECT}{CAN_BE_OLD}{again_of(demo)}"
     )
     assert f"{HEADER}:2:10: fatal error: " in result.err
 
@@ -410,7 +420,7 @@ def test_a_header_that_nobody_can_read(demo: Demo) -> None:
 def test_a_carriage_return_alone(demo: Demo) -> None:
     """An old finding counts then, because nobody knows which lines are new for clang."""
     result = demo.push(demo.more(A, "// one\r// two\n"))
-    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
+    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{again_of(demo)}")
     assert heads(result.out) == [zero(f"{demo.folder}/{A}:2:23")]
     assert any(
         line.startswith(f"all lines of {A} count, ") for line in notices(result.err)
@@ -421,7 +431,7 @@ def test_a_carriage_return_alone(demo: Demo) -> None:
 def test_a_finding_in_a_precompiled_header(demo: Demo) -> None:
     """Only the text that CMake has written includes it."""
     result = demo.push(demo.more(PRECOMPILED, f"inline {FINDING}"))
-    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
+    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{again_of(demo)}")
     assert heads(result.out) == [zero(f"{demo.folder}/{PRECOMPILED}:2:30")]
     assert f"{PRECOMPILED} is looked at through src/p.cpp" in lines_of(result)
 
@@ -466,7 +476,7 @@ def test_a_header_that_the_settings_leave_out(demo: Demo) -> None:
 def test_a_source_that_the_compiler_refuses(demo: Demo) -> None:
     result = demo.push(demo.more(A, "#error no_way\n"), env={"LC_ALL": "C"})
     assert end(result) == said(
-        1, f"the compiler cannot read {A}; {CORRECT}{CAN_BE_OLD}{AGAIN}"
+        1, f"the compiler cannot read {A}; {CORRECT}{CAN_BE_OLD}{again_of(demo)}"
     )
     assert f"{demo.folder}/{A}:4:2: error: " in result.err
 
@@ -477,7 +487,7 @@ def test_a_source_that_only_clang_refuses(new: Demo) -> None:
     assert end(result) == said(
         1,
         f"clang-tidy could not read {A}, so nobody knows all findings in the changed "
-        f"lines of 1 file; 1 finding is shown above; {SWITCH_OFF}{ONLY_FEAT}{AGAIN}",
+        f"lines of 1 file; 1 finding is shown above; {SWITCH_OFF}{ONLY_FEAT}{again_of(new)}",
     )
     assert f"{A}:6:2: error: no_way" in result.out + result.err
 
@@ -538,8 +548,8 @@ def test_files_that_change_meanwhile(
     assert end(result) == said(
         1,
         f"{A} has changed while the hook ran, so the result is not for the pushed "
-        "commit; push again without changing it; when the project writes it while it is "
-        f"configured, let it write into the build folder instead{ONLY_FEAT}",
+        "commit; commit it or take it back, and push again; when the project writes it "
+        f"while it is configured, let it write into the build folder instead{ONLY_FEAT}",
     )
 
 
@@ -670,14 +680,14 @@ def test_an_option_of_a_start_by_hand(demo: Demo) -> None:
     by_hand = demo.run("-DWITH_GUI=OFF")
     assert by_hand.status == 0
     assert by_hand.last.startswith("devflow4qt: nothing was looked at; ")
-    assert end(demo.push()) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
+    assert end(demo.push()) == said(1, f"{ONE}{ONLY_FEAT}{again_of(demo)}")
 
 
 @pytest.mark.scenario("hook", "Option that the project changes")
 def test_an_option_that_the_project_changes(demo: Demo) -> None:
     text = PROJECT[LISTS].replace('WITH_EXTRA "" OFF', 'WITH_EXTRA "" ON')
     result = demo.push({LISTS: text, **demo.more(EXTRA, FINDING)})
-    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
+    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{again_of(demo)}")
 
 
 @pytest.mark.scenario("hook", "Build that is broken")
@@ -690,7 +700,9 @@ def test_a_build_that_is_broken(demo: Demo) -> None:
     assert [line for line in broken.err.splitlines() if line.startswith(ONCE_MORE)]
     shutil.rmtree(demo.build)
     in_a_new_one = demo.push()
-    assert end(broken) == end(in_a_new_one) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
+    assert (
+        end(broken) == end(in_a_new_one) == said(1, f"{ONE}{ONLY_FEAT}{again_of(demo)}")
+    )
     assert heads(broken.out) == heads(in_a_new_one.out)
     assert len(heads(broken.out)) == 1
 
@@ -715,7 +727,7 @@ target_include_directories(links PRIVATE include "${CMAKE_CURRENT_BINARY_DIR}")
     result = demo.push(
         {**demo.more("linked.in", "\n"), **demo.more("include/end.h", FINDING)}
     )
-    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
+    assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{again_of(demo)}")
     (why,) = [line for line in result.err.splitlines() if line.startswith(ONCE_MORE)]
     assert "src/links.cpp" in why
 
@@ -785,7 +797,7 @@ target_link_libraries(demo PRIVATE part)
         commit = tree.repo.commit({A: f'#include "part.h"\n{FINDING}'})
         before = snapshot(repo.folder)
         result = tree.run(env={**env, **told(commit)})
-        assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
+        assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{again_of(tree)}")
         assert snapshot(repo.folder) == before
         assert (tree.build / "_deps/part-src/part.h").is_file()
 
@@ -904,7 +916,7 @@ def test_a_fresh_clone(tool: Tool, home: Path, tmp_path: Path, temporary: Path) 
         f"CMake has found no Qt 6 for {PLACE}; build with a Qt of ~/Qt by one of the "
         "commands above, the newest first",
     )
-    line = f"devflow4qt build --qt-path {old}"
+    line = f"devflow4qt build --project {demo.folder} --qt-path {old}"
     assert line in result.err.splitlines()
     assert tool(*line.split()[1:], cwd=demo.folder).status == 0
     assert end(demo.run(env=env)) == said(0, f"{NONE}{ONLY_FEAT}")
@@ -954,7 +966,7 @@ target_link_libraries(demo PRIVATE Qt6::Widgets)
         dev = plain_cmake(programs, demo.folder, env=prefix)
         assert dev.returncode == 0, dev.stderr
         result = demo.run(env=env)
-        assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{AGAIN}")
+        assert end(result) == said(1, f"{ONE}{ONLY_FEAT}{again_of(demo)}")
         assert heads(result.out) == [zero(f"{demo.folder}/{A}:3:23")]
         assert len(list(demo.build.rglob("ui_form.h"))) == 1
         assert compiled(demo.build) == []

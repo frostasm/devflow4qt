@@ -55,6 +55,7 @@ from tests.support import (
     lock,
     notices,
     plain_cmake,
+    run_as_user,
     snapshot,
     write_presets,
     write_project,
@@ -894,7 +895,9 @@ def test_a_qt_that_the_project_refuses(
 
 @pytest.mark.usefixtures("system")
 @pytest.mark.scenario("check", "Qt that was removed")
-def test_a_qt_that_was_removed(tool: Tool, plain: Path, new: Path) -> None:
+def test_a_qt_that_was_removed(
+    tool: Tool, plain: Path, new: Path, programs_home: Path
+) -> None:
     write_project(plain, WITH_QT)
     assert tool("build", "--qt-path", str(new), cwd=plain).status == 0
     shutil.rmtree(new)
@@ -904,11 +907,21 @@ def test_a_qt_that_was_removed(tool: Tool, plain: Path, new: Path) -> None:
         assert end(result) == (
             2,
             f"devflow4qt: build/dev has Qt 6.8.3 in {new}, which is not there any more; "
-            "put it back, or choose another one for this build: devflow4qt build "
-            "--qt-path FOLDER",
+            "put it back, name another one for this run with --qt-path, or build anew "
+            "with another one in the place of FOLDER, which removes everything in "
+            "build/dev, also the variables set there: rm -rf build/dev && devflow4qt "
+            "build --qt-path FOLDER",
         )
         assert " begins" not in result.err
     assert snapshot(plain) == before
+    # The line helps for good: afterwards no run has to name a Qt.
+    other = fake_qt(new.parent / "6.10.1", "6.10.1")
+    line = result.last.partition("set there: ")[2].replace("FOLDER", str(other))
+    run_as_user(line, plain, programs_home)
+    result = tool("check", "build", cwd=plain)
+    assert line_of(result, "build").startswith(
+        f"build passed: {STRICT} (Release) with Qt 6.10.1 in {other}, the Qt of build/dev"
+    )
 
 
 @pytest.mark.usefixtures("system")

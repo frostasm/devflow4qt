@@ -10,7 +10,7 @@ from devflow4qt.folder import REPOSITORY
 from devflow4qt.output import ToolError, shown
 from devflow4qt.pushed import BRANCHES, Push
 from devflow4qt.qt import real_path
-from devflow4qt.sources import Git, would_add
+from devflow4qt.sources import C_AND_CPP, HEADERS, MODULES, Git, would_add
 
 _SETTINGS: Final = ".clang-tidy"
 # New files are left out: for those of the repository there is another question, and those
@@ -35,11 +35,12 @@ _UNFINISHED: Final = {
 _AT_START: Final = "and the hook looks at the files on the disk"
 _AT_END: Final = "so the result is not for the pushed commit"
 _AGAIN: Final = "and push again"
-# What helps with a file that differs after the hook has done its work. `git stash` does
-# not help when the build of the hook has written the file.
+# What helps with a file that differs after the hook has done its work. A push with the
+# file as it is would be refused at its start, and when the build of the hook has written
+# the file, it does so again after `git stash`.
 _WRITTEN: Final = (
-    "push again without changing it; when the project writes it while it is configured, "
-    "let it write into the build folder instead"
+    "commit it or take it back, and push again; when the project writes it while it is "
+    "configured, let it write into the build folder instead"
 )
 
 
@@ -67,7 +68,9 @@ def check_work_tree(
         git: The questions to git.
         push: A push, no start by hand.
         files: The files with changed lines. They have to be on the disk, and so have the
-            settings of clang-tidy that git has for their folders and those above.
+            settings of clang-tidy that git has for their folders and those above. When
+            one of them is a header, this holds for the settings of all sources on the
+            disk too, because it is looked at with those of one that includes it.
         at_end: Whether the hook has done its work, and only its result is in question.
 
     Raises:
@@ -79,7 +82,7 @@ def check_work_tree(
         _other_commit(git, push)
         or _changed_file(git, at_end=at_end)
         or _missing_file(files)
-        or _missing_file(_settings_for(git, files))
+        or _missing_file(_settings_for(git, [*files, *_includers(git, files)]))
     )
     if found:
         reason = _AT_END if at_end else _AT_START
@@ -169,7 +172,8 @@ def _changed_file(git: Git, *, at_end: bool) -> _Difference | None:
     if not is_only_in_module and (found := _unfinished(git, what)):
         return found
     if is_module:
-        return _changed_module(path, states, module)
+        own = _unfinished(git, what, git.root / name)
+        return own or _changed_module(path, states, module)
     return _Difference(
         f"{what} is not as in the pushed commit",
         "put your changes away with git stash, push again, and get them back with "
@@ -177,19 +181,32 @@ def _changed_file(git: Git, *, at_end: bool) -> _Difference | None:
     )
 
 
-def _unfinished(git: Git, what: str) -> _Difference | None:
+def _unfinished(git: Git, what: str, module: Path | None = None) -> _Difference | None:
     """Return the difference while a merge or its like is not finished; None without one.
 
     Args:
         git: The questions to git.
         what: What differs.
+        module: The folder of a submodule whose repository is asked; None for the one
+            around it.
     """
+    where: tuple[str, ...] = ()
+    in_it, there, at = "", "", ""
+    if module is not None:
+        # A folder without this would be a part of the repository around it.
+        if not (module / REPOSITORY).exists():
+            return None
+        where = ("-C", str(module))
+        in_it, there = " in it", " there"
+        at = f"-C {_word(_from_here(module))} "
     for head, command in _UNFINISHED.items():
-        if git.commit(head) is not None:
+        question = (*where, "rev-parse", "--verify", "--quiet", "--end-of-options")
+        if git.find(*question, f"{head}^{{commit}}") is not None:
             return _Difference(
-                f"{what} is not as in the pushed commit while a {command} is not finished",
-                f"finish the {command} with a commit, or give it up with git {command} "
-                f"--abort, {_AGAIN}",
+                f"{what} is not as in the pushed commit while a {command} is not "
+                f"finished{in_it}",
+                f"finish the {command} with a commit{there}, or give it up with git "
+                f"{at}{command} --abort, {_AGAIN}",
             )
     return None
 
@@ -237,6 +254,26 @@ def _settings_for(git: Git, files: Iterable[Path]) -> set[Path]:
         folder / _SETTINGS for folder in folders if folder.is_relative_to(git.root)
     ]
     return git.tracked(places) if places else set()  # without one git would name all
+
+
+def _includers(git: Git, files: Iterable[Path]) -> list[Path]:
+    """Return the sources that can include the headers among some files.
+
+    Nobody knows which do before the build, and a source without its settings would not
+    be asked. So these are all sources of the project that git has and the disk too.
+
+    Returns:
+        Nothing when there is no header among the files.
+    """
+    if not any(path.suffix in HEADERS for path in files):
+        return []
+    return [
+        path
+        for path in git.tracked([git.project])
+        if path.suffix in C_AND_CPP
+        and path.suffix not in HEADERS + MODULES
+        and path.exists()
+    ]
 
 
 def _files_at(path: Path) -> Iterator[Path]:

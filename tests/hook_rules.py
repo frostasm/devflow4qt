@@ -17,9 +17,13 @@ output and of folders that stay as they are. What becomes of a run comes from th
 5. A finding stands on standard output, a wrong value starts nothing, no traceback, and
    nothing is left in the folder for temporary files.
 6. The command that a refusal offers ends in the same way when it is pasted.
+7. Each command that builds has the jobs of `--jobs`, and none without it.
 
 Beside these, the folder of an earlier run is kept only with its mark, and has after a run
 the `-D` of this run and no option of an earlier one.
+
+No row changes a file while the hook runs, and none needs the second try: the look once
+more at the end and that try are tested in the other files of the hook.
 """
 
 import re
@@ -161,6 +165,7 @@ def check_rules(case: Case) -> None:
     check_dry_run(case, dry, first)
     check_findings(case, first)
     check_rest_unchanged(case, before)
+    check_build_jobs(case, first)
     if expected.status == Status.WRONG:
         assert case.compiled() == 0, "a wrong value has started a compiler"
         assert not commands(first.err), f"a wrong value has started: {first.err}"
@@ -225,6 +230,20 @@ def check_dry_run(case: Case, dry: Result, real: Result) -> None:
 def findings_of(text: str) -> list[str]:
     """Return the first line of each finding in an output."""
     return [line for line in text.splitlines() if _FINDING.search(line)]
+
+
+def check_build_jobs(case: Case, result: Result) -> None:
+    """Rule 7: the build gets as many jobs as the run was told."""
+    builds = [line for line in commands(result.err) if " --build " in line]
+    assert builds or not case.expected.is_complete, result.err
+    number = None
+    if "--jobs" in case.options:
+        number = case.options[case.options.index("--jobs") + 1]
+    for line in builds:
+        if number is None:
+            assert " -j " not in line, result.err
+        else:
+            assert f" -j {number} " in f"{line} ", result.err
 
 
 def check_findings(case: Case, result: Result) -> None:

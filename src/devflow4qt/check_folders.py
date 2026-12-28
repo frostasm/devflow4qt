@@ -15,7 +15,8 @@ The hook uses a folder again. `Held.keep()` stands between 2 and 3 then, and tak
 with the proof of 2; `empty()` leaves it as it is. After 4:
 
 5. `Held.remove_in()` removes entries of this open folder, and only when its path still
-   leads to it.
+   leads to it. It looks at the path once more afterwards, because removing can take long,
+   and what comes next writes the record by this path.
 6. `Held.empty_again()` begins with 2 once more, because the programs of a build have worked
    in the folder since then.
 
@@ -271,7 +272,8 @@ class Held:
 
         Raises:
             Stopped: A signal has asked the tool to stop.
-            ToolError: Something else has changed the folder, or an entry cannot be removed.
+            ToolError: Something else has changed the folder, also while the entries were
+                removed, or an entry cannot be removed.
         """
         folder = self._folders[name]
         if not folder.is_kept:
@@ -287,6 +289,7 @@ class Held:
         if not self._output.dry_run:
             for entry in found:
                 _remove(entry, number, folder.path / entry.name)
+            self._still_open(name)
 
     def finish(self, name: str, text: str) -> None:
         """Mark a folder as configured completely, for a later run that can keep it.
