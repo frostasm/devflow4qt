@@ -141,8 +141,8 @@ The step `test` SHALL run all tests in the build of the step `build`, as `devflo
 - **THEN** `test` fails, and `asan` passes
 
 ### Requirement: Step asan
-The step `asan` SHALL build the project as `asan` of `docs/project-interface.md`, and run all tests in this build as `devflow4qt test` does, also with its limits. When no target has the sanitizer for addresses, or the tests start programs of this build and none of these has it, the step SHALL fail, whatever the reason: its success would say nothing.
-When only some targets lack it, the line of the step SHALL name the first one and the number of the others.
+The step `asan` SHALL build the project as `asan` of `docs/project-interface.md`, and run all tests in this build as `devflow4qt test` does, also with its limits. When no target has the sanitizer for addresses, or the tests start programs of this build and none of these has it, the step SHALL fail: its success would say nothing.
+When only some targets lack it, or some lack the sanitizer for undefined behavior, the line of the step SHALL name the first one and the number of the others.
 
 #### Scenario: Memory that is lost
 - **WHEN** a test passes and loses memory that nothing points to any more, and `devflow4qt check` runs
@@ -285,7 +285,7 @@ When a folder has to be emptied, and it is not certain that git knows no file in
 - **THEN** no step runs, the exit status is 3, the last line names git, and the folders are unchanged
 
 ### Requirement: One check at a time
-From before the first folder is emptied until its last program has ended, a `check` that builds SHALL keep every other one that builds from running in the same project. The second one SHALL end at once with 1 and say that a `check` is running. A `check` that builds nothing and the other commands SHALL run beside it. On a file system without locks a notice SHALL say that another run would not be noticed.
+From before the first folder is emptied until the last program that builds, tests or analyzes has ended, a `check` that builds SHALL keep every other one that builds from running in the same project. The second one SHALL end at once with 1 and say that a `check` is running. A `check` that builds nothing and the other commands SHALL run beside it. On a file system without locks a notice SHALL say that another run would not be noticed.
 
 #### Scenario: Two at the same time
 - **WHEN** a `devflow4qt check` is running, and `devflow4qt check`, `devflow4qt check format` and `devflow4qt build` start in the same project
@@ -331,7 +331,7 @@ Without `--qt-path`, and when neither `-D` nor the preset of a build names a Qt,
 - **THEN** no step runs, and the exit status is 2
 
 ### Requirement: Variables that would hide an error
-The variables `CFLAGS`, `CXXFLAGS`, `LDFLAGS`, `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS` and `GTEST_FILTER` of the caller SHALL reach neither a preset nor a program of a step, and ccache SHALL answer nothing from its store. The project MAY set these variables itself, such as in a preset. A notice SHALL name those that the caller has set.
+The variables `CFLAGS`, `CXXFLAGS`, `LDFLAGS`, `ASAN_OPTIONS`, `LSAN_OPTIONS`, `UBSAN_OPTIONS`, `GTEST_FILTER`, `GTEST_REPEAT`, `GTEST_TOTAL_SHARDS` and `GTEST_SHARD_INDEX` of the caller SHALL reach neither a preset nor a program of a step, and ccache SHALL answer nothing from its store. The project MAY set these variables itself, such as in a preset. A notice SHALL name those that the caller has set.
 
 #### Scenario: Warnings that are switched off
 - **WHEN** `CXXFLAGS=-w` is set, a source has a warning, and `devflow4qt check build` runs
