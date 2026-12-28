@@ -1,0 +1,100 @@
+# The combinations for tests/test_check_rules.py: the arguments of `check` and the states
+# of a project that can act on each other. No result is written here or in check.tsv: every
+# row has to keep the general rules of tests/check_rules.py, and what becomes of each step
+# follows from a small model in the test.
+#
+# check.tsv is made in this folder with PICT (https://github.com/microsoft/pict) and is
+# never changed by hand. The full check runs it, so it is small, in four parts:
+# 1. each value once, also each wrong one in a row of its own;
+# 2. each value once in a run in which every step can pass;
+# 3. all pairs of what decides what becomes of the steps: the other values are usual ones;
+# 4. all pairs of what leaves a step out of a whole run.
+# PICT warns of constraints that name a value which `sed` has taken out.
+#
+#   works='s/, ~[^,]*//g
+#       s/^STEPS: .*/STEPS: -, all/
+#       s/^FORMAT: .*/FORMAT: fits/
+#       s/^TIDY: .*/TIDY: clean, noerror/
+#       s/^FINDING: .*/FINDING: none/
+#       s/^SOURCE: .*/SOURCE: clean/
+#       s/^TESTS: .*/TESTS: pass/
+#       s/^PRESET: .*/PRESET: -, strict, asan, other/
+#       s/^DEFINE: .*/DEFINE: -, one, no_werror/
+#       s/^FOLDERS: .*/FOLDERS: none, earlier/
+#       s/^PLACE: .*/PLACE: repo, below/'
+#   decides='s/^PRESET: .*/PRESET: -/
+#       s/^DEFINE: .*/DEFINE: -/
+#       s/^FOLDERS: .*/FOLDERS: earlier/
+#       s/^CALLER: .*/CALLER: -/
+#       s/^PLACE: .*/PLACE: repo/
+#       s/^OUTPUT: .*/OUTPUT: pipes/
+#       s/^VERBOSE: .*/VERBOSE: off/
+#       s/^CWD: .*/CWD: project/
+#       s/, ~[^,]*//g
+#       s/^STEPS: .*/STEPS: -, tidy, two, backwards/
+#       s/^FORMAT: .*/FORMAT: fits, differs, off/
+#       s/^TIDY: .*/TIDY: clean, noerror, off/'
+#   leaves='s/, ~[^,]*//g
+#       s/^STEPS: .*/STEPS: -/
+#       s/^FORMAT: .*/FORMAT: fits, off, none/
+#       s/^TIDY: .*/TIDY: clean, off, none/
+#       s/^FINDING: .*/FINDING: none/
+#       s/^SOURCE: .*/SOURCE: clean/
+#       s/^TESTS: .*/TESTS: pass, none, debug/
+#       s/^PRESET: .*/PRESET: -/
+#       s/^DEFINE: .*/DEFINE: -/
+#       s/^FOLDERS: .*/FOLDERS: earlier/
+#       s/^CALLER: .*/CALLER: -/
+#       s/^PLACE: .*/PLACE: repo, bare/
+#       s/^OUTPUT: .*/OUTPUT: pipes/
+#       s/^VERBOSE: .*/VERBOSE: off/
+#       s/^CWD: .*/CWD: project/'
+#   sed -e "$works" check.pict > /tmp/check-works.pict
+#   sed -e "$decides" check.pict > /tmp/check-decides.pict
+#   sed -e "$leaves" check.pict > /tmp/check-leaves.pict
+#   { pict check.pict /o:1
+#     pict /tmp/check-works.pict /o:1 | tail -n +2
+#     pict /tmp/check-decides.pict | tail -n +2
+#     pict /tmp/check-leaves.pict | tail -n +2; } > check.tsv
+#
+# All pairs of all values are `pict check.pict` (run once by hand). No option /r, so that
+# the same model gives the same table. `~` marks a wrong value: a row has at most one,
+# because it hides the other values of its row. PICT takes such a value without the `~` in
+# a constraint, and says nothing about one that is written with it.
+#
+# STEPS: the names of the steps: none; one; `test build`, in the wrong order; `asan asan`;
+# `clang-tidy format`; all five, as a CI names them; a name that is none.
+STEPS: -, format, build, test, asan, tidy, backwards, twice, two, all, ~wrong
+# .clang-format: the files fit it; one does not; it switches all off; none; broken.
+FORMAT: fits, differs, off, none, ~broken
+# .clang-tidy: one check; its finding is no error; every check off; none; an unknown key.
+TIDY: clean, noerror, off, none, ~broken
+# Where the check has something to find.
+FINDING: none, source, header
+# The source: clean; a warning of GCC; an error; an error only without NDEBUG.
+SOURCE: clean, warning, error, debug_error
+# The tests: pass; none at all; one fails; only for the configuration Debug; lose memory.
+TESTS: pass, none, fail, debug, leak
+# Presets of the project: none; `strict-gcc`; `asan` with its sanitizers; `asan` without;
+# one of another name.
+PRESET: -, strict, asan, asan_bare, other
+# -D: none; a variable; warnings are no errors; flags that drop those of the sanitizers; a
+# wrong one.
+DEFINE: -, one, no_werror, flags, ~broken
+# build/check: nothing; folders of an earlier check; files of somebody else in `asan`; a
+# link in the place of `strict-gcc`.
+FOLDERS: none, earlier, ~foreign, ~link
+# The variables of the caller that do not count, in groups.
+CALLER: -, flags, sanitizer, gtest
+# The project in its repository, in a folder below it, or without git.
+PLACE: repo, below, bare
+# `both`: standard output and standard error go into one pipe.
+OUTPUT: pipes, both
+VERBOSE: off, on
+CWD: project, inside, away
+
+IF [FORMAT] = "broken" THEN [STEPS] IN {"-", "format", "two", "all"} AND [PLACE] <> "bare";
+IF [TIDY] = "broken" THEN [STEPS] IN {"-", "tidy", "two", "all"} AND [PLACE] <> "bare";
+# Such a folder counts only for a run that builds there.
+IF [FOLDERS] = "foreign" THEN [STEPS] IN {"-", "asan", "twice", "all"};
+IF [FOLDERS] = "link" THEN [STEPS] IN {"-", "build", "test", "tidy", "backwards", "two", "all"};

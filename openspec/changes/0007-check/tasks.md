@@ -37,7 +37,7 @@ In every task the tests come first and fail before their code is there. Each sce
 ## 4. Documents and wider tests
 
 - [x] 4.1 `docs/project-interface.md`, `README.md`, `CHANGELOG.md`, the overview of the tool, which says that it removes no build folder, the help of `format` and of `--jobs`
-- [ ] 4.2 `tests/check_rules.py`, and a table of PICT with all options, the steps and the states of a project that keeps these rules
+- [x] 4.2 `tests/check_rules.py`, and a table of PICT with all options, the steps and the states of a project that keeps these rules
 - [x] 4.3 The CI checks a sample project
 - [ ] 4.4 Every scenario has its test, the coverage of lines and branches is above 95 %
 - [ ] 4.5 Agents that know only `--help` try the command
