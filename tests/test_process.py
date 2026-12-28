@@ -8,6 +8,7 @@ import os
 import re
 import resource
 import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -222,6 +223,102 @@ def test_untold_values(capfd: pytest.CaptureFixture[str], tmp_path: Path) -> Non
     assert capfd.readouterr() == ("s3c 2\n", "env B=2 sh -c 'echo $A $B'\n")
     alone = Command(program, tmp_path, {"A": ("s3c",)}, untold=("A",))
     assert alone.text() == "sh -c 'echo $A $B'"
+
+
+# --- The variables of the caller that do not count
+
+# The caller has set the first one, the second one to nothing, and not the third one.
+IGNORED = ("CXXFLAGS", "LDFLAGS", "GTEST_FILTER")
+SHOWS_IGNORED = (
+    "sh",
+    "-c",
+    'echo "${CXXFLAGS-none},${LDFLAGS-none},${GTEST_FILTER-none},$CCACHE_DISABLE"',
+)
+
+
+@pytest.fixture
+def ignored(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """What `ignore_of_caller()` says in a run of the tool, for as long as this lasts."""
+    monkeypatch.setenv("CXXFLAGS", "-w")
+    monkeypatch.setenv("LDFLAGS", "")
+    for name in ("GTEST_FILTER", "CCACHE_DISABLE"):
+        monkeypatch.delenv(name, raising=False)
+    with stop_by_signals():
+        yield process.ignore_of_caller(IGNORED, {"CCACHE_DISABLE": "1"})
+
+
+def test_variables_that_do_not_count(ignored: list[str]) -> None:
+    """The tool itself does not see them either, so it cannot decide by them."""
+    assert ignored == ["CXXFLAGS"]
+    assert [os.environ.get(name) for name in (*IGNORED, "CCACHE_DISABLE")] == [
+        None,
+        None,
+        None,
+        "1",
+    ]
+
+
+@pytest.mark.usefixtures("ignored")
+@pytest.mark.parametrize(
+    ("changes", "text", "values"),
+    [
+        ({}, "-u CXXFLAGS -u LDFLAGS CCACHE_DISABLE=1", "none,none,none,1\n"),
+        # The command itself wins, as with the variables of a preset.
+        (
+            {"CXXFLAGS": ("-g",), "A": ("x",)},
+            "-u LDFLAGS CXXFLAGS=-g CCACHE_DISABLE=1 A=x",
+            "-g,none,none,1\n",
+        ),
+        (
+            {"LDFLAGS": None, "CCACHE_DISABLE": None},
+            "-u CXXFLAGS -u LDFLAGS -u CCACHE_DISABLE",
+            "none,none,none,\n",
+        ),
+    ],
+)
+def test_the_line_without_these_variables(
+    changes: Mapping[str, Value | None],
+    text: str,
+    values: str,
+    capfd: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """It does the same in the shell of the caller, which still has them."""
+    command = Command(SHOWS_IGNORED, tmp_path, changes)
+    assert run(command, Output()) == 0
+    out, line = capfd.readouterr()
+    assert (out, line) == (values, f"env {text} {shlex.join(SHOWS_IGNORED)}\n")
+    of_the_caller = {**os.environ, "CXXFLAGS": "-w", "LDFLAGS": ""}
+    del of_the_caller["CCACHE_DISABLE"]
+    pasted = subprocess.check_output(["sh", "-c", line], env=of_the_caller, text=True)
+    assert pasted == values
+
+
+@pytest.mark.usefixtures("ignored")
+def test_an_untold_value_of_such_a_variable(tmp_path: Path) -> None:
+    """The user has to set it before the line is pasted, so the line leaves it alone."""
+    command = Command(("make",), tmp_path, {"CXXFLAGS": ("s3c",)}, untold=("CXXFLAGS",))
+    assert command.text() == "env -u LDFLAGS CCACHE_DISABLE=1 make"
+
+
+@pytest.mark.usefixtures("ignored")
+def test_a_question_without_these_variables(tmp_path: Path) -> None:
+    question = Command(SHOWS_IGNORED, tmp_path)
+    for answer in (ask(question), ask_with_lock(question)):
+        assert answer.stdout == "none,none,none,1\n"
+
+
+def test_the_variables_count_again_after_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("CXXFLAGS", "-w")
+    monkeypatch.delenv("CCACHE_DISABLE", raising=False)
+    before = dict(os.environ)
+    with stop_by_signals():
+        process.ignore_of_caller(IGNORED, {"CCACHE_DISABLE": "1"})
+        assert os.environ != before
+    assert os.environ == before
+    assert Command(("make",), tmp_path).text() == "make"
 
 
 # --- The start of a program
@@ -1410,6 +1507,54 @@ def test_a_question_about_a_file(tmp_path: Path) -> None:
     command = Command(("sh", "-c", "sleep 0.3; cat"), tmp_path)
     with (tmp_path / "text").open("rb") as file:
         assert ask_bytes(command, stdin=file).stdout == text
+
+
+def is_unlocked(folder: Path) -> bool:
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(descriptor)
+    return True
+
+
+def test_a_question_in_bytes_keeps_the_lock(mark: str, tmp_path: Path) -> None:
+    """Also when the tool is killed: it has no keeper that would end the program."""
+    script = """
+import fcntl, os, sys
+from pathlib import Path
+
+from devflow4qt.process import Command, ask_bytes
+
+folder = os.open(".", os.O_RDONLY)
+fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+ask_bytes(Command(tuple(sys.argv[1:]), Path.cwd()), lock=folder)
+"""
+    program = 'echo > ready; exec sleep "$0"'
+    arguments = (sys.executable, "-c", script, "sh", "-c", program, mark)
+    with started(*arguments, cwd=tmp_path) as tool:
+        wait_until(lambda: (tmp_path / "ready").exists() or tool.poll() is not None)
+        tool.kill()
+        tool.wait(LIMIT_S)
+        (left,) = marked(mark)
+        assert not is_unlocked(tmp_path)
+        os.kill(left, signal.SIGKILL)
+        wait_until(lambda: is_unlocked(tmp_path))
+
+
+def test_the_open_files_of_a_question_in_bytes(tmp_path: Path) -> None:
+    """The three streams, the lock if there is one, and the folder that `ls` opens."""
+
+    def open_files(lock: int | None) -> set[int]:
+        answer = ask_bytes(Command(("ls", "/proc/self/fd"), tmp_path), lock=lock)
+        return set(map(int, answer.stdout.split()))
+
+    with (tmp_path / "lock").open("w") as file:
+        lock = file.fileno()
+        assert open_files(None) == {0, 1, 2, 3}
+        assert open_files(lock) == {0, 1, 2, lock, 4 if lock == 3 else 3}
 
 
 @pytest.mark.parametrize("script", [JOBS, STUBBORN], ids=["jobs", "stubborn"])

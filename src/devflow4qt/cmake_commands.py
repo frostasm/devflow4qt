@@ -12,12 +12,12 @@ from devflow4qt.defines import define_options, values_of
 from devflow4qt.foretell import tell_unknown_program
 from devflow4qt.found import Found
 from devflow4qt.missing import COMPILERS
-from devflow4qt.output import Output
+from devflow4qt.output import Output, shown
 from devflow4qt.process import Command, Value, ask
 from devflow4qt.programs import Program
 from devflow4qt.qt import FOLDER_VARIABLES, names_of_other_qts
 from devflow4qt.qt_choice import Choice, KeptQt
-from devflow4qt.sanitizers import sanitizer_variables
+from devflow4qt.sanitizers import gcc_variables, sanitizer_variables
 
 # The variables of CMake for the settings of a new folder, beside `GENERATOR`.
 BUILD_TYPE: Final = "CMAKE_BUILD_TYPE"
@@ -30,7 +30,7 @@ _CONFIGURATIONS: Final = "CMAKE_CONFIGURATION_TYPES"
 
 # What lets CMake and Ninja print less when nobody watches.
 LOG_LEVEL: Final = "--log-level=NOTICE"
-_QUIET: Final = ("--", "--quiet")
+_QUIET: Final = "--quiet"
 _QUIET_NINJA: Final = (1, 11)  # the first version that has --quiet
 
 
@@ -120,7 +120,7 @@ def build_command(
 def quiet_options(
     program: BuildProgram, ninja: Program, project: Path, output: Output
 ) -> tuple[str, ...]:
-    """Return the options with which a build prints less when nobody watches.
+    """Return the options of a build program that prints less when nobody watches.
 
     Args:
         program: The build program.
@@ -130,8 +130,32 @@ def quiet_options(
             the program has such an option; then there are none.
     """
     if output.short and _can_be_quiet(program, ninja, project, output):
-        return _QUIET
+        return (_QUIET,)
     return ()
+
+
+def go_on_options(program: BuildProgram, failures: int = 20) -> tuple[str, ...]:
+    """Return the options of a build program that goes on after an error, if it is Ninja.
+
+    Args:
+        program: The build program.
+        failures: How many commands may fail before it ends.
+    """
+    return ("-k", str(failures)) if program.generator == NINJA_GENERATOR else ()
+
+
+def tell_unknown_go_on(place: Path, output: Output) -> None:
+    """Say that nobody knows yet whether a build will go on after an error.
+
+    Args:
+        place: Its folder.
+        output: Where the notice goes.
+    """
+    options = " ".join(go_on_options(BuildProgram(NINJA_GENERATOR, "")))
+    output.unknown(
+        f"whether the command that builds {shown(place)} has {options} behind --, with "
+        "which Ninja goes on after an error"
+    )
 
 
 def configured_program(folder: Path, model: Model) -> BuildProgram:
@@ -287,13 +311,18 @@ def _settings(
     Args:
         chosen: What is built.
         found: What is in its folder.
-        there: The variables that have a value without the tool; an empty one is none.
+        there: The variables that have a value without the tool. An empty one is none,
+            unless the command makes this build for itself.
         program: What has to build the folder.
     """
     options: list[str] = []
     settings: dict[str, str] = {}
+    named = {name for name, value in there.items() if value}
     if not found.keeps_settings:
         settings = {BUILD_TYPE: chosen.build_type, _RUN_PATH: "ON"}
+        if own := chosen.filled_by:
+            settings |= {BUILD_TYPE: own.build_type, **own.defaults}
+            named = set(there)
     if program.generator != there.get(GENERATOR, ""):
         options += ["-G", program.generator]
     if program.path != there.get(_BUILD_PROGRAM, ""):
@@ -301,7 +330,7 @@ def _settings(
     return options + [
         f"-D{name}={value}"
         for name, value in settings.items()
-        if value and not there.get(name)
+        if value and name not in named
     ]
 
 
@@ -322,6 +351,8 @@ def _configure_variables(
     variables = dict(chosen.variables)
     if chosen.is_sanitized and not found.keeps_settings:
         variables |= sanitizer_variables(options)
+    elif chosen.filled_by and chosen.filled_by.prefers_gcc:
+        variables |= gcc_variables(options, chosen.preset)
     return variables | qt.variables
 
 

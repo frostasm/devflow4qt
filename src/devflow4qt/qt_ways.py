@@ -93,7 +93,9 @@ def _way_by_the_preset(arguments: Arguments, chosen: Build, wanted: str) -> str:
         chosen: What is built.
         wanted: The Qt that the preset has to name.
     """
-    name = f"name {wanted} in the preset {arguments.preset!r}"
+    # Not that of the arguments: a command with builds of its own has none.
+    preset = chosen.preset.name if chosen.preset else arguments.preset
+    name = f"name {wanted} in the preset {preset!r}"
     defines = defines_without_qt(arguments.defines, chosen.project)
     arguments = replace(arguments, qt_path=None, defines=defines)
     if line := remove_and(chosen, arguments):

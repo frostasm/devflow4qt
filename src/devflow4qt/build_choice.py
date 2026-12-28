@@ -2,7 +2,7 @@
 
 import os
 import shlex
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -34,6 +34,34 @@ _PROGRAM_FOLDERS: Final = "CMAKE_PROGRAM_PATH"
 
 
 @dataclass(frozen=True)
+class OwnBuild:
+    """A build that a command makes for itself, in a folder that the tool keeps for it.
+
+    `--preset` does not know it, but a preset of the project with its name counts, with
+    everything but its folder.
+
+    Attributes:
+        name: Its name.
+        place: Its folder below `build/`, from the folder of the project.
+        build_type: Its build type.
+        defaults: The variables of CMake that it sets, with their values.
+        fills_preset: Whether the build type, the variables and the compiler also count
+            for what a preset leaves open; otherwise a preset counts as it is.
+        is_sanitized: Whether it gets the sanitizers of the build asan of the tool, when
+            there is no preset.
+        prefers_gcc: Whether it takes GCC when nobody names a compiler.
+    """
+
+    name: str
+    place: Path
+    build_type: str
+    defaults: Mapping[str, str]
+    fills_preset: bool
+    is_sanitized: bool
+    prefers_gcc: bool
+
+
+@dataclass(frozen=True)
 class Build:
     """What a run builds.
 
@@ -46,6 +74,7 @@ class Build:
         preset: The preset of the project; None for a build of the tool.
         variables: The variables that configuring gets besides those of the caller.
         tool_build: The name of the build of the tool; empty with a preset.
+        own: The build that the command makes for itself; None for one of the user.
     """
 
     project: Path
@@ -54,6 +83,7 @@ class Build:
     preset: Preset | None = None
     variables: Mapping[str, Value] = field(default_factory=dict)
     tool_build: str = ""
+    own: OwnBuild | None = None
 
     @property
     def folder(self) -> Path:
@@ -63,7 +93,19 @@ class Build:
     @property
     def is_sanitized(self) -> bool:
         """Whether its programs have to report their errors while they run."""
+        if self.own:
+            return self.own.is_sanitized and self.preset is None
         return self.tool_build == _SANITIZED_BUILD
+
+    @property
+    def filled_by(self) -> OwnBuild | None:
+        """The build of the command whose settings count where nobody names others.
+
+        None for a build of the user, and for a preset that counts as it is.
+        """
+        if self.own and self.preset and not self.own.fills_preset:
+            return None
+        return self.own
 
 
 def choose_build(
@@ -88,30 +130,16 @@ def choose_build(
     """
     variables = variables_for_presets(ninja)
     origin = "the default" if name == DEFAULT_BUILD else "named by --preset"
-    is_there = cmake.exists()
-    preset = None
-    if is_there:
-        preset = ask_preset(cmake, project, name, variables, output)
+    preset, lines = _find_preset(
+        name, _BUILD_TYPES, project, cmake, variables=variables, output=output
+    )
     if preset:
-        if preset.untold:
-            output.notice(
-                "the printed commands of CMake and CTest that follow the one for "
-                "configuring leave out "
-                f"{', '.join(preset.untold)} of the preset {name!r}, because it is not "
-                "certain which variables of the caller are in the values; set them "
-                "yourself when you paste one"
-            )
         place = preset.folder
         if place.is_relative_to(project):
             relative = place.relative_to(project)
             place = place if str(relative).startswith(_MISREAD) else relative
         output.detail(f"preset {name!r} in {shown(place)} ({origin})")
         return Build(project, place, preset=preset, variables=variables)
-    lines = (
-        list_presets(cmake, project, variables, output)
-        if is_there
-        else presets_in_files(name, _BUILD_TYPES, project, output)
-    )
     if lines is None:
         return None
     presets = ", ".join(map(shown, lines))
@@ -131,6 +159,83 @@ def choose_build(
         f"no preset; the build {name} that the tool defines, in {place} ({origin})"
     )
     return Build(project, place, _BUILD_TYPES[name], tool_build=name)
+
+
+def choose_own_build(
+    own: OwnBuild, project: Path, cmake: Path, ninja: Path, output: Output
+) -> Build | None:
+    """Return a build of the command, with the preset of the project that has its name.
+
+    Args:
+        own: The build.
+        project: The folder of the project.
+        cmake: As for `choose_build()`, as the others are.
+        ninja: The Ninja of the tool.
+        output: Where the notices go.
+
+    Returns:
+        The build; None as for `choose_build()`.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        ToolError: The presets or this one are wrong.
+    """
+    name, place = own.name, own.place
+    variables = variables_for_presets(ninja)
+    preset, others = _find_preset(
+        name, (name,), project, cmake, variables=variables, output=output
+    )
+    if preset:
+        output.detail(f"preset {name!r} in {place}")
+        return Build(project, place, preset=preset, variables=variables, own=own)
+    if others is None:
+        return None
+    if others:
+        output.notice(
+            f"no preset of the project is named {name}, so {place} is built without "
+            f"one, and the others do not count: {', '.join(map(shown, others))}"
+        )
+    output.detail(f"no preset; the build {name} of this command, in {place}")
+    return Build(project, place, own.build_type, tool_build=name, own=own)
+
+
+def _find_preset(
+    name: str,
+    builds: Collection[str],
+    project: Path,
+    cmake: Path,
+    *,
+    variables: Mapping[str, Value],
+    output: Output,
+) -> tuple[Preset | None, list[str] | None]:
+    """Return the preset with a name, and without one what the project has instead.
+
+    Args:
+        name: The name.
+        builds: The names that are a build also without a preset.
+        project: The folder of the project.
+        cmake: The program CMake, which a dry run may not have installed.
+        variables: Those that configuring with a preset gets.
+        output: Where the notices go.
+
+    Returns:
+        The preset or None, and the other presets for a message. These are None when only
+        CMake can say whether there is such a preset, and a dry run has not installed it.
+    """
+    if not cmake.exists():
+        return None, presets_in_files(name, builds, project, output)
+    preset = ask_preset(cmake, project, name, variables, output)
+    if preset is None:
+        return None, list_presets(cmake, project, variables, output)
+    if preset.untold:
+        output.notice(
+            "the printed commands of CMake and CTest that follow the one for "
+            "configuring leave out "
+            f"{', '.join(preset.untold)} of the preset {name!r}, because it is not "
+            "certain which variables of the caller are in the values; set them "
+            "yourself when you paste one"
+        )
+    return preset, []
 
 
 def tell_values_for_one_run(

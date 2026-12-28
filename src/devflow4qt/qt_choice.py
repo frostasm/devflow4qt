@@ -35,7 +35,7 @@ _OF_QT6, _OF_EITHER = FOLDER_VARIABLES
 # others can name a Qt 5.
 _LEAD_TO_A_QT: Final = (_OF_QT6, ROOT_VARIABLES[0])
 # What helps after a refusal, when no command can be offered.
-_OR_NONE: Final = "name one that it accepts, or none"
+_NAME_ONE: Final = "name one that it accepts"
 
 
 class QtRefusedError(ToolError):
@@ -51,11 +51,14 @@ class Choice:
             empty when nobody has named a Qt.
         path: `--qt-path` as an absolute path in which links stay; None without it.
         of_preset: What the preset names in a run without options.
+        is_optional: Whether CMake may also take no Qt at all, because the user has named
+            none for this build.
     """
 
     expected: Sequence[Named]
     path: Path | None
     of_preset: Sequence[Named] = ()
+    is_optional: bool = False
 
     @property
     def is_direct(self) -> bool:
@@ -69,7 +72,16 @@ class Choice:
     @property
     def certain(self) -> Named | None:
         """The Qt that CMake has to take; None when that is open before it runs."""
-        return self.expected[0] if self.is_direct else None
+        return self.expected[0] if self.is_direct and not self.is_optional else None
+
+    @property
+    def what_helps(self) -> str:
+        """What helps when the project does not take the named Qt."""
+        return (
+            f"{_NAME_ONE} with --qt-path"
+            if self.is_optional
+            else f"{_NAME_ONE}, or none"
+        )
 
     @property
     def variables(self) -> dict[str, Value]:
@@ -370,7 +382,7 @@ def check_taken(
     elif len(taken) > 1:
         helps = "name one of them with --qt-path"
     else:
-        helps = (offer(failed) if failed and too_old else None) or _OR_NONE
+        helps = (offer(failed) if failed and too_old else None) or choice.what_helps
     command = again() if choice.is_direct and not too_old else None
     if command and (line := offered(command)):
         helps += f"; if cmake_minimum_required of the project is below 3.12, run{line}"
@@ -432,7 +444,7 @@ def no_qt_found(
     if choice.is_direct:
         status, wanted = Status.FAILED, _not_accepted(choice, wanted)
         too_old = searches.rules_out(choice.expected[0].qt)
-        helps = (offer(request) if too_old else None) or _OR_NONE
+        helps = (offer(request) if too_old else None) or choice.what_helps
     else:
         status = Status.MISSING
         helps = offer(request) or (
@@ -460,7 +472,7 @@ def _problem(
         if not choice.expected or choice.names(taken[0]):
             return None
         reason = f"CMake has taken {taken[0]} for {place}"
-    elif configured and choice.is_direct:
+    elif configured and choice.certain:
         reason = f"CMake has configured {place} without Qt 6"
     else:
         return None

@@ -10,6 +10,7 @@ from devflow4qt.build_choice import Build
 from devflow4qt.cmake import Model
 from devflow4qt.defines import name_and_value
 from devflow4qt.output import Output, shown
+from devflow4qt.presets import Preset
 from devflow4qt.process import Value, Variable
 
 # What a new cache of `asan` gets, and what each of its targets is searched for.
@@ -31,7 +32,7 @@ _NOT_UNDEFINED: Final = frozenset(
 _NOT_UNDEFINED_FAMILIES: Final = ("cfi", "memtag")
 _CXX_LANGUAGE: Final = "CXX"
 _CHECKED_LANGUAGES: Final = ("C", _CXX_LANGUAGE)  # as CMake names them
-# The compilers that `asan` takes, by the variables with which a caller names others.
+# The compilers that the tool prefers, by the variables with which a caller names others.
 _GCC: Final = {"CC": "gcc", "CXX": "g++"}
 # The variables of CMake that name a compiler, or can do so.
 _COMPILERS: Final = (
@@ -41,19 +42,38 @@ _COMPILERS: Final = (
 )
 
 
+def gcc_variables(
+    options: Sequence[str], preset: Preset | None = None
+) -> dict[str, Value]:
+    """Return the variables by which a new cache gets GCC.
+
+    Args:
+        options: The options of CMake for configuring, which can name a compiler.
+        preset: The preset, whose variables of both kinds can do so too.
+
+    Returns:
+        The variables; none when somebody names a compiler, or when GCC is not there.
+    """
+    # A compiler of the caller counts; an empty variable names none, also for CMake.
+    # Another one beside it would bring its own version of the sanitizers.
+    names = {name_and_value(option.removeprefix("-D"))[0] for option in options}
+    environment = dict(os.environ)
+    if preset:
+        names |= preset.values.keys() | preset.environment.keys()
+        environment |= preset.environment
+    named = any(map(environment.get, _GCC)) or not names.isdisjoint(_COMPILERS)
+    if named or not all(map(shutil.which, _GCC.values())):
+        return {}
+    return {name: (compiler,) for name, compiler in _GCC.items()}
+
+
 def sanitizer_variables(options: Sequence[str]) -> dict[str, Value]:
     """Return the variables by which CMake makes a new cache with the sanitizers.
 
     Args:
         options: The options of CMake for configuring, which can name a compiler.
     """
-    variables: dict[str, Value] = {}
-    # A compiler of the caller counts; an empty variable names none, also for CMake.
-    # Another one beside it would bring its own version of the sanitizers.
-    names = {name_and_value(option.removeprefix("-D"))[0] for option in options}
-    named = any(map(os.environ.get, _GCC)) or not names.isdisjoint(_COMPILERS)
-    if not named and all(map(shutil.which, _GCC.values())):
-        variables = {name: (compiler,) for name, compiler in _GCC.items()}
+    variables = gcc_variables(options)
     flags = f"{_SANITIZE}={','.join(_SANITIZERS)} -fno-omit-frame-pointer"
     added = {"CFLAGS": flags, "CXXFLAGS": f"{flags} {_ASSERTIONS}", "LDFLAGS": flags}
     for name, more in added.items():

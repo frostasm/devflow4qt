@@ -53,25 +53,40 @@ class Owner(Enum):
     NOBODY = auto()
 
 
-def check_place(folder: Path, project: Path) -> None:
+def check_place(folder: Path, project: Path, *, is_own: bool = False) -> None:
     """Refuse a build folder at a place where the tool never builds.
 
     Args:
         folder: The build folder.
         project: The folder of the project.
+        is_own: Whether the command itself has chosen this place below `build/`. Then it
+            can be in a folder that the tool keeps for itself, but a link below `build/`
+            may not lead it elsewhere.
 
     Raises:
         ToolError: With links resolved, the folder is or holds the folder of the
-            project, or is in a folder that the tool keeps for itself.
+            project, or is in a folder that the tool keeps for itself; or there is such
+            a link.
     """
     place = real_path(folder)
+    if is_own:
+        builds = project / BUILDS
+        if place != real_path(builds) / folder.relative_to(builds):
+            link = next(
+                (p for p in (folder, *folder.parents) if p.is_symlink()), folder
+            )
+            raise ToolError(
+                f"{shown(link)} is a link, but a build of this command needs a folder "
+                "of its own there; remove the link",
+                Status.WRONG,
+            )
     if real_path(project).is_relative_to(place):
         raise ToolError(
             f"the build folder {shown(folder)} is or holds the folder of the project; "
             "choose another build folder, such as one below build/",
             Status.WRONG,
         )
-    for name in _RESERVED:
+    for name in () if is_own else _RESERVED:
         if place.is_relative_to(real_path(project / BUILDS / name)):
             raise ToolError(
                 f"the build folder {shown(folder)} is in {BUILDS}/{name} of the "

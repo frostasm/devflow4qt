@@ -1089,6 +1089,59 @@ def test_a_place_that_is_free(folder: str, tmp_path: Path) -> None:
     check_place(tmp_path / folder, made(tmp_path))
 
 
+OWN = "project/build/check/asan"
+LINKED_BUILDS = [a_folder("outside"), a_link("project/build", "outside")]
+
+
+@pytest.mark.parametrize("steps", [[], LINKED_BUILDS], ids=["build/", "a link to it"])
+def test_the_place_of_a_build_of_the_command(steps: list[Step], tmp_path: Path) -> None:
+    project = made(tmp_path, *steps)
+    check_place(tmp_path / OWN, project, is_own=True)
+    with pytest.raises(ToolError, match="keeps for itself"):
+        check_place(tmp_path / OWN, project)
+
+
+@pytest.mark.parametrize(
+    ("link", "steps"),
+    [
+        pytest.param(OWN, [a_link(OWN, "outside")], id="to nothing"),
+        pytest.param(
+            OWN, [a_folder("outside"), a_link(OWN, "outside")], id="to a folder"
+        ),
+        pytest.param(OWN, [a_link(OWN, "project")], id="to the project"),
+        pytest.param(OWN, [a_link(OWN, f"{OWN}-2")], id="to another build"),
+        pytest.param(
+            "project/build/check",
+            [a_folder("outside"), a_link("project/build/check", "outside")],
+            id="above it",
+        ),
+        pytest.param(
+            OWN, [*LINKED_BUILDS, a_link("outside/check/asan", "x")], id="in a link"
+        ),
+    ],
+)
+def test_a_link_at_the_place_of_a_build_of_the_command(
+    link: str, steps: list[Step], tmp_path: Path
+) -> None:
+    """A link would lead the build out of the folder that the tool keeps for it."""
+    project = made(tmp_path, *steps)
+    assert failure(lambda: check_place(tmp_path / OWN, project, is_own=True)) == (
+        Status.WRONG,
+        f"{tmp_path / link} is a link, but a build of this command needs a folder of "
+        "its own there; remove the link",
+    )
+
+
+def test_a_place_of_the_command_that_holds_the_project(tmp_path: Path) -> None:
+    project = tmp_path / "check/asan/project"
+    project.mkdir(parents=True)
+    (project / "build").symlink_to(tmp_path)
+    path = project / "build/check/asan"
+    status, message = failure(lambda: check_place(path, project, is_own=True))
+    assert status == Status.WRONG
+    assert message.startswith(f"the build folder {path} is or holds the folder of ")
+
+
 # The lock.
 
 

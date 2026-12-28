@@ -4,9 +4,9 @@ In every task the tests come first and fail before their code is there. Each sce
 
 ## 1. Cuts through what is there; `build`, `test`, `run` and `format` stay as they are
 
-- [ ] 1.1 `build.py`, `build_choice.py`, `folder.py`: `make()` in three parts, a build that a command brings along, its place, its lock
-- [ ] 1.2 `cmake_commands.py`, `sanitizers.py`: defaults below the preset and `-D`, the compiler, options for Ninja and Make
-- [ ] 1.3 `process.py`: variables of the caller that do not count, a lock for `ask_bytes()`
+- [x] 1.1 `build.py`, `build_choice.py`, `folder.py`: `make()` in three parts, a build that a command brings along, its place, its lock
+- [x] 1.2 `cmake_commands.py`, `sanitizers.py`: defaults below the preset and `-D`, the compiler, options for Ninja and Make
+- [x] 1.3 `process.py`: variables of the caller that do not count, a lock for `ask_bytes()`
 - [x] 1.4 `at_once.py`: the number of jobs, a call for each answer in the order of the questions, one while it waits
 - [x] 1.5 `formatting.py`, `sources.py`: choosing, looking at the settings and formatting as operations of one object; errors of their own for "no settings" and "no repository"; settings files without git; sources with a `.clang-tidy`
 - [x] 1.6 `check_result.py`: the states of a step, its line, the last line, the exit status, the command after a failure

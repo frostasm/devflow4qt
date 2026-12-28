@@ -85,10 +85,14 @@ class Command:
         return environment
 
     def text(self) -> str:
-        """Return the command for a POSIX shell in `folder`; a variable is only named."""
+        """Return the command for a POSIX shell in `folder`; a variable is only named.
+
+        The shell has the variables of the caller, also those that `ignore_of_caller()` has
+        taken out of this process, so the line changes them too.
+        """
         words = [shlex.quote(argument) for argument in self.args]
         removed, changed = [], []
-        for name, value in self.changes.items():
+        for name, value in {**_Caller.changes, **self.changes}.items():
             if name in self.untold:
                 continue
             if value is None:
@@ -149,9 +153,31 @@ _request: Final = _Request()
 
 
 class _Caller:
-    """What the caller has set, and `stop_by_signals()` changes for the whole run."""
+    """What the caller has set, and the tool changes for the whole run."""
 
     ignores_ended_programs = False
+    # By `ignore_of_caller()`, in the form of `Command.changes`.
+    changes: Mapping[str, Value | None] = {}
+
+
+def ignore_of_caller(names: Iterable[str], added: Mapping[str, str] = {}) -> list[str]:
+    """Take variables of the caller out of this process, and set others.
+
+    That holds until `stop_by_signals()` ends. Neither the tool nor a program that it
+    starts sees them, unless the command of the program sets one itself.
+
+    Args:
+        names: The variables of the caller that do not count.
+        added: The variables that this process gets instead, with their values.
+
+    Returns:
+        The names for which the caller had a value; an empty one is none.
+    """
+    there = {name: os.environ.pop(name) for name in names if name in os.environ}
+    os.environ.update(added)
+    set_by_the_tool = {name: (value,) for name, value in added.items()}
+    _Caller.changes = {**dict.fromkeys(there), **set_by_the_tool}
+    return [name for name, value in there.items() if value]
 
 
 @contextmanager
@@ -159,9 +185,11 @@ def stop_by_signals() -> Generator[None]:
     """Let Ctrl-C, SIGTERM and SIGHUP stop what runs inside, and then raise `Stopped`.
 
     A signal that was ignored before, as SIGHUP under `nohup`, stays ignored. After a stop
-    they all are: the tool is about to end, and another Ctrl-C must not disturb that.
+    they all are: the tool is about to end, and another Ctrl-C must not disturb that. What
+    `ignore_of_caller()` has changed inside is as before at the end.
     """
     text = ""
+    variables = dict(os.environ)
     limit_writing(limited=False)
     # Ignored by the caller, it would turn every status of a program into 0.
     before = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
@@ -177,6 +205,10 @@ def stop_by_signals() -> Generator[None]:
         text = stopped.text
         raise
     finally:
+        if _Caller.changes:
+            _Caller.changes = {}
+            os.environ.clear()
+            os.environ.update(variables)
         for number, handler in handlers.items():
             signal.signal(number, signal.SIG_IGN if _request.signal else handler)
         stopped_by, _request.signal = _request.signal, None
@@ -532,12 +564,20 @@ def ask_bytes(
     limit: float = QUESTION_LIMIT,
     helps: str = "try it again",
     stdin: IO[bytes] | int = subprocess.DEVNULL,
+    lock: int | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
-    """Do what `ask()` does without a lock, and leave the answer as it is.
+    """Do what `ask()` does without a keeper, and leave the answer as it is.
 
-    Nothing is decoded, and the ends of the lines stay. The arguments and the errors are
-    those of `ask()`; besides, `stdin` can be an open file that the program reads. Several
-    threads can ask at the same time.
+    Nothing is decoded, and the ends of the lines stay. The errors are those of `ask()`.
+    Several threads can ask at the same time.
+
+    Args:
+        command: As for `ask()`.
+        limit: As for `ask()`.
+        helps: As for `ask()`.
+        stdin: An open file that the program can read; by default its input is empty.
+        lock: An open folder with a lock. The program itself keeps it as long as it is
+            running, also when the tool is killed: then nothing ends the program.
     """
     _request.check()
     try:
@@ -548,6 +588,7 @@ def ask_bytes(
             stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            pass_fds=() if lock is None else (lock,),
             start_new_session=True,
         )
     except OSError as error:

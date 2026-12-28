@@ -64,6 +64,24 @@ def tell_unknown_preset(name: str, commands: Sequence[Command], output: Output) 
     )
 
 
+def tell_unknown_own_preset(
+    name: str, commands: Sequence[Command], output: Output
+) -> None:
+    """Say the same about a build of the command itself, whose folder is known.
+
+    Args:
+        name: The name of the build, and of a preset that would count for it.
+        commands: The commands of a real run without such a preset.
+        output: Where the notice goes.
+    """
+    output.unknown(
+        f"whether the project has a preset {name!r} for this computer, and its "
+        "variables, because this dry run has no CMake to ask; a real run then starts "
+        "these commands, the first one with what the preset leaves open: "
+        f"{' && '.join(command.text() for command in commands)}"
+    )
+
+
 def tell_unknown_program(output: Output) -> None:
     """Say that nobody knows yet whether the build program can be asked to print less."""
     output.unknown(
