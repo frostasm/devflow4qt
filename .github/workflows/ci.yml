@@ -46,6 +46,16 @@ jobs:
               printf 'int  a ;\n' >a.cpp
               uvx --from "$GITHUB_WORKSPACE"/dist/*.whl devflow4qt format >changed
               printf 'CMakeLists.txt\na.cpp\n' | diff - changed
+              # `check` installs its programs, and fails when a named step has nothing to do.
+              printf '%s\n' 'cmake_minimum_required(VERSION 3.21)' \
+                'project(sample LANGUAGES CXX)' 'enable_testing()' \
+                'add_executable(sample a.cpp)' 'add_test(NAME sample COMMAND sample)' \
+                >CMakeLists.txt
+              echo 'int main() { return 0; }' >a.cpp
+              echo "Checks: 'bugprone-*'" >.clang-tidy
+              uvx --from "$GITHUB_WORKSPACE"/dist/*.whl devflow4qt format
+              uvx --from "$GITHUB_WORKSPACE"/dist/*.whl devflow4qt check \
+                format build test asan clang-tidy
           # The tests with the mark `qt` need two real Qts: Ubuntu's, with the QML modules
           # that Qt Quick Test loads, and one of the official installer, of which the
           # other archives are not used. Only this group pays for the downloads.
