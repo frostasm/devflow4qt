@@ -7,9 +7,10 @@ from contextlib import AbstractContextManager, ExitStack
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
-from typing import Final, cast, override
+from typing import Final, cast
 
 from devflow4qt import check_builds, check_folders
+from devflow4qt.analyzing import ClangTidyPart
 from devflow4qt.check_builds import (
     AsanPart,
     BuildPart,
@@ -41,7 +42,7 @@ from devflow4qt.output import (
     shown,
 )
 from devflow4qt.process import stop_if_asked
-from devflow4qt.sources import Kind, select_for
+from devflow4qt.sources import Kind
 from devflow4qt.suggest import Arguments, offered, suggest
 
 SUMMARY: Final = "run the checks of the project, and say what has passed"
@@ -200,7 +201,7 @@ def _parts(
         BuildPart(given, builds, output),
         TestPart(given, builds, output),
         AsanPart(given, builds, output),
-        _ClangTidy(project, output),
+        ClangTidyPart(project, given.jobs, builds, output),
     )
 
 
@@ -494,45 +495,3 @@ class _Format:
 
 def _all_left_out() -> LeftOutError:
     return LeftOutError("the settings leave out every file of the project")
-
-
-class _NotThere:
-    """A step that the tool does not have yet."""
-
-    folders: Sequence[str] = ()
-
-    def __init__(self, step: Step) -> None:
-        self.step = step
-
-    def choose(self) -> None:
-        """Have nothing to choose."""
-
-    def prepare(self) -> None:
-        """Say that there is no such step yet."""
-        raise LeftOutError("this version of the tool does not have it yet")
-
-    def needed(self) -> Iterable[Path]:
-        """Return nothing, because it never runs."""
-        return ()
-
-    def run(self, held: Held) -> str:
-        """Never be called."""
-        raise NotImplementedError
-
-
-class _ClangTidy(_NotThere):
-    """The step `clang-tidy`, which so far only knows whether the project wants it."""
-
-    def __init__(self, project: Path, output: Output) -> None:
-        super().__init__(Step.CLANG_TIDY)
-        self._project = project
-        self._output = output
-
-    @override
-    def choose(self) -> None:
-        """Choose the sources with settings."""
-        choose_files(
-            lambda: select_for(self._project, Kind.CLANG_TIDY, self._output),
-            Kind.CLANG_TIDY,
-            self._project,
-        )

@@ -420,18 +420,3 @@ def test_a_dry_run_without_the_formatters(tool: Tool, tmp_path: Path) -> None:
     assert end(result) == (0, last)
     assert not data.exists()
     assert snapshot(project) == before
-
-
-def test_the_step_clang_tidy_is_not_there_yet(tool: Tool, tmp_path: Path) -> None:
-    """It says so, and is not taken for something that has passed."""
-    files = {**FORMATTED, ".clang-tidy": "Checks: 'bugprone-*'\n"}
-    project = git_project(tmp_path / "demo", files)
-    result = tool("check", cwd=project)
-    reason = "this version of the tool does not have it yet"
-    assert f"devflow4qt: clang-tidy was left out: {reason}" in result.err.splitlines()
-    named = tool("check", "clang-tidy", cwd=project)
-    assert end(named) == (2, f"devflow4qt: the step clang-tidy cannot run: {reason}")
-    assert end(result) == (
-        0,
-        "devflow4qt: 2 steps passed; test, asan and clang-tidy were left out",
-    )

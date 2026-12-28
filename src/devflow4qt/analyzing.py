@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Final
 
 from devflow4qt.at_once import at_once, processors
-from devflow4qt.check_builds import Builds
+from devflow4qt.check_builds import STRICT, Builds
 from devflow4qt.check_folders import Held
 from devflow4qt.check_result import Step
 from devflow4qt.check_step import LeftOutError, choose_files
@@ -59,7 +59,7 @@ class ClangTidyPart:
     """
 
     step: Step = Step.CLANG_TIDY
-    folders: Sequence[str] = ("strict-gcc",)
+    folders: Sequence[str] = (STRICT,)
 
     def __init__(
         self, project: Path, jobs: int | None, builds: Builds, output: Output
