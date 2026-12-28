@@ -413,7 +413,7 @@ def test_presets_that_do_not_count(tool: Tool, plain: Path) -> None:
     assert result.status == 0, result.err
     assert notices(result.err) == [
         f"no preset of the project is named strict-gcc, so {STRICT} is built without "
-        'one, and the others do not count: "mine"'
+        'one, and the others do not count: "mine"; a preset of this name can have settings for it'
     ]
 
 
@@ -1016,7 +1016,7 @@ def test_a_preset_dev_in_another_folder(tool: Tool, plain: Path, new: Path) -> N
     )
     assert notices(result.err) == [
         f"no preset of the project is named strict-gcc, so {STRICT} is built without "
-        'one, and the others do not count: "dev"'
+        'one, and the others do not count: "dev"; a preset of this name can have settings for it'
     ]
 
 

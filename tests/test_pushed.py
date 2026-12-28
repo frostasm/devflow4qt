@@ -24,7 +24,7 @@ from tests.samples_push import (
 
 pytestmark = pytest.mark.usefixtures("home")
 
-WORK_TREE: Final = "the work tree"
+WORK_TREE: Final = "what is on the disk"
 NOT_THERE: Final = "2" * 40
 
 
@@ -223,13 +223,13 @@ def test_a_commit_that_is_not_there(
     tell(monkeypatch, told(NOT_THERE))
     assert failure(repo) == (
         Status.FAILED,
-        f"the runner of the hook says that {NOT_THERE} is pushed, but this clone has no "
+        f"the runner of the hook says that the push is for {NOT_THERE}, but this clone has no "
         "such commit; push a commit that is there",
     )
     tell(monkeypatch, told("", "refs/heads/none"))
     assert failure(repo) == (
         Status.FAILED,
-        "the runner of the hook says that refs/heads/none is pushed, but this clone has "
+        "the runner of the hook says that the push is for refs/heads/none, but this clone has "
         "no such commit; push a commit that is there",
     )
 
@@ -242,7 +242,7 @@ def test_a_tag_that_leads_to_no_commit(
     tell(monkeypatch, told(blob, "refs/tags/file"))
     status, message = failure(repo)
     assert status == Status.FAILED
-    assert f"{blob} is pushed, but this clone has no such commit" in message
+    assert f"the push is for {blob}, but this clone has no such commit" in message
 
 
 @pytest.mark.parametrize(

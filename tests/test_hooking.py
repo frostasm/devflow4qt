@@ -341,7 +341,7 @@ def test_a_commit_that_a_remote_has(tool: Tool, feat: Repository) -> None:
 def test_by_hand_without_anything_new(tool: Tool, repo: Repository) -> None:
     assert end(tool(*HOOK, cwd=repo.folder)) == said(
         0,
-        "nothing was looked at: the work tree has no new or changed line of C or C++",
+        "nothing was looked at: what is on the disk has no new or changed line of C or C++",
     )
 
 
@@ -484,7 +484,7 @@ def test_another_branch(tool: Tool, feat: Repository, stand_in: StandIn) -> None
     feat.git("switch", "--quiet", MAIN)
     assert end(push_of(tool, feat)) == said(
         1,
-        f"feat is pushed, but another commit is checked out{START}switch to it first "
+        f"this push is for feat, but another commit is checked out{START}switch to it first "
         "with git switch feat, and push again, or push from the worktree that has it",
     )
     assert stand_in.lines is None
@@ -500,7 +500,7 @@ def test_the_first_push_of_another_branch(
     env = told("", "refs/heads/topic", remote=f"file://{tmp_path}/other.git")
     assert end(tool(*HOOK, cwd=repo.folder, env=env)) == said(
         1,
-        f"topic is pushed, but another commit is checked out{START}switch to it first "
+        f"this push is for topic, but another commit is checked out{START}switch to it first "
         "with git switch topic, and push again, or push from the worktree that has it",
     )
 
@@ -769,7 +769,7 @@ def test_a_commit_that_is_not_there(tool: Tool, feat: Repository) -> None:
     commit = "2" * 40
     assert end(tool(*HOOK, cwd=feat.folder, env=told(commit))) == said(
         1,
-        f"the runner of the hook says that {commit} is pushed, but this clone has no "
+        f"the runner of the hook says that the push is for {commit}, but this clone has no "
         "such commit; push a commit that is there",
     )
 
@@ -873,7 +873,7 @@ def test_a_dry_run_for_a_push(tool: Tool, feat: Repository, stand_in: StandIn) -
     result = push_of(tool, feat, "--dry-run")
     assert result.err.splitlines() == [
         f"devflow4qt: {A} has new or changed lines",
-        "devflow4qt: a real run would fail: feat is pushed, but another commit is "
+        "devflow4qt: a real run would fail: this push is for feat, but another commit is "
         f"checked out{START}switch to it first with git switch feat, and push again, or "
         "push from the worktree that has it",
     ]

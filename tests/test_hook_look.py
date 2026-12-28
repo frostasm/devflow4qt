@@ -1002,7 +1002,7 @@ def test_the_last_line_of_a_success(result: dict[str, Any], line: str) -> None:
             "this is only about the commit 1234567890, because prek and pre-commit name "
             "one commit of a push",
         ),
-        (BY_HAND, "this is about the work tree"),
+        (BY_HAND, "this is about what is on the disk"),
     ],
     ids=["branch", "commit", "by hand"],
 )
@@ -1056,7 +1056,7 @@ def test_a_source_that_clang_cannot_read_in_an_old_folder(home: Path) -> None:
     with pytest.raises(ToolError) as error:
         last_line(result, BY_HAND, is_used_again=True)
     assert str(error.value) == (
-        f"{NOT_ALL}; {CORRECT}{CAN_BE_OLD}; this is about the work tree; {AGAIN}"
+        f"{NOT_ALL}; {CORRECT}{CAN_BE_OLD}; this is about what is on the disk; {AGAIN}"
     )
 
 
@@ -1073,6 +1073,6 @@ def test_a_command_that_does_not_fit_in_a_line(home: Path) -> None:
     with pytest.raises(ToolError) as error:
         about(result_of(["a.cpp"], errors=1), BY_HAND, cast("Made", made), given)
     assert str(error.value) == (
-        f"1 finding in the changed lines of 1 file; {SWITCH_OFF}; this is about the work "
-        "tree"
+        f"1 finding in the changed lines of 1 file; {SWITCH_OFF}; this is about what is "
+        "on the disk"
     )

@@ -169,7 +169,7 @@ CORRECTED: Final = "int *added() { return nullptr; }\n"
 NONE: Final = "no finding in the changed lines of 1 file"
 NONE_OF_TWO: Final = "no finding in the changed lines of 2 files"
 ONE: Final = f"1 finding in the changed lines of 1 file; {SWITCH_OFF}"
-OF_DISK: Final = "; this is about the work tree"
+OF_DISK: Final = "; this is about what is on the disk"
 AGAIN: Final = "; to look again before the next commit: devflow4qt hook pre-push"
 # After a push the command names the folder of the project too.
 AGAIN_OF_PUSH: Final = (

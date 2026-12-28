@@ -2,13 +2,16 @@
 
 import argparse
 import re
+import shlex
 from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Final
 
 from devflow4qt.output import Status, ToolError, shown
 
 _CMAKE_LISTS: Final = "CMakeLists.txt"
+_MOST_NAMED: Final = 3  # projects right below the current folder, in a hint
 # The pieces of CMake code that can hold a parenthesis or the text of a command.
 # A bracket opens a comment or an argument only at the start of a piece: inside of
 # an argument without quotes it is text, which `word` takes as a whole.
@@ -110,11 +113,28 @@ def _searched_project(start: Path) -> Path:
     where = shown(start)
     if len(folders) > 1:
         where += f" or above it, up to {shown(folders[-1])}"
+    helps = "name the folder of the project with --project FOLDER"
+    below = _projects_right_below(start)
+    if 0 < len(below) <= _MOST_NAMED:
+        choices = [f"--project {shlex.quote(name)}" for name in below]
+        helps = f"run again with {' or '.join(choices)}"
     raise ToolError(
-        f"no {_CMAKE_LISTS} with project() in {where}; "
-        "name the folder of the project with --project FOLDER",
-        Status.WRONG,
+        f"no {_CMAKE_LISTS} with project() in {where}; {helps}", Status.WRONG
     )
+
+
+def _projects_right_below(folder: Path) -> list[str]:
+    """Return the names of the folders in a folder that call `project()`, for a hint.
+
+    What cannot be read is left out, and so are hidden folders.
+    """
+    found = []
+    with suppress(OSError):
+        for path in sorted(folder.iterdir()):
+            with suppress(OSError):
+                if not path.name.startswith(".") and _calls(path):
+                    found.append(path.name)
+    return [name for name in found if name.isprintable()]
 
 
 def _searched_folders(start: Path) -> list[Path]:

@@ -143,7 +143,9 @@ def _other_commit(git: Git, push: Push) -> _Difference | None:
     helps = f"switch to it first with git switch {options}{_word(push.name)}, {_AGAIN}"
     if push.is_branch:  # git does not switch to a branch of another worktree
         helps += ", or push from the worktree that has it"
-    return _Difference(f"{name} is pushed, but another commit is checked out", helps)
+    return _Difference(
+        f"this push is for {name}, but another commit is checked out", helps
+    )
 
 
 def _changed_file(git: Git, *, at_end: bool) -> _Difference | None:

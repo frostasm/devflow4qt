@@ -7,7 +7,7 @@ from typing import Final, NamedTuple
 from devflow4qt.output import ToolError, shown
 from devflow4qt.sources import Git
 
-WORK_TREE: Final = "the work tree"
+WORK_TREE: Final = "what is on the disk"
 # The variables with which prek and pre-commit tell their hooks of a push. The commit from
 # which it begins is not among them: after a forced push each of the two names another one,
 # and for a new branch it can be much older than what the remotes have.
@@ -79,8 +79,8 @@ def _named_push(git: Git, told: dict[str, str]) -> Push:
     commit = git.commit(pushed)
     if commit is None:
         raise ToolError(
-            f"the runner of the hook says that {shown(pushed)} is pushed, but this clone "
-            "has no such commit; push a commit that is there"
+            f"the runner of the hook says that the push is for {shown(pushed)}, but this "
+            "clone has no such commit; push a commit that is there"
         )
     is_branch = branch.startswith(BRANCHES)
     name = branch.removeprefix(BRANCHES) if is_branch else commit[:_SHORT]

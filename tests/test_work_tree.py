@@ -115,7 +115,7 @@ def test_the_work_tree_of_the_pushed_commit(repo: Repository) -> None:
 def test_another_commit(repo: Repository) -> None:
     """The same files are not enough: what a build says can depend on the commit."""
     expected = (
-        f"feat is pushed, but another commit is checked out{START}switch to it first "
+        f"this push is for feat, but another commit is checked out{START}switch to it first "
         "with git switch feat, and push again, or push from the worktree that has it"
     )
     repo.git("switch", "--quiet", MAIN)
@@ -171,7 +171,7 @@ def test_the_command_for_another_commit(
 def test_a_head_without_a_commit(repo: Repository) -> None:
     repo.git("switch", "--quiet", "--orphan", "empty")
     assert same_refusal(repo).startswith(
-        "feat is pushed, but another commit is checked out"
+        "this push is for feat, but another commit is checked out"
     )
 
 

@@ -172,7 +172,8 @@ repos:
       - id: devflow4qt-pre-push
 ```
 
-`rev` is a tag of this repository, or the full hash of a commit as long as there is no release. `prek install`, once in each clone, installs both:
+`rev` is a tag of this repository, or the full hash of a commit as long as there is no release. `prek install`, once in each clone, installs both.
+A push needs a Qt: that of `build/dev`, which `devflow4qt build --qt-path FOLDER` chooses, or one that CMake finds by itself.
 
 | Command | What happens |
 |---|---|

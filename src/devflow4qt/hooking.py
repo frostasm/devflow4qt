@@ -72,15 +72,23 @@ line Checks: 'bugprone-*' is enough.
         - id: devflow4qt-format
         - id: devflow4qt-pre-push
 
-rev is the version of devflow4qt: a tag, or the full hash of a commit. This
-prints them: git ls-remote https://github.com/frostasm/devflow4qt
-Then install both hooks, once in each clone:
+rev is the version of devflow4qt: its newest tag, or the full hash of a commit
+as long as there is none. This prints them:
+
+  git ls-remote https://github.com/frostasm/devflow4qt
+
+Commit this file, so that everybody gets it. Then install both hooks, once in
+each clone:
 
   uv tool install prek
   prek install
 
 "pre-commit install" does the same, but needs the Python that the file names,
 3.12 or newer, on the computer; prek gets one by itself.
+
+A push configures the project, so it needs a Qt: that of build/dev, or one that
+CMake finds by itself. "devflow4qt build --qt-path FOLDER" chooses it for both,
+once in each clone, such as ~/Qt/6.8.3/gcc_64 for FOLDER.
 
 A project in a folder of the repository, here app, is named in both hooks. For
 a second project add both once more, with its folder:
@@ -140,8 +148,7 @@ need before they are compiled is built, such as generated headers, and it
 stays for the next push. The hook can empty this folder in any run, and you
 can delete it at any time when no hook is running. The tool changes nothing
 else in the project, and nothing in the repository. -D and --qt-path count
-only for one start; "devflow4qt build --qt-path FOLDER" chooses the Qt of a
-new build/dev, and so that of all pushes.
+only for one start.
 
 To push without this one hook, name it in SKIP:
 

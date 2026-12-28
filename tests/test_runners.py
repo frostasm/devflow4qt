@@ -443,7 +443,10 @@ def test_the_files_of_a_commit_are_formatted_in_one_run(make: Make) -> None:
     refused = project.commit()
     assert refused.status != 0
     runs = [line for line in refused.lines if line.startswith("devflow4qt: formatted")]
-    assert runs == ["devflow4qt: formatted 12 of 12 files"], refused.output
+    assert len(runs) == 1, refused.output
+    assert runs[0].startswith(
+        "devflow4qt: formatted 12 of 12 files; look at the change, "
+    )
 
 
 @pytest.mark.scenario("hook", "File with the name of an option")
@@ -513,7 +516,7 @@ def test_a_branch_that_is_not_checked_out_is_refused(make: Make) -> None:
     pushed = project.push(ORIGIN, "topic")
     assert pushed.status != 0
     assert (
-        "devflow4qt: topic is pushed, but another commit is checked out, and the hook "
+        "devflow4qt: this push is for topic, but another commit is checked out, and the hook "
         "looks at the files on the disk; switch to it first with git switch topic, and "
         "push again, or push from the worktree that has it"
     ) in pushed.lines

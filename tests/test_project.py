@@ -83,6 +83,29 @@ def test_a_folder_without_a_call_is_passed(tmp_path: Path) -> None:
     assert find_project(examples, None) == tmp_path
 
 
+@pytest.mark.parametrize(
+    ("names", "helps"),
+    [
+        (["app"], "run again with --project app"),
+        (["my app"], "run again with --project 'my app'"),
+        (["b", "a"], "run again with --project a or --project b"),
+        (["a", "b", "c", "d"], NAME_IT),
+    ],
+)
+def test_projects_right_below(names: list[str], helps: str, tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    write_lists(tmp_path / "data", "add_library(a)\n")
+    write_lists(tmp_path / "deep" / "er")
+    write_lists(tmp_path / ".hidden")
+    for name in names:
+        write_lists(tmp_path / name)
+    (tmp_path / "closed").mkdir(mode=0)
+    assert failure(tmp_path) == (
+        Status.WRONG,
+        f"no CMakeLists.txt with project() in {tmp_path}; {helps}",
+    )
+
+
 @pytest.mark.parametrize("make", [Path.mkdir, Path.touch], ids=["folder", "file"])
 def test_the_search_ends_at_the_first_git(
     make: Callable[[Path], None], tmp_path: Path

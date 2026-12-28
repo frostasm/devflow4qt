@@ -152,7 +152,11 @@ def options_of(root: Path, row: Row) -> list[str]:
 
 def whose(row: Row) -> str:
     """Return the end of a last line, which says what it is about."""
-    return "; this is about the work tree" if row["RUNNER"] == NOT_GIVEN else ONLY_FEAT
+    return (
+        "; this is about what is on the disk"
+        if row["RUNNER"] == NOT_GIVEN
+        else ONLY_FEAT
+    )
 
 
 class Situation:
@@ -219,7 +223,7 @@ def _before_the_lines(situation: Situation) -> Expected | None:
         return situation.stops(
             End.MISSING_COMMIT,
             Status.FAILED,
-            f"the runner of the hook says that {MISSING} is pushed, but this clone has "
+            f"the runner of the hook says that the push is for {MISSING}, but this clone has "
             "no such commit; push a commit that is there",
         )
     return None
@@ -229,7 +233,7 @@ def _before_the_settings(situation: Situation) -> Expected | None:
     """Return the end without new lines, or with other files than those of the push."""
     row, cwd = situation.row, situation.cwd
     if not situation.files:
-        what = FEAT if situation.is_push else "the work tree"
+        what = FEAT if situation.is_push else "what is on the disk"
         place = " in app" if row["PLACE"] == "below" else ""
         return situation.nothing(
             End.NOTHING_NEW, f": {what} has no new or changed line of C or C++{place}"
@@ -239,7 +243,7 @@ def _before_the_settings(situation: Situation) -> Expected | None:
         return situation.stops(
             End.OTHER_COMMIT,
             Status.FAILED,
-            f"{FEAT} is pushed, but another commit is checked out, {start}; switch to "
+            f"this push is for {FEAT}, but another commit is checked out, {start}; switch to "
             f"it first with git switch {FEAT}, and push again, or push from the worktree "
             "that has it",
         )
@@ -380,7 +384,7 @@ def _after_configuring(situation: Situation) -> Expected:
         # By hand, as the command is pasted, a new source counts too.
         by_hand = len(changed_files({**row, "RUNNER": NOT_GIVEN}))
         on_disk = f"{by_hand} file{'' if by_hand == 1 else 's'}"
-        pasted = f"{found.format(on_disk)}; this is about the work tree{again}"
+        pasted = f"{found.format(on_disk)}; this is about what is on the disk{again}"
     else:
         end, status = End.CLEAN, Status.DONE
         last = f"no finding in the changed lines of {looked}{whose(row)}"

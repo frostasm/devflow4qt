@@ -207,6 +207,18 @@ def test_all_is_looked_at_before_the_first_file_is_replaced(
     assert texts(project, list(files)) == dict.fromkeys(files, FORMATTED)
 
 
+def test_what_to_do_after_a_refused_commit(
+    tool: Tool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = git_project(tmp_path / "demo", {**SETTINGS, "a.cpp": UNFORMATTED})
+    monkeypatch.setenv("PRE_COMMIT", "1")
+    refused = tool("format", "--", "a.cpp", cwd=project)
+    helps = "; look at the change, stage it with git add, and commit again"
+    assert refused[2].endswith(f"devflow4qt: formatted 1 of 1 file{helps}\n")
+    accepted = tool("format", "--", "a.cpp", cwd=project)
+    assert accepted[2].endswith("devflow4qt: 1 file is formatted already\n")
+
+
 def test_wrong_settings_for_cmake_leave_c_plus_plus_alone(
     stage: Stage, tool: Tool, tmp_path: Path, versions: dict[str, str]
 ) -> None:

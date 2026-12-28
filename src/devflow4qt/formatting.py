@@ -24,6 +24,7 @@ from devflow4qt.sources import (
     select,
     settings_around,
 )
+from devflow4qt.suggest import IN_A_HOOK
 from devflow4qt.temporary import private_folder
 
 SUMMARY: Final = "format the C, C++ and CMake files of the project"
@@ -89,6 +90,9 @@ _FORMATTERS: Final = {
 # What each formatter is for, in the order of a run.
 _KINDS: Final = {CLANG_FORMAT: "C and C++", GERSEMI: "CMake"}
 _NOTHING_CHANGED: Final = "this dry run has changed nothing"
+# prek and pre-commit refuse a commit whose files the hook has changed, and do not say what
+# helps.
+_AFTER_A_COMMIT: Final = "; look at the change, stage it with git add, and commit again"
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -419,7 +423,8 @@ def _outcome(
     if replaced:
         rest = total - len(replaced)
         others = f"; {rest} {'was' if rest == 1 else 'were'} formatted already"
-        return f"formatted {count}{others if rest else ''}"
+        helps = _AFTER_A_COMMIT if IN_A_HOOK in os.environ else ""
+        return f"formatted {count}{others if rest else ''}{helps}"
     done = f"{_files(total)} {'is' if total == 1 else 'are'} formatted already"
     if unknown:
         return f"{done}; {changes_nothing}" if total else changes_nothing

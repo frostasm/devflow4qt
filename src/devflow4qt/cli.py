@@ -297,7 +297,8 @@ def add_common(
         "--project",
         metavar="FOLDER",
         type=folder_argument,
-        help="folder of the project (default: searched from the current folder up)",
+        help="folder of the project (default: searched from the current folder up, "
+        "not below it)",
     )
     if jobs:
         parser.add_argument(

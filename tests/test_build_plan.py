@@ -516,7 +516,7 @@ def test_presets_that_do_not_count(check: Checking) -> None:
     assert notices(result.err) == [
         *(
             f"no preset of the project is named {own.name}, so {own.place} is built "
-            'without one, and the others do not count: "one", "two"'
+            'without one, and the others do not count: "one", "two"; a preset of this name can have settings for it'
             for own in check.builds
         ),
         PLANNED,

@@ -19,6 +19,7 @@ from devflow4qt.folder import PLACE_VARIABLE, is_disposable, leads_into
 from devflow4qt.output import COMMAND, shown
 from devflow4qt.qt import path_as_cmake, real_path
 
+IN_A_HOOK: Final = "PRE_COMMIT"  # what prek and pre-commit set for a hook
 _TOOLCHAIN: Final = "CMAKE_TOOLCHAIN_FILE"
 _COMPILERS: Final = ("CC", "CXX")
 _OF_CMAKE: Final = "CMAKE_"  # how the names of its own variables begin
@@ -27,7 +28,7 @@ _LAUNCHER: Final = "_COMPILER_LAUNCHER"  # behind the name of a language
 _OF_PACKAGES: Final = ("_ROOT", "_DIR")
 # One of them says that a folder of the environment of the tool is in PATH only for this
 # run: `uv run` and `uvx` set the first one, prek and pre-commit the other for a hook.
-_ONLY_FOR_US: Final = ("UV", "PRE_COMMIT")
+_ONLY_FOR_US: Final = ("UV", IN_A_HOOK)
 # An environment that uv removes after the run, as with `uv run --with` or `--isolated`.
 _TEMPORARY: Final = re.compile(r"/builds-v\d+/\.tmp")
 

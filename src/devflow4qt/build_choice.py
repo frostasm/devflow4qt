@@ -201,7 +201,8 @@ def choose_own_build(
     if others:
         output.notice(
             f"no preset of the project is named {name}, so {place} is built without "
-            f"one, and the others do not count: {', '.join(map(shown, others))}"
+            f"one, and the others do not count: {', '.join(map(shown, others))}; a "
+            "preset of this name can have settings for it"
         )
     output.detail(f"no preset; the build {name} of this command, in {place}")
     return Build(project, place, own.build_type, tool_build=name, own=own)
