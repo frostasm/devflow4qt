@@ -49,6 +49,8 @@ SAMPLES: Final = {
     "--qt-path": "-c d",
 }
 SAMPLES_OF_TEST: Final = {**SAMPLES, "--label": "-x"}
+# What prek and pre-commit set for a hook, beside the folder of its environment in PATH.
+IN_A_HOOK: Final = {"PRE_COMMIT": "1"}
 # Whoever pastes a line wants the build.
 NOT_REPEATED: Final = {"--dry-run", "--help"}
 
@@ -181,6 +183,17 @@ def test_a_command_without_the_options_of_build() -> None:
         pytest.param("{folders}:{link}", {"UV": "uv"}, True, id="other folders"),
         pytest.param("{other}:{link}", {}, False, id="another installation first"),
         pytest.param("{link}:{other}", {}, True, id="another installation behind"),
+        pytest.param("{scripts}:/usr/bin", IN_A_HOOK, False, id="hook"),
+        pytest.param("{linked_scripts}", IN_A_HOOK, False, id="hook below a link"),
+        pytest.param("{scripts}:{link}", IN_A_HOOK, True, id="hook, and installed"),
+        pytest.param("{scripts}:{other}", IN_A_HOOK, False, id="hook, another behind"),
+        pytest.param("{other}:{link}", IN_A_HOOK, False, id="hook, another first"),
+        pytest.param(
+            "{scripts}:{linked_scripts}:/usr/bin",
+            {**IN_A_HOOK, "UV": "uv"},
+            False,
+            id="hook of a runner below uv run",
+        ),
         pytest.param("", {}, False, id="an empty PATH"),
         pytest.param(".", {}, False, id="only from the current folder"),
         pytest.param(":/usr/bin", {}, False, id="only an empty entry"),
@@ -209,7 +222,8 @@ def test_the_beginning_of_the_line(
         "folders": "/nowhere:/usr/bin",
     }
     monkeypatch.setenv("PATH", path.format(**folders))
-    monkeypatch.delenv("UV", raising=False)
+    for variable in ("UV", *IN_A_HOOK):  # the tests can run in a hook too
+        monkeypatch.delenv(variable, raising=False)
     for variable, value in env.items():
         monkeypatch.setenv(variable, value)
     monkeypatch.chdir(tool_in_path)

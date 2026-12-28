@@ -6,7 +6,7 @@ The step `asan` makes a build of its own with its tests. `Builds` keeps what the
 
 import argparse
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
@@ -46,7 +46,8 @@ from devflow4qt.testing_variables import UBSAN_OPTIONS
 _CMAKE: Final = "cmake"
 _NINJA: Final = "ninja"
 _WARNINGS_ARE_ERRORS: Final = "CMAKE_COMPILE_WARNING_AS_ERROR"
-_OLDEST_CMAKE: Final = (3, 24)  # the first one that knows this variable
+# The first one that knows this variable, and an option that leaves it out.
+_OLDEST_CMAKE: Final = (3, 24)
 _EXPORTS_COMMANDS: Final = "CMAKE_EXPORT_COMPILE_COMMANDS"
 
 # The name of the build that the step `build` makes, and of its folder.
@@ -111,17 +112,41 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def ignore_hiding_variables(output: Output) -> None:
+def ignore_hiding_variables(output: Output, more: Collection[str] = ()) -> None:
     """Let no variable of the caller hide an error from a program of the run.
 
     Args:
         output: Where a notice names those that the caller has set.
+        more: Others that do not count either, and that the notice does not name.
     """
-    if names := ignore_of_caller(HIDING, _NO_CCACHE):
+    there = ignore_of_caller((*HIDING, *more), _NO_CCACHE)
+    if names := [name for name in there if name not in more]:
         does, it = ("does", "it") if len(names) == 1 else ("do", "them")
         output.notice(
             f"{listed(names)} of the caller {does} not count here; a preset of the "
             f"project can set {it}"
+        )
+
+
+def check_cmake_version(cmake: Program, needed_by: str, can: str) -> None:
+    """Refuse a CMake that cannot say itself whether warnings are errors.
+
+    Args:
+        cmake: The program; its version can be empty in a dry run.
+        needed_by: What needs it, for the message.
+        can: What only this version and later ones can do, such as "can leave it out".
+
+    Raises:
+        ToolError: It is too old.
+    """
+    numbers = tuple(map(int, re.findall(r"\d+", cmake.version)[:2]))
+    if numbers and numbers < _OLDEST_CMAKE:
+        oldest = ".".join(map(str, _OLDEST_CMAKE))
+        raise ToolError(
+            f"CMake {cmake.version}, the version of {cmake.origin}, is too old for "
+            f"{needed_by}: only {oldest} and later {can}; name a later one in the group "
+            "dev of pyproject.toml and run uv lock",
+            Status.WRONG,
         )
 
 
@@ -154,19 +179,22 @@ class Builds:
         self.strict: Ready | None = None
         self.is_blocked = False
 
-    def plan(self, own: OwnBuild, steps: Steps) -> None:
+    def plan(self, own: OwnBuild, steps: Steps) -> Plan | None:
         """Plan a build in an empty folder, and change nothing in the project.
 
         Args:
             own: Which build it is.
             steps: What its step adds.
 
+        Returns:
+            The plan, as `plan_new()` returns it.
+
         Raises:
             Stopped: A signal has asked the tool to stop.
             ToolError: Something is wrong or missing.
         """
         try:
-            self._plans[own.place] = plan_new(
+            plan = plan_new(
                 self._given,
                 own,
                 self._project,
@@ -178,6 +206,8 @@ class Builds:
         except ToolError:
             self.is_blocked = True
             raise
+        self._plans[own.place] = plan
+        return plan
 
     def needed(self, own: OwnBuild) -> Iterable[Path]:
         """Yield what a build needs, and so may not be in a folder that is emptied."""
@@ -327,16 +357,11 @@ class _StrictSteps(Steps):
 
     @override
     def check_cmake(self, cmake: Program) -> None:
-        numbers = tuple(map(int, re.findall(r"\d+", cmake.version)[:2]))
-        if numbers and numbers < _OLDEST_CMAKE:
-            oldest = ".".join(map(str, _OLDEST_CMAKE))
-            raise ToolError(
-                f"CMake {cmake.version}, the version of {cmake.origin}, is too old for "
-                f"the step {Step.BUILD.value}: only {oldest} and later can make the "
-                "warnings of the compiler errors; name a later one in the group dev of "
-                "pyproject.toml and run uv lock",
-                Status.WRONG,
-            )
+        check_cmake_version(
+            cmake,
+            f"the step {Step.BUILD.value}",
+            "can make the warnings of the compiler errors",
+        )
 
     @override
     def variables(self, preset: Preset | None) -> Mapping[str, Value]:

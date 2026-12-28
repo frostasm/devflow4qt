@@ -33,6 +33,25 @@ HOOK_VARIABLES: Final = (
     "GIT_COMMON_DIR",
     "GIT_PREFIX",
 )
+# The variables of the caller that do not count for the hook for a push, also not for the
+# git that a build of the project starts. All of `git rev-parse --local-env-vars` from git
+# 2.43 to 2.56 are here but the two for settings, GIT_CONFIG_PARAMETERS and
+# GIT_CONFIG_COUNT: git keeps them itself when it enters another repository, and a CI sets
+# `safe.directory` with them. The last three change what git answers.
+LOCAL_TO_GIT: Final = (
+    *HOOK_VARIABLES,
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_DIFF_OPTS",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_NAMESPACE",
+)
 # What every question to git about files begins with. Git starts no program that the
 # setting `core.fsmonitor` can name, and takes no name for a pattern: unlike `:(literal)`,
 # this option also wins over `GIT_LITERAL_PATHSPECS` of the caller.

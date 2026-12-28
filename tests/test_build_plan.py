@@ -5,6 +5,7 @@ all of its builds before it carries out the first one, behind one lock for all.
 """
 
 import argparse
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -13,7 +14,15 @@ from typing import Final, override
 import pytest
 
 from devflow4qt import build, build_choice, cli, presets
-from devflow4qt.build import Plan, Ready, Steps, carry_out, plan_new
+from devflow4qt.build import (
+    Plan,
+    Ready,
+    Steps,
+    build_targets,
+    carry_out,
+    configure,
+    plan_new,
+)
 from devflow4qt.build_choice import Build, OwnBuild
 from devflow4qt.cmake import read_cache
 from devflow4qt.cmake_commands import BuildProgram, go_on_options
@@ -886,3 +895,276 @@ def test_a_variable_that_a_preset_takes_over(check: Checking) -> None:
     check.folder().rename(check.project / "build/first")
     paste(cmake_lines(result.err), check.project, env)
     assert texts() == ["< -g><x>"] * 2
+
+
+# Settings that win over a preset and `-D`.
+
+UNITY: Final = "CMAKE_UNITY_BUILD"
+EXPORTS: Final = "CMAKE_EXPORT_COMPILE_COMMANDS"
+FORCING: Final = replace(
+    STRICT,
+    defaults={},
+    overrides={UNITY: "OFF", EXPORTS: "ON"},
+    generator="Ninja",
+    options=("--compile-no-warning-as-error",),
+)
+FORCED: Final = (
+    f"-G Ninja -DCMAKE_MAKE_PROGRAM={{ninja}} -D{UNITY}=OFF -D{EXPORTS}=ON "
+    "--compile-no-warning-as-error"
+)
+# A preset for another program that builds; nobody starts it here.
+FOR_MAKE: Final = {"CMAKE_GENERATOR": MAKE, "CMAKE_MAKE_PROGRAM": "/usr/bin/make"}
+
+
+@pytest.fixture
+def forcing(check: Checking) -> Checking:
+    """A command whose build has settings that nobody can change."""
+    check.builds = (FORCING,)
+    return check
+
+
+def forced_values(
+    check: Checking, programs: Mapping[str, Program]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Return the values that count for the build, and those in its cache."""
+    wanted = {
+        "CMAKE_GENERATOR": "Ninja",
+        "CMAKE_MAKE_PROGRAM": str(programs["ninja"].path),
+        UNITY: "OFF",
+        EXPORTS: "ON",
+    }
+    cache = read_cache(check.folder())
+    return wanted, {name: cache.get(name, "") for name in wanted}
+
+
+def test_a_build_with_settings_that_win(
+    forcing: Checking, programs: dict[str, Program]
+) -> None:
+    result = forcing.run("-DA=1", VERBOSE)
+    assert end(result) == (0, f"devflow4qt: {BUILT}")
+    line = f"-B {STRICT.place} -D{BUILD_TYPE}=Release {RUN_PATH} -DA=1 {FORCED}"
+    assert cmake_lines(result.err)[0] == configure_line(programs, line)
+    wanted, cache = forced_values(forcing, programs)
+    assert cache == wanted
+    assert notices(result.err) == [PLANNED]
+
+
+@pytest.mark.parametrize(
+    "preset",
+    [
+        {"generator": MAKE},
+        {"generator": MAKE, "cacheVariables": {"CMAKE_MAKE_PROGRAM": "/usr/bin/make"}},
+        {
+            "generator": SEVERAL,
+            "cacheVariables": {"CMAKE_CONFIGURATION_TYPES": "Debug;Release"},
+        },
+        {"generator": "Ninja", "cacheVariables": {UNITY: "ON", EXPORTS: "OFF"}},
+        {"generator": "Ninja", "cacheVariables": {"CMAKE_MAKE_PROGRAM": "/none/ninja"}},
+    ],
+    ids=["make", "make and its program", "several", "variables", "another Ninja"],
+)
+def test_settings_that_win_over_a_preset(
+    preset: dict[str, object], forcing: Checking, programs: dict[str, Program]
+) -> None:
+    """The rest of it counts, so nothing is said about it."""
+    write_presets(forcing.project, {"name": STRICT.name, **preset})
+    result = forcing.run(VERBOSE)
+    assert end(result) == (0, f"devflow4qt: {BUILT}")
+    wanted, cache = forced_values(forcing, programs)
+    assert cache == wanted
+    options = (
+        f"--preset strict-gcc -B {STRICT.place} -D{BUILD_TYPE}=Release {RUN_PATH} "
+        f"{FORCED}"
+    )
+    assert cmake_lines(result.err)[0] == configure_line(
+        programs, options, of_preset(programs, GCC)
+    )
+    assert notices(result.err) == [PLANNED]
+
+
+@pytest.mark.parametrize(
+    ("options", "says"),
+    [
+        (
+            [f"-D{UNITY}=ON", "-DA=1"],
+            f"-D{UNITY} does not count, because this command sets it itself",
+        ),
+        (
+            [
+                f"-D{EXPORTS}:BOOL=OFF",
+                *(f"-D{name}={value}" for name, value in FOR_MAKE.items()),
+            ],
+            f"-D{EXPORTS}, -DCMAKE_GENERATOR and -DCMAKE_MAKE_PROGRAM do not count, "
+            "because this command sets them itself",
+        ),
+        ([f"-D{UNITY}=OFF", "-DCMAKE_GENERATOR=Ninja"], None),
+    ],
+    ids=["one", "all others", "the same"],
+)
+@pytest.mark.parametrize("has_preset", [False, True])
+def test_settings_that_win_over_an_option(
+    *,
+    options: list[str],
+    says: str | None,
+    has_preset: bool,
+    forcing: Checking,
+    programs: dict[str, Program],
+) -> None:
+    """The preset sets them too, and is not named as what sets them in every run."""
+    if has_preset:
+        values = {UNITY: "OFF", EXPORTS: "ON"}
+        preset = {"name": STRICT.name, "generator": "Ninja", "cacheVariables": values}
+        write_presets(forcing.project, preset)
+    result = forcing.run(*options)
+    assert end(result) == (0, f"devflow4qt: {BUILT}")
+    wanted, cache = forced_values(forcing, programs)
+    assert cache == wanted
+    assert notices(result.err) == [*([says] if says else []), PLANNED]
+
+
+@pytest.mark.parametrize("generator", [None, SEVERAL])
+def test_a_dry_run_with_settings_that_win(
+    generator: str | None, forcing: Checking, tmp_path: Path
+) -> None:
+    """It knows the generator, whatever the preset says."""
+    if generator:
+        write_presets(forcing.project, {"name": STRICT.name, "generator": generator})
+    before = snapshot(tmp_path)
+    dry = forcing.run(DRY)
+    assert dry.status == 0, dry.err
+    assert snapshot(tmp_path) == before
+    assert not any("Ninja" in text for text in notices(dry.err))
+    result = forcing.run()
+    assert dry.out.splitlines() == cmake_lines(result.err)
+
+
+def test_settings_that_win_before_cmake_is_installed(
+    forcing: Checking, tmp_path: Path
+) -> None:
+    write_presets(forcing.project, {"name": STRICT.name})
+    data = tmp_path / "data"
+    dry = forcing.run(f"-D{UNITY}=ON", DRY, env={"XDG_DATA_HOME": str(data)})
+    assert dry.status == 0, dry.err
+    (said,) = (text for text in notices(dry.err) if "has a preset" in text)
+    ninja = f"{data}/devflow4qt/programs/ninja-1.13.0/bin/ninja"
+    configuring = said.split(" && ")[0]
+    assert configuring.endswith(
+        f"--preset strict-gcc -B {STRICT.place} {FORCED.format(ninja=ninja)} "
+        "--log-level=NOTICE"
+    )
+    lost = f"-D{UNITY} does not count, because this command sets it itself"
+    assert lost in notices(dry.err)
+
+
+def test_what_the_settings_do_for_a_project(forcing: Checking) -> None:
+    """Each source has a command of its own, and a warning in it is no error."""
+    write_project(
+        forcing.project,
+        "add_library(both STATIC a.c b.c)\n",
+        languages="C",
+        files={name: f"int {name[0]} = 1;\n" for name in ("a.c", "b.c")},
+    )
+    values = {UNITY: "ON", AS_ERRORS: "ON"}
+    write_presets(forcing.project, {"name": STRICT.name, "cacheVariables": values})
+    result = forcing.run()
+    assert result.status == 0, result.err
+    text = (forcing.folder() / "compile_commands.json").read_text(encoding="utf-8")
+    entries = json.loads(text)
+    assert sorted(Path(entry["file"]).name for entry in entries) == ["a.c", "b.c"]
+    assert "-Werror" not in text
+
+
+# Configuring alone, and then some files.
+
+MADE: Final = """\
+foreach(name IN ITEMS one.h "sub/two words.h" last.h)
+    add_custom_command(OUTPUT "${name}"
+        COMMAND ${CMAKE_COMMAND} -E echo "making ${name}"
+        COMMAND ${CMAKE_COMMAND} -E touch "${name}" VERBATIM)
+    list(APPEND names "${CMAKE_CURRENT_BINARY_DIR}/${name}")
+endforeach()
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/sub")
+add_custom_target(all_of_them ALL DEPENDS ${names})
+foreach(name IN ITEMS bad worse)
+    add_custom_command(OUTPUT ${name}.h COMMAND ${CMAKE_COMMAND} -E false)
+endforeach()
+add_custom_target(never DEPENDS bad.h worse.h)
+"""
+
+
+def makes(
+    check: Checking, *targets: Sequence[str], options: Sequence[str] = ()
+) -> Result:
+    """Configure the project of a command, and then build these targets, one call each."""
+
+    def command(arguments: argparse.Namespace, project: Path, output: Output) -> str:
+        given = replace(Arguments.of(arguments), command="check")
+        plan = plan_new(given, STRICT, project, output, Steps(), qt_of_dev=nobody)
+        assert plan is not None
+        with locked(plan.chosen.folder, output) as lock:
+            configured = configure(plan, lock, output)
+            assert configured.plan is plan
+            assert configured.lock == lock
+            assert configured.model.generator == "Ninja"
+            assert configured.program.generator == "Ninja"
+            for names in targets:
+                build_targets(configured, names, output)
+        return configured.described
+
+    write_project(check.project, MADE)
+    check.monkeypatch.setattr(cli, "COMMANDS", {"build": command})
+    return check.tool("build", *options, cwd=check.project)
+
+
+def headers(folder: Path) -> list[str]:
+    return sorted(str(path.relative_to(folder)) for path in folder.rglob("*.h"))
+
+
+def test_a_build_that_is_only_configured(check: Checking) -> None:
+    result = makes(check, [])
+    assert end(result) == (0, f"devflow4qt: {STRICT.place} (Release) without Qt 6")
+    assert len(cmake_lines(result.err)) == 1
+    assert headers(check.folder()) == []
+    assert read_record(check.folder()) == Record(check.project, accepted=True)
+
+
+def test_files_that_are_made_after_configuring(
+    check: Checking, programs: dict[str, Program]
+) -> None:
+    write_presets(check.project, {"name": STRICT.name, "environment": {"KIND": "x"}})
+    result = makes(check, ["one.h", "sub/two words.h"], ["one.h"], options=["-j", "2"])
+    assert end(result) == (0, f"devflow4qt: {STRICT.place} (Release) without Qt 6")
+    assert headers(check.folder()) == ["one.h", "sub/two words.h"]
+    start = f"env KIND=x {programs['cmake'].path} --build {STRICT.place} -j 2 --target"
+    assert cmake_lines(result.err)[1:] == [
+        f"{start} one.h 'sub/two words.h' -- --quiet -k 20",
+        f"{start} one.h -- --quiet -k 20",
+    ]
+    assert result.out.count("making one.h") == 1
+
+
+def test_files_that_cannot_be_made(check: Checking) -> None:
+    """All of them are tried, so one run shows all errors."""
+    result = makes(
+        check, ["bad.h", "worse.h", "last.h"], ["one.h"], options=["-j", "1"]
+    )
+    assert end(result) == (
+        1,
+        f"devflow4qt: building {STRICT.place} with CMake failed; correct what is "
+        "reported above",
+    )
+    assert headers(check.folder()) == ["last.h"]
+    for name in ("bad.h", "worse.h"):
+        assert name in result.out
+
+
+def test_the_programs_of_both_get_the_lock(check: Checking) -> None:
+    held = []
+
+    def watched_run(command: Command, output: Output, *, lock: int, what: str) -> int:
+        held.append(Path(f"/proc/self/fd/{lock}").readlink())
+        return run(command, output, lock=lock, what=what)
+
+    check.monkeypatch.setattr(build, "run", watched_run)
+    assert makes(check, ["one.h"]).status == 0
+    assert held == [check.folder()] * 2

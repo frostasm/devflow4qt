@@ -7,6 +7,7 @@ the current folder, and nothing gets a path from anywhere else.
 import errno
 import fcntl
 import os
+import shlex
 import shutil
 import signal
 import stat
@@ -23,7 +24,7 @@ import pytest
 
 from devflow4qt import check_folders
 from devflow4qt.build_choice import Build
-from devflow4qt.check_folders import held
+from devflow4qt.check_folders import FINISHED, HOOK, Held, held
 from devflow4qt.output import Output, Status, Stopped, ToolError
 from devflow4qt.presets import Preset
 from devflow4qt.process import stop_by_signals
@@ -46,6 +47,8 @@ from tests.support import (
     snapshot,
 )
 
+# Where the folders of a test are. `either_place` changes it, `held` and the messages.
+PLACE = "build/check"
 STRICT: Final = "strict-gcc"
 ASAN: Final = "asan"
 BOTH: Final = (STRICT, ASAN)
@@ -67,6 +70,11 @@ CHANGED: Final = (
 )
 
 
+# The folder of the hook for a push.
+PUSHES: Final = "build/pre-push"
+held_by_the_hook: Final = partial(held, place=Path(PUSHES), words=HOOK)
+
+
 @pytest.fixture(autouse=True)
 def own_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Let a path from the current folder stay in the folder of the test too."""
@@ -78,6 +86,24 @@ def own_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+
+
+@pytest.fixture(params=["check", "hook"])
+def either_place(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run a test for the folders of `check`, and once more for those of the hook."""
+    if request.param == "check":
+        return
+    here = sys.modules[__name__]
+    monkeypatch.setattr(here, "PLACE", PUSHES)
+    monkeypatch.setattr(here, "held", held_by_the_hook)
+    for name, message in {"NO_PROOF": NO_PROOF, "OTHER_PROOF": OTHER_PROOF}.items():
+        assert "a check" in message
+        monkeypatch.setattr(here, name, message.replace("a check", "the hook"))
+
+
+in_both_places: Final = pytest.mark.usefixtures("either_place")
 
 
 @pytest.fixture
@@ -94,9 +120,9 @@ def a_file(path: Path, text: str = "mine") -> Path:
     return path
 
 
-def a_build(project: Path, name: str = ASAN, *, place: str = "build/check") -> Path:
+def a_build(project: Path, name: str = ASAN, *, place: str | None = None) -> Path:
     """Make what a run of the tool has left in a build folder of a project."""
-    folder = project / place / name
+    folder = project / (place or PLACE) / name
     a_file(folder / "CMakeCache.txt", "A:STRING=1\n")
     a_file(folder / "src/main.o")
     write_record(folder, Record(project, accepted=True))
@@ -273,7 +299,7 @@ def in_a_container(project: Path, tmp_path: Path) -> None:
     """Its record names a path that nobody can look at here."""
     folder = a_build(project)
     (folder / RECORD).write_text(
-        "project: /work\nfolder: /work/build/check/asan\nstate: accepted\n",
+        f"project: /work\nfolder: /work/{PLACE}/asan\nstate: accepted\n",
         encoding="utf-8",
     )
 
@@ -281,7 +307,7 @@ def in_a_container(project: Path, tmp_path: Path) -> None:
 def with_a_path_that_is_none(project: Path, tmp_path: Path) -> None:
     folder = a_build(project)
     (folder / RECORD).write_text(
-        "project: /a\0b\nfolder: /a\0b/build/check/asan\nstate: tried\n",
+        f"project: /a\0b\nfolder: /a\0b/{PLACE}/asan\nstate: tried\n",
         encoding="utf-8",
     )
 
@@ -297,6 +323,7 @@ def named_through_a_link(project: Path, tmp_path: Path) -> None:
     a_build(tmp_path / "way")
 
 
+@in_both_places
 @pytest.mark.parametrize(
     "prepare",
     [
@@ -312,14 +339,14 @@ def test_a_folder_of_this_project(
     prepare: Callable[[Path, Path], None], project: Path, tmp_path: Path
 ) -> None:
     prepare(project, tmp_path)
-    folder = project / "build/check/asan"
+    folder = project / f"{PLACE}/asan"
     assert (folder / "src/main.o").exists()
     empty(project)
     assert names(folder) == []
 
 
 def only_files(project: Path, tmp_path: Path) -> str:
-    a_file(project / "build/check/asan/notes")
+    a_file(project / f"{PLACE}/asan/notes")
     return NO_PROOF
 
 
@@ -359,33 +386,33 @@ def record_without_its_folder(project: Path, tmp_path: Path) -> str:
 
 
 def linked_leftover(project: Path, tmp_path: Path) -> str:
-    folder = project / "build/check/asan"
+    folder = project / f"{PLACE}/asan"
     folder.mkdir(parents=True)
     (folder / LEFTOVER).symlink_to(a_file(tmp_path / "file"))
     return NO_PROOF
 
 
 def leftover_that_leads_to_itself(project: Path, tmp_path: Path) -> str:
-    link = project / f"build/check/asan/{LEFTOVER}"
+    link = project / f"{PLACE}/asan/{LEFTOVER}"
     link.parent.mkdir(parents=True)
     link.symlink_to(link)
     return NO_PROOF
 
 
 def folder_as_leftover(project: Path, tmp_path: Path) -> str:
-    (project / f"build/check/asan/{LEFTOVER}").mkdir(parents=True)
+    (project / f"{PLACE}/asan/{LEFTOVER}").mkdir(parents=True)
     return NO_PROOF
 
 
 def copy_of_dev(project: Path, tmp_path: Path) -> str:
     dev = a_build(project, "dev", place="build")
-    shutil.copytree(dev, project / "build/check/asan")
+    shutil.copytree(dev, project / f"{PLACE}/asan")
     return OTHER_PROOF.format(asan="{asan}", folder=dev, project=project)
 
 
 def copy_of_the_other_build(project: Path, tmp_path: Path) -> str:
     strict = a_build(project, STRICT)
-    shutil.copytree(strict, project / "build/check/asan")
+    shutil.copytree(strict, project / f"{PLACE}/asan")
     return OTHER_PROOF.format(asan="{asan}", folder=strict, project=project)
 
 
@@ -393,7 +420,7 @@ def copy_of_dev_before_a_rename(project: Path, tmp_path: Path) -> str:
     old = tmp_path / "old"
     project.rename(old)
     dev = a_build(old, "dev", place="build")
-    shutil.copytree(dev, old / "build/check/asan")
+    shutil.copytree(dev, old / f"{PLACE}/asan")
     old.rename(project)
     return OTHER_PROOF.format(asan="{asan}", folder=dev, project=old)
 
@@ -432,32 +459,32 @@ def shared_with_one_that_was_renamed(project: Path, tmp_path: Path) -> str:
 
 def link_as_check(project: Path, tmp_path: Path) -> str:
     a_build(project)
-    (project / "build/check").rename(tmp_path / "moved")
-    (project / "build/check").symlink_to(tmp_path / "moved")
-    return IS_LINK.format(path=project / "build/check")
+    (project / PLACE).rename(tmp_path / "moved")
+    (project / PLACE).symlink_to(tmp_path / "moved")
+    return IS_LINK.format(path=project / PLACE)
 
 
 def link_as_folder(project: Path, tmp_path: Path) -> str:
     """The folder behind the link has the right record."""
     a_build(project).rename(tmp_path / "moved")
-    (project / "build/check/asan").symlink_to(tmp_path / "moved")
+    (project / f"{PLACE}/asan").symlink_to(tmp_path / "moved")
     return IS_LINK.format(path="{asan}")
 
 
 def link_to_nothing(project: Path, tmp_path: Path) -> str:
-    (project / "build/check").mkdir(parents=True)
-    (project / "build/check/asan").symlink_to(tmp_path / "nothing")
+    (project / PLACE).mkdir(parents=True)
+    (project / f"{PLACE}/asan").symlink_to(tmp_path / "nothing")
     return IS_LINK.format(path="{asan}")
 
 
 def check_that_leads_to_nothing(project: Path, tmp_path: Path) -> str:
     (project / "build").mkdir()
-    (project / "build/check").symlink_to(tmp_path / "nothing")
-    return IS_LINK.format(path=project / "build/check")
+    (project / PLACE).symlink_to(tmp_path / "nothing")
+    return IS_LINK.format(path=project / PLACE)
 
 
 def file_as_folder(project: Path, tmp_path: Path) -> str:
-    a_file(project / "build/check/asan")
+    a_file(project / f"{PLACE}/asan")
     return (
         "cannot use {asan} as the build folder: Not a directory; "
         "remove what is in its way, or allow reading and writing there"
@@ -467,11 +494,12 @@ def file_as_folder(project: Path, tmp_path: Path) -> str:
 def file_as_builds(project: Path, tmp_path: Path) -> str:
     a_file(project / "build")
     return (
-        f"cannot use {project / 'build/check'} as the build folder: Not a directory; "
+        f"cannot use {project / PLACE} as the build folder: Not a directory; "
         "remove what is in its way, or allow reading and writing there"
     )
 
 
+@in_both_places
 @pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry run"])
 @pytest.mark.parametrize(
     "prepare",
@@ -506,18 +534,19 @@ def test_a_folder_that_is_not_emptied(
     tmp_path: Path,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
-    message = prepare(project, tmp_path).format(asan=project / "build/check/asan")
+    message = prepare(project, tmp_path).format(asan=project / f"{PLACE}/asan")
     with nothing_changes(tmp_path):
         end = refusal(lambda: empty(project, output=Output(dry_run=dry_run)))
     assert end == (Status.WRONG, message)
     assert capfd.readouterr() == ("", "")
 
 
+@in_both_places
 def test_the_second_folder_is_refused_before_the_first_is_emptied(
     project: Path, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     a_build(project, STRICT)
-    asan = a_file(project / "build/check/asan/notes").parent
+    asan = a_file(project / f"{PLACE}/asan/notes").parent
 
     def run() -> None:
         with held(project, Output()) as found:
@@ -531,35 +560,37 @@ def test_the_second_folder_is_refused_before_the_first_is_emptied(
     assert capfd.readouterr() == ("", "")
 
 
+@in_both_places
 def test_a_second_look_that_fails_forgets_the_first(
     project: Path, tmp_path: Path
 ) -> None:
     a_build(project, STRICT)
-    a_file(project / "build/check/asan/notes")
+    a_file(project / f"{PLACE}/asan/notes")
     with nothing_changes(tmp_path), held(project, Output()) as found:
         found.look([STRICT], ())
         assert refusal(lambda: found.look([ASAN], ()))[0] is Status.WRONG
         found.empty()
 
 
+@in_both_places
 @not_as_root
 @pytest.mark.parametrize(
     ("closed", "message"),
     [
         (
-            "build/check/asan",
+            "asan",
             "cannot use {} as the build folder: Permission denied; "
             "remove what is in its way, or allow reading and writing there",
         ),
         (
-            f"build/check/asan/{RECORD}",
+            f"asan/{RECORD}",
             "cannot read {}: Permission denied; allow reading it",
         ),
     ],
 )
 def test_a_folder_that_cannot_be_read(closed: str, message: str, project: Path) -> None:
     a_build(project)
-    path = project / closed
+    path = project / PLACE / closed
     mode = path.stat().st_mode
     path.chmod(0)
     try:
@@ -567,12 +598,13 @@ def test_a_folder_that_cannot_be_read(closed: str, message: str, project: Path) 
     finally:
         path.chmod(mode)
     assert end == (Status.WRONG, message.format(path))
-    assert (project / "build/check/asan/src/main.o").exists()
+    assert (project / f"{PLACE}/asan/src/main.o").exists()
 
 
+@in_both_places
 def test_a_message_stays_one_line(tmp_path: Path) -> None:
     project = tmp_path / "a\nb"
-    folder = a_file(project / "build/check/asan/notes").parent
+    folder = a_file(project / f"{PLACE}/asan/notes").parent
     _, message = refusal(lambda: empty(project))
     assert message == NO_PROOF.format(asan=repr(str(folder)))
 
@@ -580,6 +612,7 @@ def test_a_message_stays_one_line(tmp_path: Path) -> None:
 # What git knows.
 
 
+@in_both_places
 @pytest.mark.parametrize("where", ["the project", "above it", "the folder itself"])
 def test_a_file_that_git_knows(where: str, project: Path, tmp_path: Path) -> None:
     """The repository needs no commit for that."""
@@ -598,6 +631,7 @@ def test_a_file_that_git_knows(where: str, project: Path, tmp_path: Path) -> Non
     )
 
 
+@in_both_places
 def test_a_file_that_git_knows_behind_a_link(project: Path, tmp_path: Path) -> None:
     """The repository is around the disk to which `build` leads, not around the link."""
     repository = tmp_path / "repository"
@@ -605,13 +639,14 @@ def test_a_file_that_git_knows_behind_a_link(project: Path, tmp_path: Path) -> N
     (project / "build").symlink_to(repository / "disk")
     a_build(project)
     git(repository, "init", "--quiet")
-    git(repository, "add", "--force", "disk/check/asan/src/main.o")
+    git(repository, "add", "--force", f"disk/{Path(PLACE).name}/asan/src/main.o")
     with nothing_changes(tmp_path):
         status, message = refusal(lambda: empty(project))
     assert status is Status.WRONG
     assert "git knows src/main.o in it" in message
 
 
+@in_both_places
 def test_a_file_that_only_the_nearest_repository_knows(
     project: Path, tmp_path: Path
 ) -> None:
@@ -625,6 +660,7 @@ def test_a_file_that_only_the_nearest_repository_knows(
     assert "git knows src/main.o in it" in message
 
 
+@in_both_places
 @pytest.mark.parametrize("inner", ["the folder itself", "the project"])
 def test_a_file_that_only_an_outer_repository_knows(
     inner: str, project: Path, tmp_path: Path
@@ -645,6 +681,7 @@ def test_a_file_that_only_an_outer_repository_knows(
     )
 
 
+@in_both_places
 def test_a_repository_whose_work_tree_is_not_beside_it(tmp_path: Path) -> None:
     """Its names begin in the work tree, and not in the folder that has `.git`."""
     outer = tmp_path / "outer"
@@ -657,9 +694,10 @@ def test_a_repository_whose_work_tree_is_not_beside_it(tmp_path: Path) -> None:
     with nothing_changes(tmp_path):
         status, message = refusal(lambda: empty(project))
     assert status is Status.WRONG
-    assert "git knows demo/build/check/asan/notes in it" in message
+    assert f"git knows demo/{PLACE}/asan/notes in it" in message
 
 
+@in_both_places
 def test_an_outer_repository_that_gives_no_answer(
     project: Path, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -681,6 +719,7 @@ def test_an_outer_repository_that_gives_no_answer(
     assert (pasted.returncode, pasted.stderr) == (128, message)
 
 
+@in_both_places
 def test_a_dry_run_starts_no_program_that_the_settings_of_git_name(
     project: Path, tmp_path: Path
 ) -> None:
@@ -698,6 +737,7 @@ def test_a_dry_run_starts_no_program_that_the_settings_of_git_name(
     assert not log.exists()
 
 
+@in_both_places
 def test_a_project_that_is_a_submodule(project: Path, tmp_path: Path) -> None:
     """The outer repository knows only the submodule, and nothing in it."""
     in_a_repository(project)
@@ -709,6 +749,7 @@ def test_a_project_that_is_a_submodule(project: Path, tmp_path: Path) -> None:
     assert names(folder) == []
 
 
+@in_both_places
 def test_a_submodule_in_the_folder(project: Path, tmp_path: Path) -> None:
     """The project says that it is there, so it is no part of a build."""
     folder = a_build(project)
@@ -721,6 +762,7 @@ def test_a_submodule_in_the_folder(project: Path, tmp_path: Path) -> None:
     assert "git knows dep in it" in message
 
 
+@in_both_places
 def test_a_name_that_git_could_take_for_a_pattern(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -741,12 +783,13 @@ def test_a_name_that_git_could_take_for_a_pattern(
     assert "git knows CMakeCache.txt in it" in message
 
 
+@in_both_places
 @pytest.mark.parametrize("name", ["d*", "d?mo", "d[e]mo"])
 def test_a_project_whose_name_is_a_pattern_of_another(
     name: str, tmp_path: Path
 ) -> None:
     """As a pattern, the path of the folder would name a file of `demo`."""
-    a_file(tmp_path / "demo/build/check/asan")
+    a_file(tmp_path / f"demo/{PLACE}/asan")
     folder = a_build(tmp_path / name)
     git(tmp_path, "init", "--quiet")
     git(tmp_path, "add", "--force", "demo")
@@ -759,6 +802,7 @@ def in_a_repository(project: Path) -> None:
     git(project, "add", "CMakeLists.txt")
 
 
+@in_both_places
 def test_files_that_git_knows_beside_the_folder(project: Path) -> None:
     folder = a_build(project)
     in_a_repository(project)
@@ -766,6 +810,7 @@ def test_files_that_git_knows_beside_the_folder(project: Path) -> None:
     assert names(folder) == []
 
 
+@in_both_places
 @pytest.mark.parametrize("variable", PATHSPEC_VARIABLES)
 def test_a_variable_that_changes_how_git_reads_a_name(
     variable: str, project: Path, monkeypatch: pytest.MonkeyPatch
@@ -778,6 +823,7 @@ def test_a_variable_that_changes_how_git_reads_a_name(
     assert names(folder) == []
 
 
+@in_both_places
 def test_the_variables_of_a_hook_name_no_other_repository(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -795,6 +841,7 @@ def test_the_variables_of_a_hook_name_no_other_repository(
     assert "git knows src/main.o in it" in message
 
 
+@in_both_places
 @pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry run"])
 def test_git_that_is_not_there(
     dry_run: bool, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -811,6 +858,7 @@ def test_git_that_is_not_there(
     )
 
 
+@in_both_places
 @pytest.mark.parametrize("has_repository", [False, True])
 def test_nobody_asks_git_without_need(
     has_repository: bool,
@@ -819,7 +867,7 @@ def test_nobody_asks_git_without_need(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Outside of a repository git knows no file, and in an empty folder there is none."""
-    folder = project / "build/check/asan"
+    folder = project / f"{PLACE}/asan"
     if has_repository:
         folder.mkdir(parents=True)
         in_a_repository(project)
@@ -830,6 +878,7 @@ def test_nobody_asks_git_without_need(
     assert names(folder) == []
 
 
+@in_both_places
 def test_git_that_refuses_the_repository(
     project: Path,
     tmp_path: Path,
@@ -850,6 +899,7 @@ def test_git_that_refuses_the_repository(
     assert f"git config --global --add safe.directory {project}" in err
 
 
+@in_both_places
 def test_git_that_does_not_start(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -878,6 +928,7 @@ def a_mount(tmp_path: Path, place: Path | None = None) -> Path:
     return a_file(tmp_path / "mountinfo", "".join(f"{line}\n" for line in lines))
 
 
+@in_both_places
 @pytest.mark.parametrize("is_empty", [False, True], ids=["with files", "empty"])
 @pytest.mark.parametrize("below", [".", "a b", "_deps/x\\y/z"])
 def test_a_mounted_folder(
@@ -887,7 +938,7 @@ def test_a_mounted_folder(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    folder = project / "build/check/asan"
+    folder = project / f"{PLACE}/asan"
     if is_empty:
         folder.mkdir(parents=True)
     else:
@@ -903,17 +954,19 @@ def test_a_mounted_folder(
     )
 
 
+@in_both_places
 def test_a_mount_behind_a_link(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     behind_a_link(project, tmp_path)
-    mount = tmp_path / "disk/check/asan/x"
+    mount = tmp_path / f"disk/{Path(PLACE).name}/asan/x"
     monkeypatch.setattr(check_folders, "_MOUNTS", a_mount(tmp_path, mount))
     status, message = refusal(lambda: empty(project))
     assert status is Status.WRONG
     assert f"because {mount} is mounted there" in message
 
 
+@in_both_places
 def test_a_mount_in_a_project_with_a_return_in_its_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -930,6 +983,7 @@ def test_a_mount_in_a_project_with_a_return_in_its_name(
     )
 
 
+@in_both_places
 @pytest.mark.parametrize(
     "place", ["build", "build/check", "build/check/strict-gcc", "build/check/asan2"]
 )
@@ -937,18 +991,19 @@ def test_a_mount_beside_or_above_the_folder(
     place: str, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     folder = a_build(project)
-    info = a_mount(tmp_path, project / place)
+    info = a_mount(tmp_path, project / place.replace("build/check", PLACE))
     monkeypatch.setattr(check_folders, "_MOUNTS", info)
     empty(project)
     assert names(folder) == []
 
 
+@in_both_places
 def test_a_system_that_does_not_tell_its_mounts(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     info = tmp_path / "nothing"
     monkeypatch.setattr(check_folders, "_MOUNTS", info)
-    (project / "build/check/strict-gcc").mkdir(parents=True)
+    (project / f"{PLACE}/strict-gcc").mkdir(parents=True)
     empty(project, [STRICT])  # there is nothing to lose
     folder = a_build(project)
     with nothing_changes(tmp_path):
@@ -963,6 +1018,7 @@ def test_a_system_that_does_not_tell_its_mounts(
 # What the run needs.
 
 
+@in_both_places
 @pytest.mark.parametrize("below", [".", "src"])
 def test_the_current_folder_is_not_emptied(
     below: str, project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -978,11 +1034,12 @@ def test_the_current_folder_is_not_emptied(
     )
 
 
+@in_both_places
 def test_the_current_folder_behind_a_link_is_not_emptied(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     behind_a_link(project, tmp_path)
-    folder = project / "build/check/asan"
+    folder = project / f"{PLACE}/asan"
     monkeypatch.chdir(folder)
     with nothing_changes(tmp_path):
         status, message = refusal(lambda: empty(project))
@@ -998,6 +1055,7 @@ def needed_refusal(folder: Path, needed: Path) -> tuple[Status, str]:
     )
 
 
+@in_both_places
 def test_what_a_run_needs_is_not_removed(project: Path, tmp_path: Path) -> None:
     folder = a_build(project)
     a_file(folder / "qt/lib/cmake/Qt6/Qt6Config.cmake")
@@ -1012,6 +1070,7 @@ def test_what_a_run_needs_is_not_removed(project: Path, tmp_path: Path) -> None:
         assert end == needed_refusal(folder, needed)
 
 
+@in_both_places
 def test_a_path_that_is_only_needed_once(project: Path, tmp_path: Path) -> None:
     """The paths can come from an iterator, and count for each folder."""
     a_build(project, STRICT)
@@ -1022,15 +1081,17 @@ def test_a_path_that_is_only_needed_once(project: Path, tmp_path: Path) -> None:
     assert end == needed_refusal(folder, needed)
 
 
+@in_both_places
 def test_what_a_run_needs_elsewhere_does_not_matter(
     project: Path, tmp_path: Path
 ) -> None:
     folder = a_build(project)
-    beside = a_file(project / "build/check/asan2/file")
+    beside = a_file(project / f"{PLACE}/asan2/file")
     empty(project, needed=[beside, project, tmp_path / "x\0y", project / "build"])
     assert names(folder) == []
 
 
+@in_both_places
 def test_the_programs_of_the_tool_are_not_removed(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1042,9 +1103,10 @@ def test_the_programs_of_the_tool_are_not_removed(
     assert end == needed_refusal(folder, programs_folder())
 
 
+@in_both_places
 def test_a_project_in_the_folder_is_not_removed(tmp_path: Path) -> None:
     """`build` can lead to a folder in which the project itself is."""
-    project = tmp_path / "check/asan/demo"
+    project = tmp_path / Path(PLACE).name / "asan/demo"
     project.mkdir(parents=True)
     (project / "build").symlink_to(tmp_path)
     folder = a_build(project)
@@ -1988,3 +2050,542 @@ def test_the_printed_line_in_the_folder_of_another_project(
     with nothing_changes(foreign):
         paste([capfd.readouterr().out], other)
     assert names(folder) == [RECORD]
+
+
+# A folder that is kept for the next run, as the hook does it.
+
+HOOK_EMPTIES: Final = "devflow4qt: empties what the last run of the hook has left:\n"
+HOOK_WOULD_EMPTY: Final = HOOK_EMPTIES.replace("empties", "would empty")
+
+
+def texts(root: Path) -> dict[str, bytes]:
+    """Return what `snapshot()` does, but for the times."""
+    return {name: content for name, (_, content) in snapshot(root).items()}
+
+
+@pytest.fixture
+def pushed(project: Path) -> Path:
+    """The folder of the hook after a push."""
+    folder = a_build(project, STRICT, place=PUSHES)
+    a_file(folder / FINISHED, "as it was")
+    return folder
+
+
+@contextmanager
+def keeping(
+    project: Path, needed: Iterable[Path] = (), *, dry_run: bool = False
+) -> Generator[Held]:
+    """Do what the hook does until a build begins in the folder of an earlier push."""
+    with held_by_the_hook(project, Output(dry_run=dry_run)) as found:
+        found.look([STRICT], needed)
+        found.keep(STRICT)
+        found.empty()
+        found.begin(STRICT)
+        yield found
+
+
+def test_a_folder_that_is_kept(
+    project: Path, pushed: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """What was made in it stays, and a build may begin; the other one is emptied."""
+    other = a_build(project, place=PUSHES)
+    before = snapshot(pushed)
+    with held_by_the_hook(project, Output()) as found:
+        found.look(BOTH, ())
+        found.keep(STRICT)
+        found.empty()
+        for name in BOTH:
+            found.begin(name)
+    assert snapshot(pushed) == before
+    assert names(other) == []
+    assert capfd.readouterr() == ("", HOOK_EMPTIES + find_line(other))
+
+
+def test_another_look_forgets_what_was_kept(project: Path, pushed: Path) -> None:
+    with keeping(project) as found:
+        found.look([STRICT], ())
+        found.empty()
+    assert names(pushed) == []
+
+
+@pytest.mark.parametrize("is_there", [False, True], ids=["not there", "empty"])
+def test_a_folder_that_has_nothing_to_keep(is_there: bool, project: Path) -> None:
+    """Without anything in it, nothing says whose it is."""
+    if is_there:
+        (project / PUSHES / STRICT).mkdir(parents=True)
+    with held_by_the_hook(project, Output()) as found:
+        found.look([STRICT], ())
+        with pytest.raises(AssertionError):
+            found.keep(STRICT)
+
+
+@pytest.mark.parametrize("place", [f"{PUSHES}/{STRICT}", PUSHES, "build"])
+@pytest.mark.parametrize("how", ["exchanged", "a link", "gone"])
+def test_a_build_does_not_go_on_in_another_folder(
+    how: str, place: str, project: Path, pushed: Path, tmp_path: Path
+) -> None:
+    """Nor is this other one emptied, or anything in it written or removed."""
+    path = project / place
+    with keeping(project) as found:
+        path.rename(tmp_path / "moved")
+        if how == "exchanged":
+            a_build(project, STRICT, place=PUSHES)
+        elif how == "a link":  # which leads to the right folder
+            path.symlink_to(tmp_path / "moved")
+        if (how, place) == ("a link", "build"):
+            found.begin(STRICT)  # this one may be a link
+            return
+        with nothing_changes(tmp_path):
+            ends = [
+                refusal(call)
+                for call in (
+                    lambda: found.begin(STRICT),
+                    lambda: found.empty_again(STRICT),
+                    lambda: found.remove_in(STRICT, "CMakeCache.txt"),
+                    lambda: found.finish(STRICT, "x"),
+                )
+            ]
+    changed = project / (PUSHES if place == "build" else place)
+    assert ends == [(Status.FAILED, CHANGED.format(path=changed))] * 4
+
+
+# The mark that a run has finished.
+
+CANNOT_WRITE: Final = (
+    "cannot write {path}: {why}; allow writing into its folder and keep space free on "
+    "its disk"
+)
+
+
+def test_a_mark_for_the_next_run(project: Path) -> None:
+    """It is there for a folder that is new, and for one that was kept."""
+    folder = project / PUSHES / STRICT
+    ends = []
+    # Bytes that are no UTF-8, as they can be in a path, and line breaks stay as they are.
+    for text in ("1\r\n2\n", os.fsdecode(b"/a\xff")):
+        with held_by_the_hook(project, Output()) as found:
+            found.look([STRICT], ())
+            ends.append(found.finished(STRICT))
+            if ends[-1]:
+                found.keep(STRICT)
+            found.empty()
+            found.begin(STRICT)
+            write_record(folder, Record(project, accepted=True))
+            found.finish(STRICT, text)
+            ends.append(found.finished(STRICT))
+    assert ends == [None, "1\r\n2\n", "1\r\n2\n", os.fsdecode(b"/a\xff")]
+    assert names(folder) == [FINISHED, RECORD]
+    assert (folder / FINISHED).read_bytes() == b"/a\xff"
+    assert not (folder / FINISHED).stat().st_mode & 0o111  # it is no program
+
+
+def without_a_mark(folder: Path) -> None:
+    pass
+
+
+def an_empty_mark(folder: Path) -> None:
+    """A run was killed when it had just made the file."""
+    a_file(folder / FINISHED, "")
+
+
+def a_linked_mark(folder: Path) -> None:
+    (folder / FINISHED).symlink_to(a_file(folder / "file"))
+
+
+def a_folder_as_mark(folder: Path) -> None:
+    (folder / FINISHED).mkdir()
+
+
+def a_pipe_as_mark(folder: Path) -> None:
+    os.mkfifo(folder / FINISHED)
+
+
+@pytest.mark.parametrize(
+    "prepare",
+    [without_a_mark, an_empty_mark, a_linked_mark, a_folder_as_mark, a_pipe_as_mark],
+)
+def test_a_folder_without_a_mark(
+    prepare: Callable[[Path], None], project: Path
+) -> None:
+    """Its record alone, which `build` writes too, does not say that it can be kept."""
+    folder = a_build(project, STRICT, place=PUSHES)
+    prepare(folder)
+    with nothing_changes(project), held_by_the_hook(project, Output()) as found:
+        found.look([STRICT], ())
+        assert found.finished(STRICT) is None
+
+
+@not_as_root
+def test_a_mark_that_cannot_be_read(project: Path, pushed: Path) -> None:
+    (pushed / FINISHED).chmod(0)
+    with held_by_the_hook(project, Output()) as found:
+        found.look([STRICT], ())
+        end = refusal(lambda: found.finished(STRICT))
+    message = f"cannot read {pushed / FINISHED}: Permission denied; allow reading it"
+    assert end == (Status.WRONG, message)
+
+
+def test_a_new_mark_follows_no_link(
+    project: Path, pushed: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither one that is there, nor one that comes when the old mark is gone."""
+    outside = a_file(tmp_path / "outside")
+    mark = pushed / FINISHED
+    mark.unlink()
+    mark.symlink_to(outside)
+    real = os.unlink
+
+    def exchanging(path: str, *, dir_fd: int | None = None) -> None:
+        real(path, dir_fd=dir_fd)
+        mark.symlink_to(outside)
+
+    with keeping(project) as found:
+        found.finish(STRICT, "new")
+        assert (mark.is_symlink(), mark.read_bytes()) == (False, b"new")
+        monkeypatch.setattr(os, "unlink", exchanging)
+        end = refusal(lambda: found.finish(STRICT, "newer"))
+    assert end == (Status.FAILED, CANNOT_WRITE.format(path=mark, why="File exists"))
+    assert outside.read_text(encoding="utf-8") == "mine"
+
+
+def test_a_mark_that_cannot_be_written(project: Path, pushed: Path) -> None:
+    mark = pushed / FINISHED
+    mark.unlink()
+    a_file(mark / "file")
+    with keeping(project) as found, nothing_changes(project):
+        end = refusal(lambda: found.finish(STRICT, "x"))
+    assert end == (Status.FAILED, CANNOT_WRITE.format(path=mark, why="Is a directory"))
+
+
+# After a failure in a folder that was kept.
+
+
+def test_a_kept_folder_that_is_emptied_after_all(
+    project: Path, pushed: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    number = pushed.stat().st_ino
+    with keeping(project) as found:
+        assert capfd.readouterr() == ("", "")
+        a_file(pushed / "made/file")
+        # The record of a run that has failed, and one of a project that was moved.
+        write_record(pushed, Record(project, accepted=False, defines=("A=1",)))
+        found.empty_again(STRICT)
+        assert names(pushed) == []
+        found.begin(STRICT)
+        # From now on it is like one that was emptied at once.
+        a_file(pushed / "file")
+        found.remove_in(STRICT, "file")
+        status, message = refusal(lambda: found.begin(STRICT))
+    assert status is Status.FAILED
+    assert message.startswith(f"{pushed / 'file'} has come into the build folder ")
+    assert pushed.stat().st_ino == number  # the lock and the builds would lose another
+    assert capfd.readouterr() == ("", HOOK_EMPTIES + find_line(pushed))
+
+
+def git_has_come_to_know_it(folder: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    project = folder.parents[2]
+    git(project, "init", "--quiet")
+    git(project, "add", "--force", str(folder / "src/main.o"))
+    return "because git knows src/main.o in it"
+
+
+def it_was_mounted(folder: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    info = a_mount(folder.parents[3], folder / "src")
+    monkeypatch.setattr(check_folders, "_MOUNTS", info)
+    return f"because {folder / 'src'} is mounted there"
+
+
+def it_is_the_current_folder(folder: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.chdir(folder / "src")
+    return "because the current folder is in it"
+
+
+def it_has_what_the_run_needs(folder: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    needed = a_file(folder / "qt/Qt6Config.cmake")
+    return f"because this run needs {needed}, which is in it"
+
+
+def it_has_lost_its_proof(folder: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    (folder / RECORD).unlink()
+    return f"no {RECORD} in it says that the hook has made it"
+
+
+def it_has_the_proof_of_dev(folder: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    dev = a_build(folder.parents[2], "dev", place="build")
+    shutil.copy(dev / RECORD, folder / RECORD)
+    return f"its {RECORD} is not that of the hook of this project"
+
+
+@pytest.mark.parametrize(
+    "happens",
+    [
+        git_has_come_to_know_it,
+        it_was_mounted,
+        it_is_the_current_folder,
+        it_has_what_the_run_needs,
+        it_has_lost_its_proof,
+        it_has_the_proof_of_dev,
+    ],
+)
+def test_a_kept_folder_that_may_not_be_emptied_any_more(
+    happens: Callable[[Path, pytest.MonkeyPatch], str],
+    project: Path,
+    pushed: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """All that `look()` has seen can be another way after a build has worked there."""
+    needed = [pushed / "qt/Qt6Config.cmake"]  # not there at the first look
+    with keeping(project, iter(needed)) as found:
+        reason = happens(pushed, monkeypatch)
+        with nothing_changes(tmp_path):
+            status, message = refusal(lambda: found.empty_again(STRICT))
+    assert status is Status.WRONG
+    assert message.startswith(f"{pushed} ")
+    assert reason in message
+
+
+def test_a_kept_folder_that_is_exchanged_while_it_is_looked_at_again(
+    project: Path, pushed: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    there: list[dict[str, tuple[int, bytes]]] = []
+
+    def exchanging(number: int, path: Path) -> Record | None:
+        record = read_record_in(number, path)
+        there.append(exchange(pushed, tmp_path / "kept"))
+        return record
+
+    with keeping(project) as found:
+        before = snapshot(pushed)
+        monkeypatch.setattr(check_folders, "read_record_in", exchanging)
+        end = refusal(lambda: found.empty_again(STRICT))
+    assert end == (Status.FAILED, CHANGED.format(path=pushed))
+    assert [snapshot(pushed)] == there
+    assert snapshot(tmp_path / "kept") == before
+
+
+# The process of a test that is killed: it ends itself before it removes one entry more
+# than its second argument says. A folder lists the mark last, as a system can.
+KILLED_AGAIN: Final = """\
+import contextlib, os, signal, sys
+from pathlib import Path
+from devflow4qt.check_folders import FINISHED, HOOK, held
+from devflow4qt.output import Output
+
+left = int(sys.argv[2])
+
+
+def counted(call):
+    def end_or_call(*arguments, **options):
+        global left
+        if not left:
+            os.kill(os.getpid(), signal.SIGKILL)
+        left -= 1
+        return call(*arguments, **options)
+
+    return end_or_call
+
+
+real_scandir = os.scandir
+
+
+@contextlib.contextmanager
+def mark_last(folder):
+    with real_scandir(folder) as entries:
+        yield sorted(entries, key=lambda entry: entry.name == FINISHED)
+
+
+os.scandir = mark_last
+os.unlink, os.rmdir = counted(os.unlink), counted(os.rmdir)
+place = Path("build/pre-push")
+with held(Path(sys.argv[1]), Output(), place=place, words=HOOK) as found:
+    found.look(["strict-gcc"], ())
+    if sys.argv[3] == "kept":
+        found.keep("strict-gcc")
+    found.empty()
+    if sys.argv[3] == "kept":
+        found.begin("strict-gcc")
+        found.empty_again("strict-gcc")
+print("emptied")
+"""
+
+
+@pytest.mark.parametrize("how", ["kept", "not kept"])
+def test_a_run_that_is_killed_while_it_empties_a_finished_folder(
+    how: str, project: Path
+) -> None:
+    """What it leaves is whole, or has no mark, so the next run empties it."""
+    folder = project / PUSHES / STRICT
+    ends, marks = [], []
+    for left in range(7):
+        a_file(a_build(project, STRICT, place=PUSHES) / FINISHED, "done")
+        entries = len(snapshot(folder)) - 1
+        run = subprocess.run(
+            [sys.executable, "-c", KILLED_AGAIN, project, str(left), how],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=LIMIT_S,
+        )
+        ends.append((run.returncode, run.stdout))
+        assert len(snapshot(folder)) - 1 == max(entries - left, 0)
+        with held_by_the_hook(project, Output()) as found:
+            found.look([STRICT], ())
+            marks.append(found.finished(STRICT))
+            found.empty()
+        assert names(folder) == []
+    # The mark, `src/main.o`, `src`, the cache and the record.
+    killed, emptied = (-signal.SIGKILL, ""), (0, "emptied\n")
+    assert ends == [killed] * 5 + [emptied] * 2
+    assert marks == ["done"] + [None] * 6
+
+
+# Some entries of a folder that is kept.
+
+
+def rm_line(*paths: Path) -> str:
+    return f"rm -rf {shlex.join(map(str, paths))}\n"
+
+
+@pytest.mark.parametrize(
+    "removed",
+    [
+        ["CMakeCache.txt"],
+        ["src"],
+        ["to a folder"],
+        ["-rf"],
+        ["pipe"],
+        [FINISHED, "CMakeCache.txt", "src"],
+    ],
+)
+def test_entries_that_are_removed(
+    removed: list[str],
+    project: Path,
+    pushed: Path,
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    outside = a_file(tmp_path / "outside/file").parent
+    (pushed / "to a folder").symlink_to(outside)
+    (pushed / "src/way").symlink_to(outside)
+    a_file(pushed / "-rf")
+    os.mkfifo(pushed / "pipe")
+    paths = [pushed / name for name in removed]
+    left = {
+        name: content
+        for name, content in texts(tmp_path).items()
+        if not any((tmp_path / name).is_relative_to(path) for path in paths)
+    }
+    with keeping(project) as found:
+        found.remove_in(STRICT, *removed, "not there")
+        found.begin(STRICT)
+    assert texts(tmp_path) == left
+    assert capfd.readouterr() == ("", rm_line(*paths))
+
+
+@pytest.mark.parametrize("name", ["other", "src/main.o", "..", ".", "../beside", ""])
+def test_nothing_but_an_entry_of_the_folder_is_removed(
+    name: str,
+    project: Path,
+    pushed: Path,
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    a_file(pushed.parent / "beside")
+    with keeping(project) as found, nothing_changes(tmp_path):
+        found.remove_in(STRICT, name)
+    assert capfd.readouterr() == ("", "")
+
+
+def test_nothing_is_removed_in_a_folder_that_is_not_kept(
+    project: Path, pushed: Path, tmp_path: Path
+) -> None:
+    """Something can have come into an empty one, and no proof says whose that is."""
+    shutil.rmtree(pushed)
+    pushed.mkdir()
+    with held_by_the_hook(project, Output()) as found:
+        found.look([STRICT], ())
+        a_file(pushed / "CMakeCache.txt")
+        with nothing_changes(tmp_path):
+            found.remove_in(STRICT, "CMakeCache.txt")
+            found.empty()
+            found.remove_in(STRICT, "CMakeCache.txt")
+
+
+def test_the_mark_goes_first(
+    project: Path, pushed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The entries are removed in the order of the call."""
+    gone = []
+    real = os.unlink
+
+    def noting(path: str, *, dir_fd: int | None = None) -> None:
+        gone.append(path)
+        real(path, dir_fd=dir_fd)
+
+    with keeping(project) as found:
+        monkeypatch.setattr(os, "unlink", noting)
+        found.remove_in(STRICT, FINISHED, "CMakeCache.txt")
+        a_file(pushed / FINISHED)
+        a_file(pushed / "CMakeCache.txt")
+        found.remove_in(STRICT, "CMakeCache.txt", FINISHED)
+    assert gone == [FINISHED, "CMakeCache.txt", "CMakeCache.txt", FINISHED]
+
+
+@not_as_root
+def test_an_entry_that_cannot_be_removed(project: Path, pushed: Path) -> None:
+    with keeping(project) as found:
+        pushed.chmod(0o500)
+        try:
+            end = refusal(lambda: found.remove_in(STRICT, "CMakeCache.txt"))
+        finally:
+            pushed.chmod(0o700)
+    assert end == (
+        Status.FAILED,
+        f"cannot remove {pushed / 'CMakeCache.txt'}: Permission denied; allow it, or "
+        "remove that yourself, and run the command again",
+    )
+
+
+# The lock and the dry run of the hook.
+
+
+def test_a_second_run_of_the_hook_ends_at_once(project: Path, pushed: Path) -> None:
+    """A `check` has another folder, so it can run meanwhile."""
+
+    def second() -> None:
+        with held_by_the_hook(project, Output()):
+            pytest.fail("two runs have the same folder")
+
+    with keeping(project) as found:
+        assert found.lock is not None
+        assert os.path.samestat(os.fstat(found.lock), pushed.parent.stat())
+        with nothing_changes(project):
+            end = refusal(second)
+        empty(project)
+    assert end == (
+        Status.FAILED,
+        f"the hook is running in {project}; wait until it has ended, and after a run "
+        "that was killed until its last program has",
+    )
+
+
+def test_a_dry_run_of_the_hook(
+    project: Path, pushed: Path, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    with nothing_changes(tmp_path), keeping(project, dry_run=True) as found:
+        assert found.finished(STRICT) == "as it was"
+        found.remove_in(STRICT, FINISHED, "CMakeCache.txt", "not there")
+        found.finish(STRICT, "x")
+        found.empty_again(STRICT)
+    assert capfd.readouterr() == (
+        rm_line(pushed / FINISHED, pushed / "CMakeCache.txt"),
+        "",
+    )
+    with (
+        nothing_changes(tmp_path),
+        held_by_the_hook(project, Output(dry_run=True)) as found,
+    ):
+        found.look([STRICT], ())
+        found.empty()
+    assert capfd.readouterr() == (find_line(pushed), HOOK_WOULD_EMPTY)

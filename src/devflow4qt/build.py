@@ -34,13 +34,14 @@ from devflow4qt.cmake_commands import (
     first_configuration,
     go_on_options,
     known_build_type,
+    last_options,
     quiet_options,
+    tell_overridden,
     tell_unknown_go_on,
 )
 from devflow4qt.defines import (
     DEFINE_FORM,
     define_argument,
-    define_options,
     values_of,
 )
 from devflow4qt.folder import check_place, locked
@@ -399,6 +400,67 @@ def plan_new(
     return plan
 
 
+@dataclass(frozen=True)
+class Configured:
+    """A build folder that a real run has configured.
+
+    Attributes:
+        plan: What was decided before.
+        model: What CMake has generated.
+        program: What builds the folder.
+        described: The folder with its build type and its Qt, for a message.
+        lock: The open folder with the lock behind which this runs; None without one.
+    """
+
+    plan: Plan
+    model: Model
+    program: BuildProgram
+    described: str
+    lock: int | None
+
+
+def configure(plan: Plan, lock: int | None, output: Output) -> Configured:
+    """Configure a build as planned, in a real run.
+
+    Args:
+        plan: What the run has decided. Its folder has to be there.
+        lock: The open folder with the lock behind which this runs; None without one.
+        output: Where the command and notices go.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        ToolError: Something is missing, or configuring has failed.
+    """
+    model = _configure(plan, output, lock)
+    described = _accept(plan, model, output)
+    program = configured_program(plan.chosen.folder, model)
+    return Configured(plan, model, program, described, lock)
+
+
+def build_targets(
+    configured: Configured, targets: Sequence[str], output: Output
+) -> None:
+    """Build some targets of a folder, for a command that needs only a part of it.
+
+    Args:
+        configured: What `configure()` has returned.
+        targets: Their names. With Ninja a file that a command makes is one too, with its
+            path from the build folder. Without a target nothing starts.
+        output: Where the command and details go.
+
+    Raises:
+        Stopped: A signal has asked the tool to stop.
+        ToolError: Building has failed.
+    """
+    if not targets:
+        return
+    plan = configured.plan
+    building = _building(plan, configured.program, {}, output, targets=targets)
+    what = f"building {shown(plan.chosen.place)} with CMake"
+    if run(building, output, lock=configured.lock, what=what):
+        raise _failure(what, plan.chosen)
+
+
 def carry_out(plan: Plan, lock: int | None, output: Output, steps: Steps) -> str:
     """Configure and build as planned; a dry run only prints how.
 
@@ -425,11 +487,11 @@ def carry_out(plan: Plan, lock: int | None, output: Output, steps: Steps) -> str
         described = shown(chosen.place)
     else:
         steps.before_configuring(chosen)
-        model = _configure(plan, output, lock)
-        described = _accept(plan, model, output)
+        configured = configure(plan, lock, output)
+        model, program = configured.model, configured.program
+        described = configured.described
         last = f"built {described}"
         build_type = model.build_type
-        program = configured_program(chosen.folder, model)
     targets = steps.targets(chosen, model)
     more = steps.variables(chosen.preset)
     building = _building(plan, program, more, output, targets=targets)
@@ -516,7 +578,6 @@ def _plan(wanted: _Wanted, found: Found, output: Output) -> Plan:
     tell_failed_runs(found, defines, output)
     fresh = check_retry(given, chosen, found, cmake)
     kept = kept_qt(given, chosen, found, choice)
-    tell_values_for_one_run(chosen, defines, output)
     command, program = configure_command(
         cmake.path,
         ninja,
@@ -528,6 +589,7 @@ def _plan(wanted: _Wanted, found: Found, output: Output) -> Plan:
         fresh=fresh,
         short=output.short,
     )
+    tell_values_for_one_run(chosen, tell_overridden(command, defines, output), output)
     if qt := (kept or choice).certain:
         output.detail(str(qt))
     return Plan(
@@ -575,11 +637,14 @@ def _foretell_preset(
     name = own.name if own else given.preset
     place = own.place if own else Path(UNKNOWN_FOLDER)
     options = ["--preset", name, "-B", str(place)]
-    options += define_options(given.defines)
+    # Whatever the preset says, a generator of the command itself takes this Ninja.
+    program = BuildProgram(own.generator if own else "", str(ninja.path))
+    options += last_options(own, program, given.defines)
     if output.short:
         options.append(LOG_LEVEL)
     variables = variables_for_presets(ninja.path) | choice.variables
     configuring = Command((str(cmake), *options), project, variables)
+    tell_overridden(configuring, given.defines, output)
     more = steps.variables(None)
     building = build_command(cmake, Build(project, place), given.jobs, variables=more)
     build_type = values_of(given.defines).get(BUILD_TYPE)

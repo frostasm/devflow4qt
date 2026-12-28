@@ -50,6 +50,11 @@ class OwnBuild:
         is_sanitized: Whether it gets the sanitizers of the build asan of the tool, when
             there is no preset.
         prefers_gcc: Whether it takes GCC when nobody names a compiler.
+        overrides: Variables of CMake with values that win over the preset and `-D`.
+        generator: `NINJA_GENERATOR` when the build always gets this one, and then with the
+            Ninja of the tool: a program that they name can be one for another generator.
+            Empty when they can choose both.
+        options: More options for the command that configures.
     """
 
     name: str
@@ -59,6 +64,9 @@ class OwnBuild:
     fills_preset: bool
     is_sanitized: bool
     prefers_gcc: bool
+    overrides: Mapping[str, str] = field(default_factory=dict)
+    generator: str = ""
+    options: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -17,6 +17,7 @@ import pytest
 
 from devflow4qt.cmake import read_cache
 from devflow4qt.folder import (
+    LOCAL_TO_GIT,
     Owner,
     check_place,
     find_owner,
@@ -1704,6 +1705,27 @@ def test_disposable_in_a_hook_of_git(
         a_known_file("other/x", "other"),
     )
     assert is_disposable(project / "build", project) is not known
+
+
+def test_the_variables_that_git_gives_to_its_hooks(tmp_path: Path) -> None:
+    """Git itself names them; one that knows more of them fails here.
+
+    Two are no part of a repository: git hands on those of `git -c`, with which a CI can
+    say that a repository is safe. Three more change the answers of git.
+    """
+    answer = subprocess.run(
+        ["git", "rev-parse", "--local-env-vars"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    settings = {"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT"}
+    others = {"GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_NAMESPACE"}
+    named = set(answer.stdout.split())
+    assert {"GIT_DIR", "GIT_INDEX_FILE", *settings} <= named
+    assert named - settings | others <= {*LOCAL_TO_GIT}
+    assert not settings & {*LOCAL_TO_GIT}
 
 
 @pytest.mark.parametrize("repository", [False, True])

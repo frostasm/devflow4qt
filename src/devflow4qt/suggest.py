@@ -25,6 +25,9 @@ _OF_CMAKE: Final = "CMAKE_"  # how the names of its own variables begin
 _LAUNCHER: Final = "_COMPILER_LAUNCHER"  # behind the name of a language
 # How the variables end that name a folder of a package, as in `Qt6_ROOT` and `fmt_DIR`.
 _OF_PACKAGES: Final = ("_ROOT", "_DIR")
+# One of them says that a folder of the environment of the tool is in PATH only for this
+# run: `uv run` and `uvx` set the first one, prek and pre-commit the other for a hook.
+_ONLY_FOR_US: Final = ("UV", "PRE_COMMIT")
 # An environment that uv removes after the run, as with `uv run --with` or `--isolated`.
 _TEMPORARY: Final = re.compile(r"/builds-v\d+/\.tmp")
 
@@ -176,8 +179,7 @@ def _start() -> list[str] | None:
     folders = os.environ.get("PATH", "").split(os.pathsep)
     # A relative one leads elsewhere when the line changes the folder.
     folders = [folder for folder in folders if Path(folder).is_absolute()]
-    if "UV" in os.environ:
-        # `uv run` and `uvx` put our folder there, but only for us.
+    if any(name in os.environ for name in _ONLY_FOR_US):
         folders = [folder for folder in folders if real_path(folder) != own]
     found = shutil.which(COMMAND, path=os.pathsep.join(folders))
     if found and real_path(found).parent == own:

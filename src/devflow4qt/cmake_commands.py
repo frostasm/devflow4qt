@@ -1,18 +1,19 @@
 """How CMake is started: the commands that configure and build a folder."""
 
 import re
+import shlex
 import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final, NamedTuple
 
-from devflow4qt.build_choice import GENERATOR, NINJA_GENERATOR, Build
+from devflow4qt.build_choice import GENERATOR, NINJA_GENERATOR, Build, OwnBuild
 from devflow4qt.cmake import Model, is_not_found, read_cache
-from devflow4qt.defines import define_options, values_of
+from devflow4qt.defines import define_options, name_and_value, values_of
 from devflow4qt.foretell import tell_unknown_program
 from devflow4qt.found import Found
 from devflow4qt.missing import COMPILERS
-from devflow4qt.output import Output, shown
+from devflow4qt.output import Output, listed, shown
 from devflow4qt.process import Command, Value, ask
 from devflow4qt.programs import Program
 from devflow4qt.qt import FOLDER_VARIABLES, names_of_other_qts
@@ -184,6 +185,56 @@ def first_configuration(
     return values.get(_CONFIGURATIONS, "").partition(";")[0] or "Debug"
 
 
+def last_options(
+    own: OwnBuild | None, program: BuildProgram, defines: Sequence[str]
+) -> list[str]:
+    """Return the last options of a command that configures.
+
+    What a build of the command sets itself stands behind the `-D` of the run, and wins
+    over them and over the preset. A `-D` with another value is left out, because CMake
+    refuses to configure with two generators.
+
+    Args:
+        own: The build that the command makes for itself; None for one of the user.
+        program: What has to build the folder.
+        defines: The `-D` of this run.
+    """
+    overrides = _overrides(own, program)
+    pairs = [(define, *name_and_value(define)) for define in defines]
+    options = define_options(
+        define for define, name, value in pairs if overrides.get(name, value) == value
+    )
+    for name, value in overrides.items():
+        options += ["-G", value] if name == GENERATOR else [f"-D{name}={value}"]
+    return [*options, *(own.options if own else ())]
+
+
+def tell_overridden(
+    configuring: Command, defines: Sequence[str], output: Output
+) -> list[str]:
+    """Name the `-D` of a run that the command replaces with its own values.
+
+    Args:
+        configuring: The command that configures the folder.
+        defines: The `-D` of this run.
+        output: Where the notice goes.
+
+    Returns:
+        The others.
+    """
+    counting = _values_in(configuring)
+    lost = [
+        name
+        for name, value in values_of(defines).items()
+        if counting.get(name) != value
+    ]
+    if lost:
+        does, it = ("does", "it itself") if len(lost) == 1 else ("do", "them itself")
+        options = listed([shlex.quote(f"-D{name}") for name in lost])
+        output.notice(f"{options} {does} not count, because this command sets {it}")
+    return [define for define in defines if name_and_value(define)[0] not in lost]
+
+
 def known_build_type(configuring: Command, chosen: Build, found: Found) -> str | None:
     """Return the build type of a folder, as far as it is known before CMake runs.
 
@@ -200,12 +251,7 @@ def known_build_type(configuring: Command, chosen: Build, found: Found) -> str |
         folder with new settings that lack one: the project or the caller can set it.
     """
     of_preset = chosen.preset.values if chosen.preset else {}
-    options = values_of(
-        option.removeprefix("-D")
-        for option in configuring.args
-        if option.startswith("-D")
-    )
-    given = {**of_preset, **options}
+    given = {**of_preset, **_values_in(configuring)}
     if BUILD_TYPE in given:
         return given[BUILD_TYPE]
     if found.keeps_settings:
@@ -213,6 +259,28 @@ def known_build_type(configuring: Command, chosen: Build, found: Found) -> str |
     # CMake forgets what a failed run of the tool has left, but not that of plain CMake.
     cache = found.cache if found.plain_has_failed else {}
     return cache.get(BUILD_TYPE) or None
+
+
+def _values_in(configuring: Command) -> dict[str, str]:
+    """Return the variables that the options of a command that configures set."""
+    return values_of(
+        option.removeprefix("-D")
+        for option in configuring.args
+        if option.startswith("-D")
+    )
+
+
+def _overrides(own: OwnBuild | None, program: BuildProgram) -> dict[str, str]:
+    """Return the variables whose values win over the preset and `-D`.
+
+    Args:
+        own: The build that the command makes for itself; None for one of the user.
+        program: What has to build the folder.
+    """
+    if own is None:
+        return {}
+    of_program = {GENERATOR: program.generator, _BUILD_PROGRAM: program.path}
+    return {**(of_program if own.generator else {}), **own.overrides}
 
 
 def _configure_options(
@@ -253,8 +321,9 @@ def _configure_options(
     ]
     there = {**cache, **given}
     program = _build_program(chosen, found, there, ninja)
+    there |= _overrides(chosen.own, program)
     options += _settings(chosen, found, there, program)
-    return options + define_options(defines), program
+    return options + last_options(chosen.own, program, defines), program
 
 
 def _build_program(
@@ -268,6 +337,9 @@ def _build_program(
         there: The variables that have a value without the tool.
         ninja: The Ninja of the tool.
     """
+    if chosen.own and chosen.own.generator:
+        # Nobody knows the generator of a preset, so its program can be one for make.
+        return BuildProgram(chosen.own.generator, ninja)
     generator, path = there.get(GENERATOR, ""), there.get(_BUILD_PROGRAM, "")
     if not (generator or found.keeps_settings or chosen.preset):
         generator = NINJA_GENERATOR

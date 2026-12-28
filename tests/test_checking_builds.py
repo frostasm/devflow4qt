@@ -11,17 +11,22 @@ from typing import Final
 import pytest
 
 from devflow4qt import cli
-from devflow4qt.build import Ready
+from devflow4qt.build import Plan, Ready, Steps
+from devflow4qt.build_choice import OwnBuild
 from devflow4qt.check_builds import (
+    HIDING,
     BuildPart,
     Builds,
     about_compilers,
     about_sanitizers,
     about_warnings,
+    check_cmake_version,
+    ignore_hiding_variables,
 )
 from devflow4qt.check_folders import held
 from devflow4qt.cmake import Compiler, Model, read_cache
-from devflow4qt.output import Output
+from devflow4qt.output import Output, Status, ToolError
+from devflow4qt.process import Command, stop_by_signals
 from devflow4qt.programs import Program
 from devflow4qt.record import RECORD
 from devflow4qt.suggest import Arguments
@@ -329,6 +334,25 @@ def test_an_older_cmake_of_a_project(
     assert tool("check", "format", cwd=project, env=old_cmake).status == 0
 
 
+@pytest.mark.parametrize("version", ["3.24.0", "3.30", "4.0.0-rc1", ""])
+def test_a_cmake_that_is_new_enough(version: str) -> None:
+    """A dry run can have none whose version it knows."""
+    check_cmake_version(Program("cmake", version, Path("cmake"), "uv.lock"), "x", "y")
+
+
+@pytest.mark.parametrize("version", ["3.23.5", "2.8.12", "3.9"])
+def test_a_cmake_that_is_too_old_for_another_command(version: str) -> None:
+    cmake = Program("cmake", version, Path("cmake"), "uv.lock")
+    with pytest.raises(ToolError) as error:
+        check_cmake_version(cmake, "the hook", "can leave it out")
+    assert (error.value.status, str(error.value)) == (
+        Status.WRONG,
+        f"CMake {version}, the version of uv.lock, is too old for the hook: only 3.24 "
+        "and later can leave it out; name a later one in the group dev of "
+        "pyproject.toml and run uv lock",
+    )
+
+
 # --- What a user can change
 
 
@@ -461,6 +485,25 @@ def test_the_variables_that_do_not_count(tool: Tool, plain: Path) -> None:
     assert notices(nothing_built.err) == []
 
 
+def test_variables_that_go_without_a_word(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Git gives some to its hooks, and no user has set them."""
+    of_git = ("GIT_DIR", "GIT_PREFIX", "GIT_INDEX_FILE")
+    for name in (*HIDING, *of_git):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("CXXFLAGS", "GIT_DIR", "GIT_PREFIX"):
+        monkeypatch.setenv(name, "x")
+    with stop_by_signals():
+        ignore_hiding_variables(Output(), of_git)
+        assert not {"CXXFLAGS", *of_git} & os.environ.keys()
+        line = Command(("make",), tmp_path).text()
+    assert line == "env -u CXXFLAGS -u GIT_DIR -u GIT_PREFIX CCACHE_DISABLE=1 make"
+    assert notices(capfd.readouterr().err) == [
+        "CXXFLAGS of the caller does not count here; a preset of the project can set it"
+    ]
+
+
 @pytest.fixture
 def of_the_caller(monkeypatch: pytest.MonkeyPatch) -> tuple[str, ...]:
     """Variables that a developer can have set: `check` ignores them, or a help shows it."""
@@ -583,6 +626,34 @@ def test_the_build_for_the_other_steps(
     assert ready.chosen.folder == app / STRICT
     is_there = (app / STRICT / "compile_commands.json").exists()
     assert is_there is (exports and value is None)
+
+
+def test_a_plan_for_another_command(
+    tool: Tool, plain: Path, new: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It has the Qt of the build dev; without CMake a dry run has none for a preset."""
+    write_project(plain, WITH_QT)
+    write_presets(plain, {"name": "own"})
+    assert tool("build", "--qt-path", str(new), cwd=plain).status == 0
+    own = OwnBuild("own", Path("build/own"), "Release", {}, True, False, False)
+    plans: list[Plan | None] = []
+
+    def command(arguments: argparse.Namespace, project: Path, output: Output) -> str:
+        builds = Builds(project, Arguments.of(arguments), output)
+        plans.append(builds.plan(own, Steps()))
+        return "done"
+
+    monkeypatch.setattr(cli, "COMMANDS", {"check": command})
+    env = {"XDG_DATA_HOME": str(tmp_path / "data")}
+    assert tool("check", cwd=plain).status == 0
+    assert tool("check", DRY, cwd=plain, env=env).status == 0
+    plan, unknown = plans
+    assert plan is not None
+    assert plan.chosen.folder == plain / "build/own"
+    assert [(name.qt.version, name.by) for name in plan.choice.expected] == [
+        ("6.8.3", "build/dev")
+    ]
+    assert unknown is None
 
 
 # --- The lines about the steps
