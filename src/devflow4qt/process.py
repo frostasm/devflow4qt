@@ -43,6 +43,10 @@ class NoAnswerError(PassingError):
     """A program has given no answer in time."""
 
 
+class _QuestionStoppedError(BaseException):
+    """`stop_questions()` has ended a question; no `except Exception` catches it."""
+
+
 @dataclass(frozen=True)
 class Variable:
     """Stands for the value of a variable of the caller, which is empty without it."""
@@ -150,6 +154,12 @@ class _Request:
 
 
 _request: Final = _Request()
+
+
+class _Questions:
+    """The questions of `ask_bytes()` in all threads."""
+
+    have_to_stop = False
 
 
 class _Caller:
@@ -558,6 +568,28 @@ def ask(
     return subprocess.CompletedProcess(answer.args, answer.returncode, *texts)
 
 
+@contextmanager
+def stop_questions() -> Generator[None]:
+    """Stop the questions of `ask_bytes()` in all threads, as a signal does it.
+
+    One that is running ends at once, with everything in its session. For one that begins
+    inside of the block no program starts. Whoever asks gets an error that is no
+    `Exception`. After the block questions are possible again.
+    """
+    _Questions.have_to_stop = True
+    try:
+        yield
+    finally:
+        _Questions.have_to_stop = False
+
+
+def _check_questions() -> None:
+    """End a question when there was a signal, or when `stop_questions()` asks for it."""
+    _request.check()
+    if _Questions.have_to_stop:
+        raise _QuestionStoppedError
+
+
 def ask_bytes(
     command: Command,
     *,
@@ -579,7 +611,7 @@ def ask_bytes(
         lock: An open folder with a lock. The program itself keeps it as long as it is
             running, also when the tool is killed: then nothing ends the program.
     """
-    _request.check()
+    _check_questions()
     try:
         program = subprocess.Popen(
             command.args,
@@ -630,7 +662,7 @@ def _answer_of(
         try:
             return program.communicate(timeout=_NEXT_LOOK)
         except subprocess.TimeoutExpired:
-            _request.check()
+            _check_questions()
             if time.monotonic() >= deadline:
                 raise _no_answer(command, limit, helps) from None
 

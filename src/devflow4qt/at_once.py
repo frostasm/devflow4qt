@@ -6,6 +6,8 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import Final
 
+from devflow4qt.process import stop_questions
+
 _MOST_AT_ONCE: Final = 8
 _NEXT_LOOK: Final = 0.1  # seconds
 
@@ -23,7 +25,7 @@ def at_once[T, R](
     They run in threads.
 
     Args:
-        work: Only asks programs, with `ask()` or `ask_bytes()` and without a lock, and
+        work: Only asks programs, with `ask_bytes()` or with `ask()` without a lock, and
             returns a value. It prints nothing and starts nothing else, because writing
             and a keeper work only in the main thread.
         items: What it gets, one after the other.
@@ -40,8 +42,8 @@ def at_once[T, R](
     Raises:
         Stopped: A signal has asked the tool to stop, and no program is left.
         Exception: What `work` has raised for the first item with an error, or what `each`
-            or `waiting` has raised. Those that wait then never begin, and nothing is
-            running any more.
+            or `waiting` has raised. Those that wait then never begin, the programs that
+            are running are stopped, and nothing is running any more.
     """
     pool = ThreadPoolExecutor(
         min(processors(), _MOST_AT_ONCE) if jobs is None else jobs
@@ -63,7 +65,9 @@ def at_once[T, R](
                 each(item, results[-1])
         return results
     finally:
-        pool.shutdown(cancel_futures=True)
+        # After a success nothing is left to stop. Otherwise nobody wants these answers.
+        with stop_questions():
+            pool.shutdown(cancel_futures=True)
 
 
 def processors() -> int:

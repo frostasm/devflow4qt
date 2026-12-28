@@ -5,6 +5,7 @@ import os
 import platform
 import re
 import select
+import shlex
 import subprocess
 import sys
 import time
@@ -16,7 +17,8 @@ from typing import Final, NamedTuple
 import pytest
 
 from devflow4qt.cmake import is_not_found, read_cache
-from devflow4qt.programs import Program
+from devflow4qt.output import COMMAND
+from devflow4qt.programs import CLANG_TIDY, Program
 from tests.processes import LIMIT_S
 
 # For a test that takes a permission away: root has it all the same.
@@ -483,6 +485,39 @@ def configure(
         text=True,
         check=False,
     )
+
+
+def with_other_tidy(home: Path, folder: Path, tidy: Program, script: str) -> Path:
+    """Make a copy of the programs of the tool with a stand-in for clang-tidy.
+
+    The stand-in answers questions about settings and options as the real one does.
+
+    Args:
+        home: The `XDG_DATA_HOME` with all programs; it stays as it is.
+        folder: The new `XDG_DATA_HOME`.
+        tidy: The real clang-tidy.
+        script: What the stand-in does in a shell when it gets a source. `$name` is the
+            name of its file, `$file` its path, and `real` looks at it with the real one.
+
+    Returns:
+        The new `XDG_DATA_HOME`.
+    """
+    programs = folder / COMMAND / "programs"
+    programs.mkdir(parents=True)
+    for program in (home / COMMAND / "programs").iterdir():
+        if not program.name.startswith(f"{CLANG_TIDY}-"):
+            (programs / program.name).symlink_to(program)
+    path = programs / tidy.path.relative_to(home / COMMAND / "programs")
+    _write(
+        path,
+        "#!/bin/sh\n"
+        f'real() {{ {shlex.quote(str(tidy.path))} "$@"; }}\n'
+        'if [ "$1" != -p ]; then real "$@"; exit; fi\n'
+        'for file; do :; done\nname="${file##*/}"\n'
+        f"{script}\n",
+    )
+    path.chmod(0o755)
+    return folder
 
 
 def _write(path: Path, text: str) -> None:

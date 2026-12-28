@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Generator, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from threading import Event, Thread, get_ident
@@ -37,6 +38,7 @@ from devflow4qt.process import (
     run,
     stop_by_signals,
     stop_if_asked,
+    stop_questions,
 )
 from tests.processes import (
     LIMIT_S,
@@ -1579,6 +1581,34 @@ def test_no_answer_is_an_error_of_its_own(ask: Ask, tmp_path: Path) -> None:
     """So a caller can go on with other files, but not without the program."""
     with pytest.raises(NoAnswerError):
         ask(Command(("sleep", "1"), tmp_path), limit=0.2)
+
+
+@pytest.mark.parametrize("script", [JOBS, STUBBORN], ids=["jobs", "stubborn"])
+def test_questions_that_are_stopped(script: str, mark: str, tmp_path: Path) -> None:
+    """One that is running ends with all that it has started, long before its limit."""
+    command = Command(("bash", "-c", script, mark), tmp_path)
+    with ThreadPoolExecutor() as pool:
+        asked = pool.submit(ask_bytes, command, limit=LIMIT_S)
+        wait_until((tmp_path / "ready").exists)
+        begin = time.monotonic()
+        with stop_questions():
+            error = asked.exception(LIMIT_S)
+        assert marked(mark) == []
+    assert time.monotonic() - begin < 10
+    # So nobody goes on with other files who only expects a program without an answer.
+    assert error is not None
+    assert not isinstance(error, Exception)
+
+
+def test_a_question_that_begins_while_they_are_stopped(tmp_path: Path) -> None:
+    """No program starts for it, and afterwards all is as before."""
+    command = Command(("sh", "-c", "echo > begun; echo answer"), tmp_path)
+    with ThreadPoolExecutor() as pool, stop_questions():
+        error = pool.submit(ask_bytes, command).exception(LIMIT_S)
+    assert error is not None
+    assert not isinstance(error, Exception)
+    assert not (tmp_path / "begun").exists()
+    assert ask_bytes(command).stdout == b"answer\n"
 
 
 def test_a_question_in_bytes_that_cannot_start(tmp_path: Path) -> None:

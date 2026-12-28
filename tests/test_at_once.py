@@ -213,6 +213,44 @@ def test_an_error_of_work_ends_all_with_more_jobs_than_processors(
         assert marked(mark) == []
 
 
+@pytest.mark.parametrize("place", ["work", "each", "waiting"])
+def test_an_error_stops_the_programs_that_are_running(
+    place: str, tmp_path: Path
+) -> None:
+    """Nobody waits for their answers any more, and each would take a minute."""
+
+    def begun() -> int:
+        return len(list(tmp_path.glob("ready*")))
+
+    def fail_at(where: str) -> None:
+        if where == place:
+            wait_until(lambda: begun() == 2)
+            raise KeyError(where)
+
+    with unique_mark() as mark:
+
+        def work(number: int) -> None:
+            if number == 0:
+                fail_at("work")
+                return
+            words = ("sh", "-c", 'echo > "ready$1"; sleep "$0"; :', mark, str(number))
+            ask_bytes(Command(words, tmp_path))
+
+        begin = time.monotonic()
+        with pytest.raises(KeyError, match=place):
+            at_once(
+                work,
+                range(20),
+                jobs=3 if place == "work" else 2,
+                each=lambda *_: fail_at("each"),
+                waiting=lambda _: fail_at("waiting"),
+            )
+        assert time.monotonic() - begin < 20
+        assert marked(mark) == []
+    # A thread that has failed takes one more item before anybody hears of it.
+    assert begun() <= 3
+
+
 def test_a_request_to_stop_ends_all_with_twelve_jobs(tmp_path: Path) -> None:
     with (
         unique_mark() as mark,
