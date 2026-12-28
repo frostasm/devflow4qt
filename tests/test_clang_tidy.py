@@ -93,7 +93,13 @@ def said(
 
 
 def settings_of(path: Path, *, errors: bool = False, headers: bool = False) -> Settings:
-    return Settings(path, has_checks=True, names_errors=errors, names_headers=headers)
+    return Settings(
+        path,
+        has_checks=True,
+        names_errors=errors,
+        names_headers=headers,
+        names_header_filter=("HeaderFilterRegex",) if headers else (),
+    )
 
 
 def compiled(project: Path, source: Path, *options: str) -> Path:
@@ -132,6 +138,27 @@ def places(answer: Answer) -> list[tuple[Path, str, str, bool]]:
 
 
 @pytest.mark.parametrize(
+    ("filters", "expected"),
+    [
+        ("HeaderFilterRegex: 'app/.*'\n", ("HeaderFilterRegex",)),
+        ("ExcludeHeaderFilterRegex: 'x/.*'\n", ("ExcludeHeaderFilterRegex",)),
+        (
+            "ExcludeHeaderFilterRegex: 'x/.*'\nHeaderFilterRegex: 'app/.*'\n",
+            ("HeaderFilterRegex", "ExcludeHeaderFilterRegex"),
+        ),
+        ("ExcludeHeaderFilterRegex: ''\n", ()),
+    ],
+)
+def test_the_filters_of_headers_that_the_settings_name(
+    filters: str, expected: tuple[str, ...], tidy: ClangTidy, project: Path
+) -> None:
+    settings = write(project / SETTINGS, f"{CHECKS}{filters}")
+    read = tidy.read_settings(settings)
+    assert read.names_header_filter == expected
+    assert read.names_headers == ("HeaderFilterRegex" in expected)
+
+
+@pytest.mark.parametrize(
     ("content", "expected"),
     [
         (CHECKS, (True, False, False)),
@@ -157,7 +184,9 @@ def test_what_the_settings_say(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     settings = write(project / SETTINGS, content)
-    assert tidy.read_settings(settings) == Settings(settings, *expected)
+    filters = ("HeaderFilterRegex",) if expected[2] else ()
+    read = Settings(settings, *expected, names_header_filter=filters)
+    assert tidy.read_settings(settings) == read
     assert capsys.readouterr() == ("", "")
 
 
@@ -376,6 +405,7 @@ def test_findings_of_23() -> None:
                 is_error=True,
                 block="\n".join(lines[8:]),
                 name="/p/src/x/a.cpp",
+                notes=((Path("/p/src/x/a.cpp"), 14),),
             ),
         )
     )
@@ -403,6 +433,80 @@ def test_findings_of_18() -> None:
             ),
         )
     )
+
+
+# What 23.1.8 has said, with shorter paths: notes in other files, by a name from the
+# folder of the command, of a macro, and lines of code that look like a note or a finding.
+NOTES_OF_23: Final = """\
+/p/src/a.cpp:7:5: warning: 's' used after it was moved [bugprone-use-after-move]
+    7 |     s.size(); // /p/x.cpp:1:2: note: not a note
+      |     ^
+/p/src/a.cpp:6:31: note: move occurred here
+    6 |     take(std::move(s)); // /p/x.cpp:1:2: warning: not a finding [x]
+      |                               ^
+/p/src/a.cpp:12:12: warning: Division by zero [clang-analyzer-core.DivideZero]
+   12 |     return DIVIDE(1,
+      |            ^
+../inc/m.h:1:27: note: expanded from macro 'DIVIDE'
+    1 | #define DIVIDE(a, b) ((a) / (b))
+      |                       ~~~~^~~~~
+/p/src/a.cpp:11:13: note: Calling 'zero'
+   11 |     int z = zero(); // warning: not a finding [x]
+      |             ^~~~~~
+note: this one has no place
+../inc/m.h:2:21: note: Returning zero
+    2 | inline int zero() { return 0; }
+      |                     ^~~~~~~~
+"""
+# The same from 15, which shows a line of code as it is, without its number.
+NOTES_OF_15: Final = """\
+/p/src/a.cpp:7:5: warning: 's' used after it was moved [bugprone-use-after-move]
+    s.size(); // /p/x.cpp:1:2: note: not a note
+    ^
+/p/src/a.cpp:6:31: note: move occurred here
+    take(std::move(s)); // /p/x.cpp:1:2: warning: not a finding [x]
+                              ^
+/p/src/a.cpp:12:12: warning: Division by zero [clang-analyzer-core.DivideZero]
+    return DIVIDE(1,
+           ^
+/p/build/../inc/m.h:1:27: note: expanded from macro 'DIVIDE'
+#define DIVIDE(a, b) ((a) / (b))
+                      ~~~~^~~~~
+/p/src/a.cpp:11:13: note: Calling 'zero'
+    int z = zero(); // warning: not a finding [x]
+            ^~~~~~
+note: this one has no place
+/p/build/../inc/m.h:2:21: note: Returning zero
+inline int zero() { return 0; }
+                    ^~~~~~~~
+"""
+
+
+@pytest.mark.parametrize("text", [NOTES_OF_23, NOTES_OF_15], ids=["23", "15"])
+def test_the_places_of_the_notes(text: str) -> None:
+    answer = read_answer(said(text, status=0), FOLDER)
+    source, header = Path("/p/src/a.cpp"), Path("/p/inc/m.h")
+    assert [(each.path, each.line, each.notes) for each in answer.findings] == [
+        (source, 7, ((source, 6),)),
+        (source, 12, ((header, 1), (source, 11), (header, 2))),
+    ]
+    lines = text.splitlines()
+    assert [each.block for each in answer.findings] == [
+        "\n".join(lines[:6]),
+        "\n".join(lines[6:]),
+    ]
+    assert (answer.errors, answer.rest) == ((), "")
+
+
+def test_a_note_behind_a_link(tmp_path: Path) -> None:
+    header = write(tmp_path / "include/a.h", "")
+    (tmp_path / "link").symlink_to("include")
+    text = (
+        f"/p/a.cpp:1:2: warning: use nullptr [{NULLPTR}]\n"
+        f"{tmp_path}/link/a.h:3:4: note: here\n"
+    )
+    (finding,) = read_answer(said(text, status=0), FOLDER).findings
+    assert finding.notes == ((header, 3),)
 
 
 def test_a_finding_of_two_sources() -> None:
@@ -591,6 +695,36 @@ def test_a_source_and_its_headers(tidy: ClangTidy, project: Path) -> None:
         near: f"{project}/src/../include/near.h",
         source: str(source),
     }
+
+
+def test_the_notes_of_a_real_finding(tidy: ClangTidy, project: Path) -> None:
+    check = "clang-analyzer-core.DivideZero"
+    settings = write(project / SETTINGS, f"Checks: '-*,{check}'\n")
+    header = write(
+        project / "include/m.h",
+        "#define DIVIDE(a, b) ((a) / (b))\ninline int zero() { return 0; }\n",
+    )
+    source = write(
+        project / "a.cpp",
+        '#include "m.h"\n'
+        "int g() {\n"
+        "  int z = zero(); // /p/x.cpp:1:2: note: not a note\n"
+        "  return DIVIDE(1, z);\n"
+        "}\n",
+    )
+    answer, _ = look(tidy, settings, source, "-I../include")
+    assert answer.errors == ()
+    (finding,) = answer.findings
+    assert (finding.path, finding.line) == (source, 4)
+    assert finding.notes == (
+        (header, 1),  # the macro at the finding
+        (source, 3),  # the call of zero()
+        (header, 2),  # it returns zero
+        (source, 3),  # back
+        (source, 3),  # z gets it
+        (source, 4),  # the division
+        (header, 1),  # the macro there
+    )
 
 
 def test_only_the_headers_that_the_settings_name(

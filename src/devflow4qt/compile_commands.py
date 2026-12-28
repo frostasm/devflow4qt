@@ -25,6 +25,19 @@ _HANDS_ON: Final = "-X"
 # A precompiled header of clang in its binary form, which another version cannot read. The
 # file follows in the same way, and then the header as a text.
 _BINARY_HEADER: Final = ("-Xclang", "-include-pch")
+# Options that let the compiler write a file, or that change what `-M` writes.
+_WRITING: Final = ("-c", "-M", "-MM", "-MD", "-MMD", "-MP", "-MG", "-ftime-trace")
+# These take a file or a name as the next argument; all but the last two also joined.
+_WRITING_TO: Final = (
+    *("-o", "-MF", "-MT", "-MQ", "-MJ"),
+    *("-serialize-diagnostics", "--serialize-diagnostics"),
+)
+# The beginnings of more of them, with their value in the same argument.
+_WRITING_JOINED: Final = (
+    *_WRITING_TO,
+    *("-Wp,-M", "-ftime-trace=", "-fdiagnostics-format="),
+)
+_PEDANTIC_ERRORS: Final = "-pedantic-errors"
 # What CMake writes for a unity build, by the end of its path, and a line in it.
 _UNITY: Final = re.compile(r"/CMakeFiles/[^/]+\.dir/Unity/unity_[^/]*\Z")
 _INCLUDED: Final = re.compile(r'^#include "(.+)"$', re.MULTILINE)
@@ -48,7 +61,8 @@ class Entry(NamedTuple):
         file: The source, its links resolved.
         folder: Where the compiler was started.
         arguments: The compiler and its arguments.
-        object: The object file, which is there.
+        object: The object file. It is there unless `read_entries()` was asked for every
+            entry.
     """
 
     file: Path
@@ -57,15 +71,16 @@ class Entry(NamedTuple):
     object: Path
 
 
-def read_entries(build: Path) -> list[Entry]:
-    """Return how the sources of a build were compiled.
+def read_entries(build: Path, *, only_compiled: bool = True) -> list[Entry]:
+    """Return how the sources of a build are compiled.
 
     Args:
         build: The build folder.
+        only_compiled: Whether only an entry whose object file is there counts. What was
+            never compiled may need headers that have not been made either.
 
     Returns:
-        An entry for each object file that is there. What was never compiled has none: the
-        headers that it needs may not have been made either.
+        An entry for each object file that a command names.
 
     Raises:
         ToolError: CMake has written no commands, or they cannot be read.
@@ -73,7 +88,7 @@ def read_entries(build: Path) -> list[Entry]:
     path = build / COMPILE_COMMANDS
     try:
         written = json.loads(path.read_bytes().decode(errors="surrogateescape"))
-        return list(_entries(written))
+        return list(_entries(written, only_compiled=only_compiled))
     except FileNotFoundError as error:
         raise ToolError(
             f"{shown(path)} is not there, so nobody knows how the sources are compiled; "
@@ -89,15 +104,28 @@ def read_entries(build: Path) -> list[Entry]:
         ) from error
 
 
-def _entries(written: Any) -> Iterator[Entry]:  # noqa: ANN401 - whatever the file holds
-    """Yield what a list of commands says about the object files that are there."""
+def _entries(written: Any, *, only_compiled: bool) -> Iterator[Entry]:  # noqa: ANN401
+    """Yield the object files of a list of commands, as `read_entries()` wants them."""
     for each in written:
         folder, file = Path(each["directory"]), each["file"]
         arguments = each.get("arguments") or shlex.split(each["command"])
-        for option, value in itertools.pairwise(arguments):
-            if option == _OBJECT and (folder / value).exists():
+        for value in _objects(each, arguments):
+            if not only_compiled or (folder / value).exists():
                 source = real_path(folder / file)
                 yield Entry(source, folder, tuple(arguments), folder / value)
+
+
+def _objects(written: Any, arguments: Sequence[str]) -> list[str]:  # noqa: ANN401
+    """Return the object files of one command, as paths from its folder or absolute.
+
+    `output`, which CMake writes from 3.26 on, is the file that the build tool knows. In
+    the command itself CMake can escape the name, such as `$$` for a `$`.
+    """
+    if "output" in written:
+        return [written["output"]]
+    return [
+        value for option, value in itertools.pairwise(arguments) if option == _OBJECT
+    ]
 
 
 def hidden_in_unity(entries: Iterable[Entry]) -> set[Path]:
@@ -215,8 +243,30 @@ def _for_clang(arguments: Sequence[str], refused: Collection[str]) -> list[str]:
             next(together, None)  # the file
         elif words[-1].partition("=")[0] in dropped or words[0] in refused:
             pass
-        elif words == ("-pedantic-errors",):
+        elif words == (_PEDANTIC_ERRORS,):
             changed.append("-pedantic")
         else:
             changed += words
     return [*changed, *_SILENT]
+
+
+def for_question(arguments: Sequence[str]) -> list[str]:
+    """Return a command of the build for a question to its own compiler.
+
+    It writes no file, no warning is an error, and no binary form of a precompiled header
+    is named, which need not be there.
+    """
+    kept: list[str] = []
+    together = _together(arguments)
+    for words in together:
+        option = words[0]
+        if words == _BINARY_HEADER or option in _WRITING_TO:
+            next(together, None)  # the file or the name
+            continue
+        is_error = words[-1].partition("=")[0] in (
+            _WARNINGS_AS_ERRORS,
+            _PEDANTIC_ERRORS,
+        )
+        if not (is_error or option in _WRITING or option.startswith(_WRITING_JOINED)):
+            kept += words
+    return kept

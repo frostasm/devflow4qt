@@ -12,6 +12,7 @@ import pytest
 from devflow4qt.compile_commands import (
     COPY_FOLDER,
     Entry,
+    for_question,
     hidden_in_unity,
     options_to_ask,
     read_entries,
@@ -166,6 +167,73 @@ def test_what_the_build_has_not_compiled(build: Path) -> None:
         ),
     )
     assert read_entries(build) == []
+
+
+def test_entries_whose_object_file_is_not_there(build: Path) -> None:
+    """Without one a command still says how its source is compiled, when asked for."""
+    source = touch(build.parent / "a.cpp")
+    command = ("g++", "-o", "a.o", "-c", str(source))
+    without = ("g++", "-c", str(source))  # names no object file at all
+    write_commands(
+        build,
+        *(
+            {"directory": str(build), "arguments": each, "file": str(source)}
+            for each in (command, without)
+        ),
+    )
+    assert read_entries(build) == []
+    assert read_entries(build, only_compiled=False) == [
+        Entry(source, build, command, build / "a.o")
+    ]
+
+
+@pytest.mark.parametrize("is_absolute", [False, True], ids=["relative", "absolute"])
+def test_the_output_of_an_entry_names_its_object(
+    build: Path, *, is_absolute: bool
+) -> None:
+    """CMake can write another name into the command than the file that it makes."""
+    source = touch(build.parent / "a.cpp")
+    real, other = build / "a$.o", build / "a$$.o"
+    command = ("g++", "-o", other.name, "-c", str(source))
+    write_commands(
+        build,
+        {
+            "directory": str(build),
+            "arguments": command,
+            "file": str(source),
+            "output": str(real) if is_absolute else real.name,
+        },
+    )
+    expected = [Entry(source, build, command, real)]
+    touch(other)
+    assert read_entries(build) == []
+    assert read_entries(build, only_compiled=False) == expected
+    touch(real)
+    assert read_entries(build) == expected
+
+
+def test_the_objects_of_sources_with_odd_names(
+    programs: Mapping[str, Program], tmp_path: Path
+) -> None:
+    names = ("dol$lar.cpp", "sp ace.cpp")
+    project = write_project(
+        tmp_path / "the project",
+        'add_library(odd OBJECT "src/dol$lar.cpp" "src/sp ace.cpp")\n',
+        languages="CXX",
+        files={f"src/{name}": "" for name in names},
+    )
+    build = project / "build"
+    options = ("-G", "Ninja", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON")
+    assert configure(programs, project, *options).returncode == 0
+    planned = read_entries(build, only_compiled=False)
+    ninja = [str(programs["ninja"].path), "-C", str(build), "-j", "2"]
+    subprocess.run(ninja, check=True, capture_output=True)
+    entries = read_entries(build)
+    assert entries == planned
+    assert sorted(entry.file for entry in entries) == [
+        project / "src" / name for name in names
+    ]
+    assert {entry.object for entry in entries} == set(build.rglob("*.cpp.o"))
 
 
 def test_names_that_are_no_text(build: Path) -> None:
@@ -430,6 +498,45 @@ def test_a_link_that_comes_into_the_folder_of_the_copy(
         write_copy([entry()], (), copy.parent)
     assert str(error.value) == in_the_way(copy)
     assert outside.read_text(encoding="utf-8") == "mine"
+
+
+# --- The command for a question to the compiler of the build
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ("-c", "-o", "a.o"),
+        ("-oa.o",),
+        ("-MD", "-MMD", "-MP", "-MG", "-M", "-MM"),
+        ("-MF", "a.d", "-MT", "a.o", "-MQ", "a.o", "-MJ", "a.json"),
+        ("-MFa.d", "-MTa.o", "-MQa.o", "-MJa.json"),
+        ("-Wp,-MD,a.d", "-Wp,-MMD,a.d"),
+        ("-ftime-trace", "-ftime-trace=traces"),
+        ("-serialize-diagnostics", "a.dia", "--serialize-diagnostics", "b.dia"),
+        ("-fdiagnostics-format=sarif-file",),
+        ("-Werror", "-Werror=format", "-pedantic-errors", "-Xclang", "-Werror"),
+        ("-Xclang", "-include-pch", "-Xclang", "/p/pch.hxx.pch"),
+    ],
+)
+def test_options_that_the_question_is_asked_without(options: tuple[str, ...]) -> None:
+    """They write a file, make a warning an error, or name what need not be there."""
+    command = ("g++", "-I../include", *options, "/p/a.cpp")
+    assert for_question(command) == ["g++", "-I../include", "/p/a.cpp"]
+
+
+def test_options_that_the_question_keeps() -> None:
+    command = (
+        *("g++", "-DX=-o", "-std=c++20", "-include", "/p/a.h", "-isystem", "/p/s"),
+        *("-Winvalid-pch", "-w", "-Wall", "-Wno-error=format", "-Werrors-of-a-name"),
+        *("-Xclang", "-include", "-Xclang", "/p/pch.hxx", "-Wp,-D_X"),
+        *("-ftime-report", "-x", "c++", "-Xclang"),
+    )
+    assert for_question(command) == list(command)
+
+
+def test_an_option_without_its_value() -> None:
+    assert for_question(("g++", "a.cpp", "-o")) == ["g++", "a.cpp"]
 
 
 # --- What CMake really writes

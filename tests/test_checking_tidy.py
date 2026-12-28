@@ -13,7 +13,7 @@ from typing import Final
 
 import pytest
 
-from devflow4qt import analyzing
+from devflow4qt import looking
 from devflow4qt.compile_commands import COPY_FOLDER
 from devflow4qt.output import COMMAND, Output
 from devflow4qt.programs import CLANG_TIDY, Program
@@ -445,8 +445,8 @@ def test_a_long_analysis(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The source is not done before the tool has said how many are."""
-    monkeypatch.setattr(analyzing, "PROGRESS_S", 0.2)
-    monkeypatch.setattr(analyzing, "LIMIT_S", LIMIT_S)  # and then the step fails
+    monkeypatch.setattr(looking, "PROGRESS_S", 0.2)
+    monkeypatch.setattr(looking, "LIMIT_S", LIMIT_S)  # and then the step fails
     line = "clang-tidy: 0 of 1 sources are done"
     is_said = tmp_path / "said"
     real = Output.last

@@ -20,7 +20,7 @@ from typing import Final, NamedTuple
 
 import pytest
 
-from devflow4qt import analyzing
+from devflow4qt import analyzing, looking
 from devflow4qt.analyzing import ClangTidyPart, how_many_at_once, summary
 from devflow4qt.at_once import at_once
 from devflow4qt.build import Ready
@@ -676,7 +676,7 @@ def test_a_source_that_takes_too_long(
     demo: Demo, other_tidy: Callable[[str], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The step fails and names it, and the others are looked at."""
-    monkeypatch.setattr(analyzing, "LIMIT_S", 1.0)
+    monkeypatch.setattr(looking, "LIMIT_S", 1.0)
     demo.write("src/b.cpp", ZERO.format(name="b"))
     with unique_mark() as mark:
         other_tidy(f'[ "$name" = a.cpp ] && exec sleep {mark}\nreal "$@"')
@@ -867,7 +867,7 @@ def test_the_jobs_of_a_run(
         seen.append(jobs)
         return at_once(work, items, jobs=jobs, each=each, waiting=waiting)
 
-    monkeypatch.setattr(analyzing, "at_once", record)
+    monkeypatch.setattr(looking, "at_once", record)
     monkeypatch.setattr(analyzing, "processors", lambda: 12)
     monkeypatch.setenv("CMAKE_BUILD_PARALLEL_LEVEL", variable)
     assert demo.run(jobs=option).has_passed
@@ -875,7 +875,7 @@ def test_the_jobs_of_a_run(
 
 
 def test_a_source_may_take_ten_minutes() -> None:
-    assert analyzing.LIMIT_S == 600
+    assert looking.LIMIT_S == 600
 
 
 def test_each_source_has_its_own_time(
@@ -884,7 +884,7 @@ def test_each_source_has_its_own_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """One after the other, all together take longer than the limit of one."""
-    monkeypatch.setattr(analyzing, "LIMIT_S", 5.0)
+    monkeypatch.setattr(looking, "LIMIT_S", 5.0)
     other_tidy("sleep 2.6")  # and finds nothing, so a busy computer has time enough
     assert demo.run(jobs=1).has_passed
 
@@ -927,9 +927,9 @@ def test_the_number_of_sources_that_are_done(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Also into a file, and before the first source is done."""
-    assert analyzing.PROGRESS_S <= 60
-    monkeypatch.setattr(analyzing, "PROGRESS_S", 0.2)
-    monkeypatch.setattr(analyzing, "LIMIT_S", LIMIT_S)
+    assert looking.PROGRESS_S <= 60
+    monkeypatch.setattr(looking, "PROGRESS_S", 0.2)
+    monkeypatch.setattr(looking, "LIMIT_S", LIMIT_S)
     line = "clang-tidy: 2 of 3 sources are done"
     printed = tmp_path / "printed"
     # The first source ends only when the tool has told about the others.

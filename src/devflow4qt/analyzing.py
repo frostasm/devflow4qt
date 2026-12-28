@@ -2,44 +2,35 @@
 
 import os
 import re
-import sys
-import time
-from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import replace
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
-from devflow4qt.at_once import at_once, processors
-from devflow4qt.build_choice import Build
+from devflow4qt.at_once import processors
 from devflow4qt.check_builds import STRICT, Builds
 from devflow4qt.check_folders import Held
 from devflow4qt.check_result import Step
 from devflow4qt.check_step import LeftOutError, choose_files
-from devflow4qt.clang_tidy import Answer, ClangTidy, Settings, read_answer
+from devflow4qt.clang_tidy import ClangTidy
 from devflow4qt.compile_commands import (
     COPY_FOLDER,
     Entry,
     hidden_in_unity,
-    options_to_ask,
     read_entries,
-    write_copy,
 )
-from devflow4qt.names import counted, some
-from devflow4qt.output import Output, ToolError, listed, shown, write
-from devflow4qt.process import Command, NoAnswerError, ask_bytes
+from devflow4qt.looking import Look, SettingsFiles, named, write_commands
+from devflow4qt.names import counted
+from devflow4qt.output import Output, ToolError, listed
 from devflow4qt.programs import CLANG_TIDY, find_programs
 from devflow4qt.sources import (
     ABOVE,
     Group,
     Kind,
     LeftOut,
-    clang_tidy_settings_above,
     files_that_count,
 )
 
-LIMIT_S: Final = 600.0  # for one source
-PROGRESS_S: Final = 30.0  # between two lines about what is done
 _SETTINGS: Final = ".clang-tidy"
 _JOBS: Final = "CMAKE_BUILD_PARALLEL_LEVEL"
 # A longer number of jobs is a mistake, and `int()` refuses very long ones.
@@ -83,7 +74,7 @@ class ClangTidyPart:
         self._left_out: list[LeftOut] = []
         self._version = ""
         # From `prepare()` on; a dry run without clang-tidy has no settings.
-        self._settings: _SettingsFiles
+        self._settings: SettingsFiles
         self._sources: Mapping[Path, Path] = {}  # each with its settings file
 
     def choose(self) -> None:
@@ -121,7 +112,7 @@ class ClangTidyPart:
             )
             return
         tidy = ClangTidy(program, self._project, self._output)
-        self._settings = _SettingsFiles(tidy, self._output)
+        self._settings = SettingsFiles(tidy, self._output)
         others = [
             source
             for source, settings in self._sources.items()
@@ -169,9 +160,10 @@ class ClangTidyPart:
             raise LeftOutError(
                 f"the step build compiles no source that has a {_SETTINGS}"
             )
-        self._write_commands(entries, build.folder / COPY_FOLDER)
+        folder = build.folder / COPY_FOLDER
+        write_commands(self._settings.tidy, entries, folder, self._output)
         files |= self._sources.keys()  # what is looked at counts, wherever it is
-        look = _Look(self._settings, self._sources, files, build, self._output)
+        look = Look(self._settings, self._sources, files, build, self._output)
         variable = os.environ.get(_JOBS, "")
         jobs = how_many_at_once(self._jobs, variable, processors())
         look.at(entries, jobs, held.lock)
@@ -199,7 +191,7 @@ class ClangTidyPart:
 
     def _tell_left_out(self) -> None:
         for reason, paths in self._left_out:
-            self._output.notice(f"left out: {_names(paths)}: {reason}")
+            self._output.notice(f"left out: {named(paths)}: {reason}")
 
     def _compiled(self, build: Path) -> list[Entry]:
         """Return how the sources were compiled, and leave out those that were not.
@@ -212,189 +204,26 @@ class ClangTidyPart:
         missing = self._sources.keys() - compiled
         if hidden := missing & hidden_in_unity(entries):
             raise ToolError(
-                f"a unity build hides {_names(sorted(hidden))} from {CLANG_TIDY}; switch "
+                f"a unity build hides {named(sorted(hidden))} from {CLANG_TIDY}; switch "
                 "it off with -DCMAKE_UNITY_BUILD=OFF, or in CMakeLists.txt when it is "
                 "set there"
             )
         self._leave_out(missing, _NOT_BUILT)
         return [entry for entry in entries if entry.file in self._sources]
 
-    def _write_commands(self, entries: Sequence[Entry], folder: Path) -> None:
-        """Write the commands of the build for clang-tidy, without what clang refuses."""
-        refused = self._settings.tidy.refused_options(options_to_ask(entries))
-        if refused:
-            # A value can be a path, such as that of a file for each source.
-            names = sorted({option.partition("=")[0] for option in refused})
-            self._output.notice(
-                f"clang does not know these options of the build, so {CLANG_TIDY} works "
-                f"without them: {some(names, str)}"
-            )
-        write_copy(entries, refused, folder)
-
-    def _outcome(self, look: "_Look") -> str:
+    def _outcome(self, look: Look) -> str:
         """Return the text for the line of the step, or raise it after a failure."""
         checks = list(look.checks.values())
         no_errors = len(look.checks) - len(look.errors)
         text = summary(look.count, self._version, checks, no_errors)
         if look.unread:
-            text = f"{CLANG_TIDY} could not read {_names(look.unread)}; {text}"
+            text = f"{CLANG_TIDY} could not read {named(look.unread)}; {text}"
         elif not look.errors:
             return text
         helps = "correct what is shown above"
         if look.errors:
             helps += f", or switch a check off in {_SETTINGS}"
         raise ToolError(f"{text}; {helps}")
-
-
-class _SettingsFiles(dict[Path, Settings]):
-    """The settings files of a run. Each is read once, when it is asked for."""
-
-    def __init__(self, tidy: ClangTidy, output: Output) -> None:
-        super().__init__()
-        self.tidy = tidy
-        self._output = output
-        self._told = set[str]()
-
-    def __missing__(self, path: Path) -> Settings:
-        """Read a settings file, and name what clang-tidy does not know in it."""
-        self[path] = self.tidy.read_settings(path)
-        for unknown in self[path].unknown:
-            if unknown not in self._told:  # by settings that inherit the same
-                self._told.add(unknown)
-                self._output.notice(unknown)
-        return self[path]
-
-    def let_count(self, path: Path) -> bool:
-        """Whether findings in a file count, and it is not code of others.
-
-        For a header clang-tidy itself takes the settings of the source.
-        """
-        settings = clang_tidy_settings_above(path)
-        return settings is None or self[settings].has_checks
-
-
-class _Look:
-    """The look of clang-tidy at the sources, and what has come out.
-
-    Attributes:
-        count: The number of the sources.
-        checks: The check of each finding that counts, by its key, in the order in which
-            they were shown.
-        errors: Those of them that are errors for a source, with the first such source and
-            the name of the file for its command.
-        unread: The sources for which nobody can trust the findings.
-    """
-
-    def __init__(
-        self,
-        settings: _SettingsFiles,
-        sources: Mapping[Path, Path],
-        files: Collection[Path],
-        build: Build,
-        output: Output,
-    ) -> None:
-        """Take what the step has prepared.
-
-        Args:
-            settings: The settings files, with their clang-tidy.
-            sources: The sources, each with its settings file.
-            files: The files in which findings count.
-            build: The build that has compiled the sources, with the copy of its commands.
-            output: Where findings, commands and notices go.
-        """
-        self._settings = settings
-        self._sources = sources
-        self._files = files
-        self._build = build
-        self._output = output
-        self.count = 0
-        self.checks: dict[object, str] = {}
-        self.errors: dict[object, tuple[Path, str]] = {}
-        self.unread: list[Path] = []
-
-    def at(self, entries: Iterable[Entry], jobs: int, lock: int | None) -> None:
-        """Look at sources, several at the same time.
-
-        What is found is shown in the order of the sources, as soon as all before are done.
-
-        Args:
-            entries: How they were compiled.
-            jobs: How many clang-tidy run at the same time at most.
-            lock: The open folder with a lock that each of them keeps.
-        """
-        folders = {entry.file: entry.folder for entry in entries}
-        self.count = len(folders)
-        next_line = time.monotonic() + PROGRESS_S
-
-        def look(source: Path) -> Answer:
-            command = self._command(source)
-            helps = "switch off checks that take long, such as clang-analyzer-*"
-            try:
-                answer = ask_bytes(command, limit=LIMIT_S, helps=helps, lock=lock)
-            except NoAnswerError as error:
-                return Answer(errors=(str(error),))
-            return read_answer(answer, folders[source])
-
-        def tell(done: int) -> None:
-            nonlocal next_line
-            if time.monotonic() >= next_line:
-                next_line = time.monotonic() + PROGRESS_S
-                self._output.last(
-                    f"{CLANG_TIDY}: {done} of {self.count} sources are done"
-                )
-
-        at_once(look, sorted(folders), jobs=jobs, each=self._take, waiting=tell)
-
-    def _command(self, source: Path, names: Collection[str] = ()) -> Command:
-        """Return the command for a source, with the variables of the build.
-
-        clang finds headers by them as the compiler does, such as by `CPATH`.
-        """
-        settings = self._settings[self._sources[source]]
-        commands, preset = self._build.folder / COPY_FOLDER, self._build.preset
-        command = self._settings.tidy.command(source, settings, commands, names)
-        if preset is None:
-            return command
-        return replace(command, changes=preset.changes, untold=preset.untold)
-
-    def _take(self, source: Path, answer: Answer) -> None:
-        """Show what is new in the answer about a source, and keep it."""
-        if messages := "\n".join(filter(None, (*answer.errors, answer.rest))):
-            self._output.failure(self._command(source).text(), messages)
-        if answer.errors:
-            self.unread.append(source)
-        blocks = []
-        for finding in answer.findings:
-            is_ours = finding.path in self._files
-            if not (is_ours and self._settings.let_count(finding.path)):
-                continue
-            if finding.key not in self.checks:
-                self.checks[finding.key] = finding.check
-                blocks.append(f"{finding.block}\n")
-            if finding.is_error:
-                self.errors.setdefault(finding.key, (source, finding.name))
-        if blocks:
-            write(sys.stdout, "".join(blocks))
-
-    def tell_commands(self) -> None:
-        """Print the command that looks again at the first source with an error.
-
-        For a header that is the first source that includes it. The commands of the other
-        sources are details.
-        """
-        names = defaultdict[Path, list[str]](list)
-        for source, name in self.errors.values():
-            names[source].append(name)
-        printed = list(names) if self._output.verbose else list(names)[:1]
-        more = ""
-        if others := len(names) - len(printed):
-            more = f" (--verbose has this for {counted(others, 'more source')})"
-        for source in printed:
-            self._output.last(
-                "after you have corrected that, this looks at "
-                f"{_names([source])} again{more}:"
-            )
-            self._output.command(self._command(source, names[source]).text())
 
 
 def how_many_at_once(option: int | None, variable: str, processors: int) -> int:
@@ -440,8 +269,3 @@ def summary(count: int, version: str, checks: Sequence[str], no_errors: int) -> 
 def _sources_with(count: int, version: str) -> str:
     """Return how many sources clang-tidy looks at, and which clang-tidy it is."""
     return f"{counted(count, 'source')} with {CLANG_TIDY} {version}".rstrip()
-
-
-def _names(paths: Iterable[Path]) -> str:
-    """Return paths as they are reached from the current folder, at most ten."""
-    return some([shown(os.path.relpath(path)) for path in paths], str)

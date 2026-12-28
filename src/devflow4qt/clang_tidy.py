@@ -3,7 +3,7 @@
 import json
 import os
 import re
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from functools import cached_property
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -42,6 +42,7 @@ _UNKNOWN: Final = re.compile(
 # Settings that the tool replaces when they name nothing.
 _ERRORS: Final = "WarningsAsErrors"
 _HEADERS: Final = "HeaderFilterRegex"
+_LEFT_OUT_HEADERS: Final = "ExcludeHeaderFilterRegex"  # not in older versions
 _EMPTY: Final = "''"  # in a dump
 # Without any check clang-tidy does not begin.
 _ANY_CHECK: Final = "--checks=-*,misc-unused-parameters"
@@ -60,6 +61,12 @@ _HEAD: Final = re.compile(
     r"\[(?P<check>[^\[\]]+)\]$",
     re.MULTILINE,
 )
+# The first line of a note with a place: a step on the way to a finding.
+_NOTE: Final = re.compile(r"^(?P<name>.+?):(?P<line>\d+):\d+: note: .*$", re.MULTILINE)
+# A line of the code below a finding or a note can look like the first line of one. Newer
+# versions put its number and a bar in front of it, and all have a line of marks below it.
+_NUMBERED: Final = re.compile(r" *\d* \|")
+_MARKS: Final = re.compile(r"\n[ ~^]*\^[ ~^]*$", re.MULTILINE)
 _ERROR: Final = "error"  # a kind
 _PROMOTED: Final = ",-warnings-as-errors"  # behind the check of a warning
 _FOUND: Final = 1  # the status when there is an error
@@ -75,6 +82,8 @@ class Settings(NamedTuple):
         names_headers: Whether `HeaderFilterRegex` names something.
         unknown: The names of checks and options that this version does not know, each as
             the text of a notice. Settings that inherit them have the same texts.
+        names_header_filter: Those of `HeaderFilterRegex` and `ExcludeHeaderFilterRegex`
+            that name something.
     """
 
     path: Path
@@ -82,6 +91,7 @@ class Settings(NamedTuple):
     names_errors: bool
     names_headers: bool
     unknown: tuple[str, ...] = ()
+    names_header_filter: tuple[str, ...] = ()
 
 
 class Finding(NamedTuple):
@@ -95,6 +105,8 @@ class Finding(NamedTuple):
         is_error: Whether it is an error for this source.
         block: All lines of clang-tidy about it.
         name: The name of the file for `ClangTidy.command()`.
+        notes: The places of its notes, in their order: each as the absolute path of the
+            file, its links resolved, and the line.
     """
 
     path: Path
@@ -104,6 +116,12 @@ class Finding(NamedTuple):
     is_error: bool
     block: str
     name: str
+    notes: tuple[tuple[Path, int], ...] = ()
+
+    @property
+    def line(self) -> int:
+        """The line of its place."""
+        return int(self.place.partition(":")[0])
 
     @property
     def key(self) -> tuple[Path, str, str, str]:
@@ -171,15 +189,21 @@ class ClangTidy:
         checks = ask_bytes(self._command("--list-checks", *assumed))
         verified = ask_bytes(self._command("--verify-config", *assumed))
         dump = os.fsdecode(answer.stdout)
+        filters = tuple(
+            key
+            for key in (_HEADERS, _LEFT_OUT_HEADERS)
+            if self._names_something(key, dump)
+        )
         return Settings(
             path,
             has_checks=_NO_CHECKS not in checks.stderr,
             names_errors=self._names_something(_ERRORS, dump),
-            names_headers=self._names_something(_HEADERS, dump),
+            names_headers=_HEADERS in filters,
             unknown=tuple(
                 f"{shown(file)}: {what}"
                 for file, what in _UNKNOWN.findall(os.fsdecode(verified.stderr))
             ),
+            names_header_filter=filters,
         )
 
     def _wrong(self, path: Path, command: Command, message: str) -> ToolError:
@@ -281,7 +305,7 @@ def read_answer(answer: CompletedProcess[bytes], folder: Path) -> Answer:
             that begin there.
     """
     text, messages = os.fsdecode(answer.stdout), os.fsdecode(answer.stderr).strip()
-    heads = list(_HEAD.finditer(text))
+    heads = list(_outside_code(_HEAD, text))
     starts = [head.start() for head in heads] + [len(text)]
     findings, errors = [], []
     has_error = False
@@ -304,6 +328,10 @@ def read_answer(answer: CompletedProcess[bytes], folder: Path) -> Answer:
                     # 15 prints this folder before a name from an option such as `-I../a`,
                     # but `--line-filter` compares the name without it.
                     name=head["name"].removeprefix(f"{folder}/"),
+                    notes=tuple(
+                        (real_path(folder / note["name"]), int(note["line"]))
+                        for note in _outside_code(_NOTE, block)
+                    ),
                 )
             )
     status = answer.returncode
@@ -313,3 +341,11 @@ def read_answer(answer: CompletedProcess[bytes], folder: Path) -> Answer:
     elif _NOT_READ.search(messages) or any(text in messages for text in _NO_COMMAND):
         errors.append(messages)  # it has used other settings, or other options
     return Answer(tuple(findings), tuple(errors), rest=text[: starts[0]].rstrip())
+
+
+def _outside_code(pattern: re.Pattern[str], text: str) -> Iterator[re.Match[str]]:
+    """Yield what a pattern of a whole line finds in lines that are not code."""
+    for found in pattern.finditer(text):
+        is_numbered = _NUMBERED.match(text, found.start())
+        if not (is_numbered or _MARKS.match(text, found.end())):
+            yield found
