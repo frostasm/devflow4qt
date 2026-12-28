@@ -1586,7 +1586,7 @@ def test_a_dry_run_for_a_preset_before_cmake_is_installed(
     assert "--quiet" not in err
     (said,) = (text for text in notices(err) if "has a preset" in text)
     programs = data / "devflow4qt/programs"
-    forced = FORCED.format(ninja=programs / "ninja-1.13.0/bin/ninja")
+    forced = FORCED.format(ninja=programs / "ninja-1.13.2/bin/ninja")
     assert said.endswith(
         f"{programs}/cmake-4.4.5/cmake/data/bin/cmake --preset strict-gcc -B {PLACE} "
         f"-DA=1 {forced} --log-level=NOTICE"

@@ -403,7 +403,7 @@ def test_a_build_program_of_the_project_is_not_started(
 
 def test_the_version_of_ninja_is_not_known(place: Place) -> None:
     """Which line of the lock file counts, only uv can say when it installs."""
-    write_pyproject(place.project, "\"ninja==1.13.0 ; sys_platform == 'linux'\"")
+    write_pyproject(place.project, "\"ninja==1.13.2 ; sys_platform == 'linux'\"")
     lock(place.project)
     dry = place.run(DRY)
     assert dry.status == 0
@@ -811,7 +811,7 @@ def which_folder(
     jobs: str = "",
 ) -> str:
     """Return the notice for a preset that only CMake can explain."""
-    ninja = at.data / "programs/ninja-1.13.0/bin"
+    ninja = at.data / "programs/ninja-1.13.2/bin"
     changed = f"env CMAKE_GENERATOR=Ninja CMAKE_PROGRAM_PATH={ninja} {variables}"
     return (
         f"{ONLY}whether the project has a preset {name!r} for this computer, and its "
@@ -986,7 +986,7 @@ def test_the_first_line_of_a_new_folder(place: Place) -> None:
         name: Program(name, "", Path(f"{place.data}/programs/{path}"), "")
         for name, path in (
             ("cmake", "cmake-4.4.5/cmake/data/bin/cmake"),
-            ("ninja", "ninja-1.13.0/bin/ninja"),
+            ("ninja", "ninja-1.13.2/bin/ninja"),
         )
     }
     assert dry.out.splitlines() == [

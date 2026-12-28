@@ -59,7 +59,7 @@ def installed(
             "cmake", "4.4.5", folder / "cmake-4.4.5" / CMAKE_PLACE, "devflow4qt"
         ),
         "ninja": Program(
-            "ninja", "1.13.0", folder / "ninja-1.13.0" / NINJA_PLACE, "devflow4qt"
+            "ninja", "1.13.2", folder / "ninja-1.13.2" / NINJA_PLACE, "devflow4qt"
         ),
     }
 
@@ -165,8 +165,8 @@ def test_install(
         ),
         "ninja": Program(
             "ninja",
-            "1.13.0",
-            data / "programs/ninja-1.13.0" / NINJA_PLACE,
+            "1.13.2",
+            data / "programs/ninja-1.13.2" / NINJA_PLACE,
             "devflow4qt",
         ),
     }
@@ -176,12 +176,12 @@ def test_install(
     assert printed.out == ""
     assert lines == [
         install_line(data, "cmake-4.4.5", "cmake==4.4.5", uv_path()),
-        install_line(data, "ninja-1.13.0", "ninja==1.13.0", uv_path()),
+        install_line(data, "ninja-1.13.2", "ninja==1.13.2", uv_path()),
     ]
     assert sorted(path.name for path in (data / "programs").iterdir()) == [
         ".gitignore",
         "cmake-4.4.5",
-        "ninja-1.13.0",
+        "ninja-1.13.2",
     ]
     # A CI can want this folder in the project, where git would see all of it.
     git(data.parent, "init", "--quiet")
@@ -337,7 +337,7 @@ def test_left_overs(data: Path, project: Path) -> None:
     # Nothing that has another name is from an installation, however old it is.
     of_others = [
         *("cmake-.1.tmp", "cmake-4.4.5.old.tmp", "clang-query-1.1.tmp"),
-        *("my-cmake-4.4.5.1.tmp", "ninja-1.13.0.1.tmp.tmp", "work.tmp"),
+        *("my-cmake-4.4.5.1.tmp", "ninja-1.13.2.1.tmp.tmp", "work.tmp"),
         *("cmake-backup.2026.tmp", "ninja-fedcba987654321.22.tmp"),
     ]
     day_ago = time.time() - 25 * 60 * 60
@@ -348,11 +348,11 @@ def test_left_overs(data: Path, project: Path) -> None:
             os.utime(folder, (day_ago, day_ago))
     find_programs(("ninja",), project, Output())
     left = {path.name for path in (data / "programs").iterdir()}
-    assert left == {new, *of_others, "ninja-1.13.0", ".gitignore"}
+    assert left == {new, *of_others, "ninja-1.13.2", ".gitignore"}
 
 
 def test_a_left_over_of_the_same_process_is_not_used(data: Path, project: Path) -> None:
-    left = data / f"programs/ninja-1.13.0.{os.getpid()}.tmp"
+    left = data / f"programs/ninja-1.13.2.{os.getpid()}.tmp"
     left.mkdir(parents=True)
     (left / "from-before").touch()
     ninja = find_programs(("ninja",), project, Output())["ninja"]
@@ -371,8 +371,8 @@ def test_two_at_the_same_time(
     ninja = find_programs(("ninja",), project, Output())["ninja"]
     assert_runs(ninja)
     programs = data / "programs"
-    assert {path.name for path in programs.iterdir()} == {".gitignore", "ninja-1.13.0"}
-    assert (programs / "ninja-1.13.0/first").exists()
+    assert {path.name for path in programs.iterdir()} == {".gitignore", "ninja-1.13.2"}
+    assert (programs / "ninja-1.13.2/first").exists()
 
 
 def test_an_incomplete_folder(data: Path, project: Path) -> None:
@@ -389,7 +389,7 @@ def test_an_incomplete_folder(data: Path, project: Path) -> None:
 def test_a_link_to_nothing_in_the_place_of_the_folder(
     data: Path, project: Path, tmp_path: Path
 ) -> None:
-    folder = data / "programs/ninja-1.13.0"
+    folder = data / "programs/ninja-1.13.2"
     folder.parent.mkdir(parents=True)
     folder.symlink_to(tmp_path / "gone")
     with pytest.raises(ToolError) as error:
@@ -404,7 +404,7 @@ def test_a_link_to_nothing_in_the_place_of_the_folder(
 @pytest.mark.parametrize(
     ("name", "place", "package"),
     [
-        ("ninja", NINJA_PLACE, "ninja==1.13.0"),
+        ("ninja", NINJA_PLACE, "ninja==1.13.2"),
         # Its folder is named by its package, as `clang_format-23.1.8.dist-info`.
         (CLANG_FORMAT, CLANG_FORMAT_PLACE, "clang-format==23.1.8"),
         (GERSEMI, GERSEMI_PLACE, " ".join(GERSEMI_REQUIREMENTS)),
@@ -460,7 +460,7 @@ def test_a_folder_of_data_that_cannot_be_searched(
         closed.chmod(0o755)
     assert error.value.status == Status.FAILED
     assert str(error.value) == (
-        f"cannot make {closed}/devflow4qt/programs/ninja-1.13.0: Permission denied; "
+        f"cannot make {closed}/devflow4qt/programs/ninja-1.13.2: Permission denied; "
         "allow writing there or set XDG_DATA_HOME"
     )
 
@@ -474,7 +474,7 @@ def test_no_uv(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     if locked:
-        write_pyproject(project, '"ninja==1.13.0"')
+        write_pyproject(project, '"ninja==1.13.2"')
         (project / "uv.lock").touch()
     hide_uv(tmp_path, monkeypatch)
     with pytest.raises(ToolError) as error:
@@ -505,7 +505,7 @@ def test_uv_of_the_path(
     monkeypatch.delenv("UV")
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     find_programs(("ninja",), project, Output(dry_run=True))
-    line = install_line(data, "ninja-1.13.0", "ninja==1.13.0", str(tmp_path / "uv"))
+    line = install_line(data, "ninja-1.13.2", "ninja==1.13.2", str(tmp_path / "uv"))
     assert capsys.readouterr().out == f"{line}\n"
 
 
@@ -522,7 +522,7 @@ def test_no_network(
         find_programs(("ninja",), project, Output())
     assert error.value.status == Status.FAILED
     assert str(error.value) == (
-        "uv could not install ninja==1.13.0; see its message above, "
+        "uv could not install ninja==1.13.2; see its message above, "
         "and run the command again when the reason is gone"
     )
     assert "network was disabled" in capfd.readouterr().err
@@ -542,14 +542,14 @@ def test_a_dry_run_installs_nothing(
         ),
         "ninja": Program(
             "ninja",
-            "1.13.0",
-            data / "programs/ninja-1.13.0" / NINJA_PLACE,
+            "1.13.2",
+            data / "programs/ninja-1.13.2" / NINJA_PLACE,
             "devflow4qt",
         ),
     }
     out = (
         f"{install_line(data, 'cmake-4.4.5', 'cmake==4.4.5', uv_path())}\n"
-        f"{install_line(data, 'ninja-1.13.0', 'ninja==1.13.0', uv_path())}\n"
+        f"{install_line(data, 'ninja-1.13.2', 'ninja==1.13.2', uv_path())}\n"
     )
     assert capsys.readouterr() == (out, "")
     assert not data.parent.exists()
@@ -613,7 +613,7 @@ def test_a_dry_run_without_uv(
 @pytest.mark.parametrize(
     ("name", "requirement"),
     [
-        ("ninja", "ninja==1.13.0 ; sys_platform == 'linux'"),
+        ("ninja", "ninja==1.13.2 ; sys_platform == 'linux'"),
         ("cmake", "cmake==4.4.4 ; sys_platform == 'win32'"),
     ],
 )
@@ -782,7 +782,7 @@ def test_lock_that_does_not_fit(
 ) -> None:
     write_pyproject(project, '"ninja==1.11.1.4"')
     lock(project)
-    write_pyproject(project, '"ninja==1.13.0"')
+    write_pyproject(project, '"ninja==1.13.2"')
     with pytest.raises(ToolError) as error:
         find_programs(("ninja",), project, Output(dry_run=True))
     assert error.value.status == Status.WRONG
@@ -844,9 +844,9 @@ def test_only_the_lock_of_a_workspace_counts(
 @pytest.mark.parametrize(
     "dev",
     [
-        "\"ninja==1.13.0 ; sys_platform == 'linux'\", "
+        "\"ninja==1.13.2 ; sys_platform == 'linux'\", "
         "\"ninja==1.11.1.4 ; sys_platform != 'linux'\"",
-        "\"ninja==1.13.0 ; sys_platform == 'linux'\"",
+        "\"ninja==1.13.2 ; sys_platform == 'linux'\"",
     ],
     ids=["several lines", "one line with a marker"],
 )
@@ -860,7 +860,7 @@ def test_lines_that_uv_has_to_choose_from(
     capsys.readouterr()
     ninja = find_programs(("ninja",), project, Output())["ninja"]
     folder = ninja.path.parent.parent
-    assert ninja == Program("ninja", "1.13.0", folder / NINJA_PLACE, "uv.lock")
+    assert ninja == Program("ninja", "1.13.2", folder / NINJA_PLACE, "uv.lock")
     assert folder.parent == data / "programs"
     assert re.fullmatch(r"ninja-[0-9a-f]{16}", folder.name)
     assert_runs(ninja)
@@ -877,12 +877,12 @@ def test_another_choice_gets_another_folder(
         ninja = find_programs(("ninja",), project, Output(dry_run=True))["ninja"]
         return ninja.path.parent.parent.name
 
-    write_pyproject(project, "\"ninja==1.13.0 ; sys_platform == 'linux'\"")
+    write_pyproject(project, "\"ninja==1.13.2 ; sys_platform == 'linux'\"")
     lock(project)
     first = folder()
     assert folder() == first
     if changed == "lines":
-        write_pyproject(project, "\"ninja==1.13.0 ; sys_platform != 'win32'\"")
+        write_pyproject(project, "\"ninja==1.13.2 ; sys_platform != 'win32'\"")
         lock(project)
     elif changed == "Python":
         monkeypatch.setattr(platform, "python_version", lambda: "3.99.0")
@@ -906,7 +906,7 @@ def test_no_line_for_this_computer(
         "computer; the version of the tool is used\n"
     )
     expected = Program(
-        "ninja", "1.13.0", data / "programs/ninja-1.13.0" / NINJA_PLACE, "devflow4qt"
+        "ninja", "1.13.2", data / "programs/ninja-1.13.2" / NINJA_PLACE, "devflow4qt"
     )
     assert find_programs(("ninja",), project, Output())["ninja"] == expected
     assert notice in capsys.readouterr().err

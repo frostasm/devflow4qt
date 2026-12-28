@@ -106,13 +106,13 @@ def test_the_origin_of_a_choice(
     assert result.status == 0
     folder = data / "devflow4qt/programs"
     cmake = f"{folder}/cmake-4.4.4/cmake/data/bin/cmake"
-    ninja = f"{folder}/ninja-1.13.0/bin/ninja"
+    ninja = f"{folder}/ninja-1.13.2/bin/ninja"
     assert details(result.err) == [
         f"project {locked} ({HERE})",
         "installing cmake==4.4.4 with uv ended with status 0",
         f"cmake 4.4.4 at {cmake} (the version of uv.lock)",
-        "installing ninja==1.13.0 with uv ended with status 0",
-        f"ninja 1.13.0 at {ninja} (the version of devflow4qt)",
+        "installing ninja==1.13.2 with uv ended with status 0",
+        f"ninja 1.13.2 at {ninja} (the version of devflow4qt)",
         "preset 'dev' in build/dev (the default)",
         configured(),
         of_qt,
@@ -272,7 +272,7 @@ def test_the_details_of_a_dry_run(tool: Tool, tmp_path: Path) -> None:
     assert [line.removeprefix(mark) for line in result.err.splitlines()] == [
         f"detail: project {project} ({HERE})",
         "detail: cmake 4.4.5, not installed yet (the version of devflow4qt)",
-        "detail: ninja 1.13.0, not installed yet (the version of devflow4qt)",
+        "detail: ninja 1.13.2, not installed yet (the version of devflow4qt)",
         f"detail: {DEV}",
         "notice: only a real run can find out whether there is a Qt that fits, and "
         "which one CMake takes for build/dev",
@@ -317,7 +317,7 @@ def test_the_details_of_a_dry_run_with_a_new_preset(
 
 def test_a_version_that_only_uv_can_choose(tool: Tool, tmp_path: Path) -> None:
     project = write_project(tmp_path / "demo", STEP)
-    write_pyproject(project, "\"ninja==1.13.0 ; sys_platform == 'linux'\"")
+    write_pyproject(project, "\"ninja==1.13.2 ; sys_platform == 'linux'\"")
     lock(project)
     env = {"XDG_DATA_HOME": str(tmp_path / "data")}
     dry = tool("build", "--dry-run", "--verbose", cwd=project, env=env)

@@ -328,6 +328,22 @@ def test_an_error_in_the_code(
     assert lines[0] == configure_line(programs, "-B build/dev")
 
 
+def test_a_log_that_ninja_cannot_write(tool: Tool, tmp_path: Path) -> None:
+    """Ninja 1.13.0 stopped after the first step without a word, and ended with 0."""
+    body = """\
+add_custom_command(OUTPUT one
+    COMMAND ${CMAKE_COMMAND} -E rm -rf .ninja_log
+    COMMAND ${CMAKE_COMMAND} -E make_directory .ninja_log
+    COMMAND ${CMAKE_COMMAND} -E touch one)
+add_custom_command(OUTPUT two DEPENDS one COMMAND ${CMAKE_COMMAND} -E touch two)
+add_custom_target(both ALL DEPENDS two)
+"""
+    project = write_project(tmp_path / "demo", body)
+    result = tool("build", cwd=project)
+    assert (result.status, result.last) == (1, BUILDING_FAILED)
+    assert not (project / "build/dev/two").exists()
+
+
 @pytest.mark.parametrize(("options", "most"), [(["-j", "2"], 2), ([], 8)])
 @pytest.mark.scenario("cli", "Option and variable")
 def test_the_option_for_jobs_wins_over_the_variable(

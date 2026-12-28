@@ -1055,7 +1055,7 @@ def test_settings_that_win_before_cmake_is_installed(
     dry = forcing.run(f"-D{UNITY}=ON", DRY, env={"XDG_DATA_HOME": str(data)})
     assert dry.status == 0, dry.err
     (said,) = (text for text in notices(dry.err) if "has a preset" in text)
-    ninja = f"{data}/devflow4qt/programs/ninja-1.13.0/bin/ninja"
+    ninja = f"{data}/devflow4qt/programs/ninja-1.13.2/bin/ninja"
     configuring = said.split(" && ")[0]
     assert configuring.endswith(
         f"--preset strict-gcc -B {STRICT.place} {FORCED.format(ninja=ninja)} "

@@ -38,7 +38,7 @@ type Start = Callable[..., subprocess.Popen[bytes]]
 
 # Where the folder of data has the programs of the tool.
 CMAKE: Final = "cmake-4.4.5/cmake/data/bin/cmake"
-NINJA: Final = "ninja-1.13.0/bin/ninja"
+NINJA: Final = "ninja-1.13.2/bin/ninja"
 # A CMake that a project names, in the group `dev` of its `pyproject.toml`.
 PINNED: Final = '"cmake==4.4.4"'
 PINNED_CMAKE: Final = "cmake-4.4.4/cmake/data/bin/cmake"
@@ -145,7 +145,7 @@ def test_the_first_build_on_a_computer(tool: Tool, tmp_path: Path) -> None:
         0,
         f"devflow4qt: built build/dev (Debug) with Qt 6.8.3 in {qt}",
     )
-    assert names(programs) == [".gitignore", "cmake-4.4.5", "ninja-1.13.0"]
+    assert names(programs) == [".gitignore", "cmake-4.4.5", "ninja-1.13.2"]
     assert programs_of(project / "build/dev") == installed(programs)
     assert subprocess.run([project / "build/dev/demo"], check=False).returncode == 0
     assert names(project) == ["CMakeLists.txt", "build", "main.cpp"]  # no .venv
@@ -241,7 +241,7 @@ def test_two_installations_at_the_same_time(start: Start, tmp_path: Path) -> Non
         assert (process.returncode, err.splitlines()[-1]) == (0, BUILT)
         assert (project / "build/dev/built").exists()
     assert len(names(installing)) == 2  # both have installed CMake
-    assert names(programs) == [".gitignore", "cmake-4.4.5", "ninja-1.13.0"]
+    assert names(programs) == [".gitignore", "cmake-4.4.5", "ninja-1.13.2"]
 
 
 @pytest.mark.scenario("cli", "Version of the project")
