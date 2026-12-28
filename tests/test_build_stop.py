@@ -15,11 +15,17 @@ from contextlib import contextmanager, suppress
 from enum import Enum
 from io import FileIO
 from pathlib import Path
-from typing import Final, NamedTuple
+from typing import Final
 
 import pytest
 
-from tests.processes import marked, started, unique_mark, wait_until
+from tests.processes import (
+    Below,
+    marked,
+    started,
+    unique_mark,
+    wait_until,
+)
 from tests.support import (
     BUILT,
     CTRL_C,
@@ -75,64 +81,6 @@ RUNNING: Final = {
     Moment.BUILDING: {"cmake", "ninja", "sh"},
     Moment.COMPILING: {"cmake", "ninja", "sh"},
 }
-
-
-class Process(NamedTuple):
-    """A process as `/proc` shows it."""
-
-    name: str
-    parent: int
-    state: str
-    start: str  # tells it from a later one with the same number
-
-
-def all_processes() -> dict[int, Process]:
-    found = {}
-    for folder in Path("/proc").iterdir():
-        if folder.name.isdecimal():
-            with suppress(OSError):  # ended meanwhile
-                stat = (folder / "stat").read_text("utf-8", errors="replace")
-                head, _, tail = stat.rpartition(")")
-                fields = tail.split()
-                found[int(folder.name)] = Process(
-                    head.partition("(")[2], int(fields[1]), fields[0], fields[19]
-                )
-    return found
-
-
-class Below:
-    """Every process below one, as far as a look has seen them."""
-
-    def __init__(self, top: int) -> None:
-        self.top = top
-        self.seen: dict[int, Process] = {}
-
-    def look(self) -> dict[int, Process]:
-        """Return the processes that are below the top one now, and remember them."""
-        processes = all_processes()
-        found: dict[int, Process] = {}
-        parents = {self.top}
-        while parents:
-            children = {
-                number: process
-                for number, process in processes.items()
-                if process.parent in parents
-            }
-            found |= children
-            parents = set(children)
-        self.seen |= found
-        return found
-
-    def running(self) -> dict[int, str]:
-        """Return the number and name of those seen that have not ended."""
-        processes = all_processes()
-        return {
-            number: seen.name
-            for number, seen in self.seen.items()
-            if (now := processes.get(number)) is not None
-            and now.start == seen.start
-            and now.state != "Z"
-        }
 
 
 @contextmanager
