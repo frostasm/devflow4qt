@@ -262,6 +262,9 @@ class Steps:
     def before_building(self, ready: Ready) -> None:
         """Look at the configured folder; a dry run leaves this out."""
 
+    def building_failed(self, ready: Ready) -> None:
+        """Say what helps after an error of the build, which then ends the run."""
+
     def after_building(self, ready: Ready) -> str:
         """Do the rest, still behind the lock, and return the last line.
 
@@ -446,6 +449,7 @@ def carry_out(plan: Plan, lock: int | None, output: Output, steps: Steps) -> str
         steps.before_building(ready)
     what = f"building {shown(chosen.place)} with CMake"
     if run(building, output, lock=lock, what=what):
+        steps.building_failed(ready)
         raise _failure(what)
     return steps.after_building(ready)
 

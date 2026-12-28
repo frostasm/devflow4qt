@@ -390,7 +390,8 @@ def test_a_dry_run(arguments: tuple[str, ...], tool: Tool, tmp_path: Path) -> No
     project = git_project(tmp_path / "demo", {**FORMATTED, "src/a.cpp": CPP})
     before = snapshot(project)
     result = tool("check", "--dry-run", *arguments, cwd=project)
-    assert (result.status, result.out) == (0, "")
+    assert result.status == 0
+    assert result.out == "" or not arguments  # the builds have commands
     assert result.err.splitlines()[:2] == [
         "devflow4qt: notice: only a real run can find out whether the files are "
         "formatted",
@@ -421,18 +422,16 @@ def test_a_dry_run_without_the_formatters(tool: Tool, tmp_path: Path) -> None:
     assert snapshot(project) == before
 
 
-def test_the_other_steps_are_not_there_yet(tool: Tool, tmp_path: Path) -> None:
-    """They say so, and are not taken for something that has passed."""
+def test_the_step_clang_tidy_is_not_there_yet(tool: Tool, tmp_path: Path) -> None:
+    """It says so, and is not taken for something that has passed."""
     files = {**FORMATTED, ".clang-tidy": "Checks: 'bugprone-*'\n"}
     project = git_project(tmp_path / "demo", files)
     result = tool("check", cwd=project)
     reason = "this version of the tool does not have it yet"
-    lines = result.err.splitlines()
-    for name in ("build", "test", "asan", "clang-tidy"):
-        assert f"devflow4qt: {name} was left out: {reason}" in lines
-        named = tool("check", name, cwd=project)
-        assert end(named) == (2, f"devflow4qt: the step {name} cannot run: {reason}")
+    assert f"devflow4qt: clang-tidy was left out: {reason}" in result.err.splitlines()
+    named = tool("check", "clang-tidy", cwd=project)
+    assert end(named) == (2, f"devflow4qt: the step clang-tidy cannot run: {reason}")
     assert end(result) == (
         0,
-        "devflow4qt: 1 step passed; build, test, asan and clang-tidy were left out",
+        "devflow4qt: 2 steps passed; test, asan and clang-tidy were left out",
     )

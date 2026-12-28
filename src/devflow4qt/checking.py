@@ -9,7 +9,14 @@ from pathlib import Path
 from time import monotonic
 from typing import Final, cast, override
 
-from devflow4qt import check_folders
+from devflow4qt import check_builds, check_folders
+from devflow4qt.check_builds import (
+    AsanPart,
+    BuildPart,
+    Builds,
+    TestPart,
+    ignore_hiding_variables,
+)
 from devflow4qt.check_files import Files, changed, look
 from devflow4qt.check_folders import Held
 from devflow4qt.check_result import (
@@ -109,6 +116,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help=f"a step to run: {listed([step.value for step in Step])} "
         "(default: all steps)",
     )
+    check_builds.add_arguments(parser)
 
 
 def check(arguments: argparse.Namespace, project: Path, output: Output) -> str:
@@ -138,6 +146,7 @@ def check(arguments: argparse.Namespace, project: Path, output: Output) -> str:
         ]
         held = None
         if any(part.folders for part in parts):
+            ignore_hiding_variables(output)
             held = ending.enter_context(_hold(project, output))
         # A dry run has no result that a change of the files could make wrong.
         before = None if output.dry_run else look(project, output)
@@ -185,11 +194,12 @@ def _parts(
         output: Where the steps write.
         ending: Gets what a step has to close or to remove at the end of the run.
     """
+    builds = Builds(project, given, output)
     return (
         _Format(project, given, output, ending),
-        _NotThere(Step.BUILD),
-        _NotThere(Step.TEST),
-        _NotThere(Step.ASAN),
+        BuildPart(given, builds, output),
+        TestPart(given, builds, output),
+        AsanPart(given, builds, output),
         _ClangTidy(project, output),
     )
 

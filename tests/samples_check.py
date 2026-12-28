@@ -1,5 +1,8 @@
 """Samples of projects for `check`, and what more than one file of its tests uses."""
 
+import os
+import re
+import subprocess
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
@@ -13,6 +16,7 @@ from devflow4qt.check_step import Part
 from devflow4qt.output import Output
 from devflow4qt.suggest import Arguments
 from tests.samples_format import CPP_DONE, HEAD, SETTINGS
+from tests.support import Result
 
 FORMAT: Final = Step.FORMAT
 BUILD: Final = Step.BUILD
@@ -95,6 +99,50 @@ def put_stand_ins(monkeypatch: pytest.MonkeyPatch, notes: list[str]) -> None:
         ]
 
     monkeypatch.setattr(checking, "_parts", parts)
+
+
+def put_tidy(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Let the step clang-tidy be a stand-in that passes, and return what it is asked."""
+    notes: list[str] = []
+    real = checking._parts
+
+    def parts(
+        project: Path, given: Arguments, output: Output, ending: ExitStack
+    ) -> Sequence[Part]:
+        return [
+            StandIn(TIDY, notes) if part.step is TIDY else part
+            for part in real(project, given, output, ending)
+        ]
+
+    monkeypatch.setattr(checking, "_parts", parts)
+    return notes
+
+
+def line_of(result: Result, step: str) -> str:
+    """Return the line about a step at its end, without the time that it took."""
+    whole = re.compile(rf"devflow4qt: ({step} [a-z ]+?)( after \d+ s)?(: .*)")
+    found = [whole.fullmatch(line) for line in result.err.splitlines()]
+    (line,) = {match[1] + match[3] for match in found if match}
+    return line
+
+
+def command_below(result: Result, title: str) -> str:
+    """Return the command that stands below its title."""
+    lines = result.err.splitlines()
+    return lines[lines.index(title) + 1]
+
+
+def run_in(project: Path, line: str, env: Mapping[str, str] = {}) -> Result:
+    """Run a line in a shell in the folder of the project, as a user pastes it."""
+    ended = subprocess.run(
+        ["sh", "-c", line],
+        cwd=project,
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return Result(ended.returncode, ended.stdout, ended.stderr)
 
 
 def told(*lines: str) -> str:

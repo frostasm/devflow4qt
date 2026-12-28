@@ -113,7 +113,7 @@ class Demo:
 
     def __init__(self, folder: Path, capsys: pytest.CaptureFixture[str]) -> None:
         self.folder = folder
-        self.builds = Builds()
+        self.builds = Builds(folder, Arguments("check"), PLAIN)
         self._capsys = capsys
 
     def write(self, name: str, text: str) -> Path:
@@ -164,7 +164,7 @@ def ready(project: Path, place: Path = STRICT) -> Ready:
 
 def tidy(arguments: argparse.Namespace, project: Path, output: Output) -> str:
     """Do the step as a command of its own."""
-    builds = Builds()
+    builds = Builds(project, Arguments("check"), output)
     part = ClangTidyPart(project, arguments.jobs, builds, output)
     part.choose()
     part.prepare()

@@ -8,6 +8,7 @@ from devflow4qt.cmake import Model, read_model, request_model
 from devflow4qt.programs import Program
 from devflow4qt.sanitizers import (
     targets_with_address_sanitizer,
+    targets_with_werror,
     targets_without_address_sanitizer,
     targets_without_werror,
 )
@@ -60,6 +61,7 @@ def test_whether_a_target_has_the_sanitizer_for_addresses(
 def test_whether_the_warnings_of_a_target_are_errors(flags: str, *, has: bool) -> None:
     built = model(("app", "CXX", flags))
     assert targets_without_werror(built) == (() if has else ("app",))
+    assert targets_with_werror(built) == (("app",) if has else ())
 
 
 def test_the_parts_of_several_targets() -> None:

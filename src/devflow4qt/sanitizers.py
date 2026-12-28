@@ -145,6 +145,18 @@ def targets_without_address_sanitizer(model: Model) -> tuple[str, ...]:
     return _targets_with_a_part(model, lambda words: not _has_address_sanitizer(words))
 
 
+def targets_with_werror(model: Model) -> tuple[str, ...]:
+    """Return the targets of which a part is compiled with warnings that are errors.
+
+    Args:
+        model: What CMake has generated.
+
+    Returns:
+        As `targets_without_werror()`; a target with parts of both kinds is in both.
+    """
+    return _targets_with_a_part(model, _has_werror)
+
+
 def targets_without_werror(model: Model) -> tuple[str, ...]:
     """Return the targets of which a part is compiled with warnings that are no errors.
 

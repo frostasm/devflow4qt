@@ -239,13 +239,8 @@ def _ctest_failed(ready: Ready, problem: str) -> ToolError:
 def _tests_failed(ready: Ready, run: TestRun, tests: Sequence[Test]) -> ToolError:
     """Return the end of a run with failed tests, with the command to run them again."""
     text = f"{told(run)} in {ready.described}"
-    if run.not_found:
-        text += (
-            f"; CTest has not found the program "
-            f"{_first(list(map(shown, run.not_found)))}: check the command of the test, "
-            "and whether the default target builds the program (EXCLUDE_FROM_ALL keeps "
-            "it out)"
-        )
+    if about := about_lost_programs(run):
+        text += f"; {about}"
     them = "it" if len(run.failed) == 1 else "them"
     if names := _names_to_offer(run.failed, tests):
         # A failed fixture can be without the labels of this run.
@@ -254,6 +249,17 @@ def _tests_failed(ready: Ready, run: TestRun, tests: Sequence[Test]) -> ToolErro
     else:
         again = f"the command again{offered(suggest(ready.given))}"
     return ToolError(f"{text}; correct {them} and run {again}")
+
+
+def about_lost_programs(run: TestRun) -> str:
+    """Say which program CTest has not found, and what to check; empty without one."""
+    if not run.not_found:
+        return ""
+    return (
+        f"CTest has not found the program {_first(list(map(shown, run.not_found)))}: "
+        "check the command of the test, and whether the default target builds the "
+        "program (EXCLUDE_FROM_ALL keeps it out)"
+    )
 
 
 def complete_names(failed: Sequence[str], tests: Sequence[Test]) -> list[str]:

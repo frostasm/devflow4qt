@@ -37,7 +37,7 @@ New are: two builds in folders of the tool, which it may empty; clang-tidy; and 
 2. The list of all files that git names, with size and time. What `format` and `clang-tidy` have to look at. A named step without settings ends the run here.
 3. The programs of each step, one step after the other. A `ToolError` with status 2 ends the run; every other one becomes the result of the steps that need this program.
 4. A look at everything that can be wrong: the settings files of the formatters and of clang-tidy, and the plan of each build (2). A `ToolError` with status 2 ends the run. Every other one becomes the result of its step, which then does not start.
-5. The folders of all builds of this run are looked at, and only then emptied (3). `build/check` is made and locked when it was not there. A build that is known not to start, such as without a compiler, keeps its folder.
+5. The folders of all builds of this run are looked at, and only then emptied (3). `build/check` is made and locked when it was not there. A build that is known not to start, such as when CMake cannot be installed, keeps its folder. That there is no compiler only CMake can say, so the folder is empty then.
 6. The steps in their order. A `ToolError` is the result of its step, whatever its status is. `Stopped` and `LostOutputError` end the run; the text of `Stopped` names the step.
 7. The list of 2 again, the notices, the lines of all steps, the last line.
 
@@ -58,7 +58,7 @@ The status 2 comes only from 1 to 5. What an answer of git leaves open there end
 - `build` and `test` are one carrying out, `asan` is another one. `Steps` of `check` hold those of `test`. For `strict-gcc` they ask about tests only after the build: it has to be built anyway, and so no error of CTest can become one of `build`. The result of `build` is noted before the tests begin.
   For `asan` they ask before the build, as `test` does, and end it when there is certainly no test.
 - The sanitizer for addresses has to be in one target. That is known before the build. And when tests that can run start programs of targets, it has to be in one of these: the first word of a command that is such a program counts, because of `cmake -E env … app`, and the words behind it are only arguments. CTest names no command as long as the program of a test is not built (tried), so it is asked once more after the build, before a test runs.
-- The line about a build has the folder, the build type, the Qt (as `build` says them), and the compilers with their versions (the object `toolchains` of the file API), when they are known. It names the targets of which a part has no `-Werror` after all its flags, or says that none has it. `-Wno-error=NAME` is no lack.
+- The line about a build has the folder, the build type, the Qt (as `build` says them), and the compilers with their versions (the object `toolchains` of the file API), when they are known. It names the targets of which a part has no `-Werror` after all its flags, or says that none has it. `-Wno-error=NAME` is no lack. `-Wno-error` in `target_compile_options()` ends nothing: CMake puts its own `-Werror` behind it (tried), so only the variable or the property `COMPILE_WARNING_AS_ERROR` of a target leaves one out.
 - Messages of `build` that offer another folder or remove this one, such as those of `report_lacking_checks()` and `name_other_qts()`, do not come for these builds.
 
 ### 3. Folders
